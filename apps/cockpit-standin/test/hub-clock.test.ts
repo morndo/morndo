@@ -28,4 +28,23 @@ describe("the hub's clock", () => {
     const open = brief.overnight.filter(row => row.undoable && row.undoUntilAt && Date.parse(row.undoUntilAt) > hubNow).map(row => row.id);
     expect(open).toEqual(["o2", "o4", "o5"]);
   });
+
+  it.each(["dev", "gtm"] as const)("returns seeded Later in %s without answering", async module => {
+    let now = "2026-11-16T08:45:00+01:00";
+    const server = await start(module, 0, () => now);
+    servers.push(server);
+    const readQueue = async () => {
+      const response = await fetch(`http://127.0.0.1:${server.port}/api/cockpit/decisions`);
+      return await response.json() as { open: number; items: { id: string; need?: string; laterUntil?: string | null; state: string }[] };
+    };
+    const before = await readQueue();
+    expect(before.items.some(row => row.need === "task" && !row.laterUntil)).toBe(true);
+    const parked = before.items.find(row => row.laterUntil);
+    expect(parked?.laterUntil).toBeTruthy();
+    now = parked!.laterUntil!;
+    const after = await readQueue();
+    expect(after.open).toBe(before.open + 1);
+    expect(after.items.find(row => row.id === parked!.id)).toMatchObject({ state: "open", laterUntil: null });
+  });
+
 });

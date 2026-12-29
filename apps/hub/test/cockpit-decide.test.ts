@@ -1,4 +1,8 @@
 import { once } from "node:events";
+import { mkdtempSync, copyFileSync, rmSync } from "node:fs";
+import Database from "better-sqlite3";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BriefView, CommandResult, DecisionQueueView, DecisionView, FeedEvent, SidebarView } from "@morndo/cockpit-api";
 import { validate } from "@morndo/cockpit-api";
@@ -47,10 +51,10 @@ afterEach(async () => {
   hub = undefined;
 });
 
-async function start({ items = [pricing, colour], screen = false, signIn = false, prompt = screenAsk }: {
-  items?: LedgerItem[]; screen?: boolean; signIn?: boolean; prompt?: SessionAsk;
+async function start({ items = [pricing, colour], screen = false, signIn = false, prompt = screenAsk, at = NOW, seed, laterTimers }: {
+  items?: LedgerItem[]; screen?: boolean; signIn?: boolean; prompt?: SessionAsk; at?: number; seed?: (dir: string) => void; laterTimers?: Pick<typeof globalThis, "setTimeout" | "clearTimeout">;
 } = {}) {
-  let now = NOW;
+  let now = at;
   const history: Message[] = [{
     id: "sample-pricing-message", at: pricing.addedAt!, author: { kind: "agent", name: "manager" }, kind: "text",
     text: `${CONTEXT}\n\n[buttons ny-pricing] ship=Yes, ship it | wait=Wait a day`,
@@ -59,7 +63,7 @@ async function start({ items = [pricing, colour], screen = false, signIn = false
   const workers = [{ id: MANAGER, name: "manager" }];
   if (screen) workers.push({ id: WORKER, name: "Sample print lane" });
   const started = hub = await startInProcessHub({
-    now: () => now, officeName: "Sample Print Room",
+    ...(seed && { seed }), ...(laterTimers && { laterTimers }), now: () => now, officeName: "Sample Print Room",
     ...(signIn ? { signInAsks: {
       asks: () => [signinAsk({ id: "signin-sample-claude-print", target: { node: "sample", runtime: "claude", account: "print" },
         create: false, why: null, askedAt: NOW })],
@@ -433,5 +437,202 @@ describe("every option is an answer, and an answer can be taken back", () => {
       "The asker has already acted on this answer, so it can't be taken back.");
     expect(sent).toHaveLength(1);
     expect((await detail(id)).canUndo).toBe(false);
+  });
+});
+
+const HOUR = 60 * 60_000;
+const task: LedgerItem = {
+  ...colour, id: "ny-print", need: "time", title: "Call the sample print shop", options: [], deadline: null,
+  ifNoAnswer: "The print slot goes to the next customer.",
+};
+const later = (decisionId: string, choice: unknown = { kind: "hour" }) => ({ type: "decision.later", decisionId, choice });
+const bringBack = (decisionId: string) => ({ type: "decision.bringBack", decisionId });
+
+describe("shared Later", () => {
+  for (const restart of [false, true]) {
+    it(`returns by the clock alone on two feeds, queue, brief and badge (${restart ? "after restart" : "same hub"})`, async () => {
+      let onClock: (() => void) | undefined;
+      let delay: number | undefined;
+      const laterTimers = {
+        setTimeout: ((callback: () => void, ms: number) => {
+          onClock = callback;
+          delay = ms;
+          return { unref() {} };
+        }) as typeof setTimeout,
+        clearTimeout: () => { onClock = undefined; },
+      };
+      const items = [{ ...colour }, { ...task }];
+      let s = await start({ items, laterTimers });
+      const id = await s.idFor(colour.title);
+      accepted(await s.post(later(id), "sample-later"));
+      if (restart) {
+        const saved = mkdtempSync(join(tmpdir(), "sample-later-"));
+        try {
+          await s.started.store.db.backup(join(saved, "morndo.db"));
+          await s.started.close();
+          hub = undefined;
+          const partial = [items[1]!];
+          s = await start({ items: partial, laterTimers, at: NOW + HOUR - 1, seed: dir => {
+            const path = join(dir, "morndo.db");
+            copyFileSync(join(saved, "morndo.db"), path);
+            // The harness issues the same fake credential IDs on every launch.
+            const db = new Database(path);
+            try { db.exec("UPDATE endpoints SET credential_id = 'old-' || credential_id"); }
+            finally { db.close(); }
+          } });
+          // A different source can report first after a restart. It says nothing about the missing ask.
+          partial.push(items[0]!);
+          s.started.escalations.poll();
+        } finally { rmSync(saved, { recursive: true, force: true }); }
+      }
+      const second = await signedCookie(s.started);
+      const readers = await Promise.all([s.owner, second].map(cookie => openFeed(s.started, "/api/cockpit/feed?after=999999", cookie)));
+      feeds.push(...readers);
+      expect(await s.queue()).toMatchObject({ open: 1, total: 2, items: [
+        { need: "task", title: task.title, doneLabel: "Done" },
+        { id, need: "decision", laterUntil: new Date(NOW + HOUR).toISOString() },
+      ] });
+      expect((await s.read("brief")).body).toMatchObject({ openCount: 1, minutes: task.minutes, decisions: [{ need: "task" }] });
+      const badge = async () => {
+        const got = await s.read("sidebar");
+        const sidebar = expectContract<SidebarView>("SidebarView", got.status, got.body);
+        return sidebar.pins.find(pin => pin.id === "t-decide")?.badgeCount;
+      };
+      expect(await badge()).toBe(1);
+      const elapsed = restart ? 1 : HOUR;
+      expect(delay).toBe(elapsed);
+      s.advance(elapsed);
+      expect(onClock).toBeDefined();
+      onClock?.();
+      await vi.waitFor(() => {
+        for (const feed of readers) expect(changes(feed).map(event => event.type)).toEqual(["decision.changed", "brief.changed"]);
+      });
+      expect(await s.queue()).toMatchObject({ open: 2, items: [{ id, laterUntil: null }, { title: task.title }] });
+      expect((await s.read("brief")).body).toMatchObject({ openCount: 2, minutes: colour.minutes! + task.minutes! });
+      expect(await badge()).toBe(2);
+      expect(s.ask(colour.id)).toMatchObject({ status: "open", deadline: colour.deadline, decision: null });
+      expect(s.sent).toEqual([]);
+      expect(s.started.store.db.prepare("SELECT count(*) AS n FROM decision_later").get()).toEqual({ n: 0 });
+    });
+  }
+
+  it("keeps a board wait open while its ledger card is put off", async () => {
+    const card = { ...pricing, id: "ny-530" };
+    const s = await start({ items: [card] });
+    const id = await s.idFor(card.shortTitle!);
+    const manager = { kind: "manager" as const, name: "sample-manager", token: "sample-agent" };
+    const made = s.started.board.create({ title: "Print mock covers" }, manager);
+    expect(made.ok).toBe(true);
+    expect(s.started.board.act("T-1", {
+      action: "move", to: "blocked", reason: "Wait for the owner", waits: [card.id],
+    }, manager).ok).toBe(true);
+    accepted(await s.post(later(id), "sample-board-wait"));
+    await s.started.waits.tick();
+    expect(s.started.waits.readings("T-1")).toEqual([{ state: "open", label: "ny-530 still open" }]);
+    expect(s.started.store.task("T-1")?.status).toBe("blocked");
+  });
+
+  it("replays the key, replaces with a fresh key, and brings it back", async () => {
+    const s = await start();
+    const id = await s.idFor(pricing.shortTitle!);
+    const first = await s.post(later(id), "sample-later");
+    accepted(first);
+    s.advance(60_000);
+    expect((await s.post(later(id), "sample-later")).body).toEqual(first.body);
+    expect((await s.detail(id))).toMatchObject({ laterUntil: new Date(NOW + HOUR).toISOString() });
+    accepted(await s.post(later(id), "sample-replace"));
+    expect((await s.detail(id))).toMatchObject({ laterUntil: new Date(NOW + HOUR + 60_000).toISOString() });
+    accepted(await s.post(bringBack(id), "sample-back"));
+    expect((await s.detail(id))).toMatchObject({ laterUntil: null });
+    expect(s.sent).toEqual([]);
+  });
+
+  it("refuses a teammate without showing the row or publishing its events", async () => {
+    const s = await start();
+    const id = await s.idFor(pricing.shortTitle!);
+    const { cookie } = await makeFixtureMember(s.started, "active");
+    const got = await s.read("actions", cookie);
+    expect(got.status).toBe(405);
+    const attempted = await readCockpit(s.started, "/api/cockpit/actions", cookie, {
+      method: "POST", headers: { origin: ORIGIN, "content-type": "application/json", "idempotency-key": "sample-member" },
+      body: JSON.stringify(later(id)),
+    });
+    expect(attempted.status).toBe(404);
+    accepted(await s.post(later(id), "sample-owner"));
+    expect((await s.read("decisions", cookie)).body).toEqual({ items: [], open: 0, total: 0 });
+    expect((await s.read(`decisions/${id}`, cookie)).status).toBe(404);
+  });
+
+  for (const exit of ["restated", "answered", "settled", "expired"] as const) {
+    it(`deletes Later when the ask is ${exit}`, async () => {
+      const row = { ...pricing };
+      const s = await start({ items: [row] });
+      const id = await s.idFor(row.shortTitle!);
+      accepted(await s.post(later(id), "sample-later"));
+      if (exit === "restated") {
+        row.summary = "Review the next sample.";
+        s.started.escalations.poll();
+        refused(await s.post(later(id), "sample-old"), "That question changed. Read it again.");
+        expect(await s.queue()).toMatchObject({ open: 1, items: [{ laterUntil: null }] });
+      } else if (exit === "answered") {
+        accepted(await s.post({ type: "decision.change", decisionId: id, text: "Keep it in draft." }, "sample-answer"));
+        expect(s.sent).toHaveLength(1);
+      } else if (exit === "settled") {
+        row.open = false;
+        row.closedAt = NOW;
+        s.started.escalations.poll();
+      } else {
+        // An age-tracked prompt has no due date, but its own 24-hour expiry still applies.
+        await s.started.close();
+        hub = undefined;
+        const age = await start({ items: [], at: NOW });
+        age.history.push({ id: "sample-ask", at: NOW - 24 * HOUR + 10 * 60_000, author: { kind: "agent", name: "manager" },
+          kind: "text", text: "Send the sample?\n\n[buttons sample-send] yes=Send | no=Hold" });
+        age.started.escalations.poll();
+        const ageId = await age.idFor("Send the sample?");
+        accepted(await age.post(later(ageId), "sample-age"));
+        age.advance(10 * 60_000);
+        age.started.escalations.poll();
+        expect(age.ask("sample-send")?.status).toBe("expired");
+        expect(age.started.store.db.prepare("SELECT count(*) AS n FROM decision_later").get()).toEqual({ n: 0 });
+        expect(age.sent).toEqual([]);
+        return;
+      }
+      expect(s.started.store.db.prepare("SELECT count(*) AS n FROM decision_later").get()).toEqual({ n: 0 });
+    });
+  }
+
+  it.each([
+    ["2026-10-01T15:50:00Z", "2026-10-01T16:00:00.000Z", "2026-10-02T07:00:00.000Z"],
+    ["2026-10-01T16:10:00Z", null, "2026-10-02T07:00:00.000Z"],
+    ["2026-10-01T21:30:00Z", null, "2026-10-02T07:00:00.000Z"],
+    ["2026-03-28T22:30:00Z", null, "2026-03-29T07:00:00.000Z"],
+    ["2026-10-24T21:30:00Z", null, "2026-10-25T08:00:00.000Z"],
+    ["2026-03-29T00:50:00Z", "2026-03-29T16:00:00.000Z", "2026-03-30T07:00:00.000Z"],
+    ["2026-10-25T00:50:00Z", "2026-10-25T17:00:00.000Z", "2026-10-26T08:00:00.000Z"],
+  ])("offers local choices and date bounds at %s", async (at, evening, morning) => {
+    const s = await start({ at: Date.parse(at), items: [{ ...task, addedAt: Date.parse(at) }] });
+    s.started.store.saveSetting("time_zone", "Europe/Berlin");
+    const id = await s.idFor(task.title);
+    const detail = await s.detail(id) as { laterChoices?: { choice: { kind: string }; until: string }[]; laterDates?: { first: string; last: string } | null };
+    expect(detail.laterChoices?.find(option => option.choice.kind === "hour")?.until).toBe(new Date(Date.parse(at) + HOUR).toISOString());
+    expect(detail.laterChoices?.find(option => option.choice.kind === "evening")?.until ?? null).toBe(evening);
+    expect(detail.laterChoices?.find(option => option.choice.kind === "morning")?.until).toBe(morning);
+    expect(detail.laterDates?.first).toBe(morning.slice(0, 10));
+    const first = Date.parse(morning.slice(0, 10));
+    expect(detail.laterDates?.last).toBe(new Date(first + 89 * 24 * HOUR).toISOString().slice(0, 10));
+    expect((await s.post(later(id, { kind: "date", date: new Date(first - 24 * HOUR).toISOString().slice(0, 10) }), "sample-past")).status).toBe(409);
+    accepted(await s.post(later(id, { kind: "date", date: morning.slice(0, 10) }), "sample-date"));
+    expect(await s.detail(id)).toMatchObject({ laterUntil: morning });
+  });
+
+  it("cuts at due minus the estimate and refuses inside the five-minute minimum", async () => {
+    const s = await start({ items: [{ ...task, deadline: NOW + 35 * 60_000, minutes: 25 }] });
+    const id = await s.idFor(task.title);
+    accepted(await s.post(later(id, { kind: "morning" }), "sample-cut"));
+    expect(await s.detail(id)).toMatchObject({ laterUntil: new Date(NOW + 10 * 60_000).toISOString() });
+    s.advance(6 * 60_000);
+    expect(await s.detail(id)).toMatchObject({ laterChoices: [], laterDates: null });
+    expect((await s.post(later(id), "sample-close")).status).toBe(409);
   });
 });

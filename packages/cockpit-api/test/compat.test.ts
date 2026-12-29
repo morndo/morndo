@@ -3,6 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { validate } from "../src/index.ts";
 
 interface Shape {
   type?: string;
@@ -192,4 +193,12 @@ it("holds the current contract to every older 1.x writer, GoalDecision.canDecide
   const run = spawnSync(process.execPath, [compat.pathname], { encoding: "utf8" });
   expect(run.stderr).toBe("");
   expect(run.status).toBe(0);
+});
+
+it("still accepts an older hub's queue with no grouping or timing fields", () => {
+  const view = { items: [{
+    id: "sample-ask", title: "Check the sample", state: "open", topicName: "Sample office",
+    target: { kind: "decision", id: "sample-ask" }, canDecide: true, goalChange: null, proposer: null,
+  }], open: 1, total: 1 };
+  expect(validate("DecisionQueueView", view).ok).toBe(true);
 });

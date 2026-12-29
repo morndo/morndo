@@ -79,6 +79,7 @@ export type InProcessHub = {
 // as the projector would flag them.
 export async function startInProcessHub(o: {
   seed?: (dir: string) => void;
+  laterTimers?: Pick<typeof globalThis, "setTimeout" | "clearTimeout">;
   limits?: Limits; heartbeatMs?: number; cockpitPingMs?: number; now?: () => number; observation?: ObservationService;
   // `passkeys`: the ceremony adapter (a test's own). Absent: the fake that accepts every ceremony.
   passkeys?: Passkeys;
@@ -188,14 +189,14 @@ export async function startInProcessHub(o: {
   const vapid = loadOrCreateVapid(dir, "mailto:test@example.test");
   // ADR-0015: the board, with the lanes a test's observation lists (none by default). `liveness`: a merge's liveness as
   // the fleet's builds would tell it (B11); without one the hub can never say a merge is live.
-  const board = new BoardService({ store, policy: () => access.policy(), ...(o.now ? { now: o.now } : {}), lanes: () => (o.observation?.snapshot().workers ?? []).map(w => w.name), ...(o.runs ? { runs: o.runs } : {}), ...(o.orphans ? { orphans: o.orphans } : {}), ...(o.liveness ? { liveness: o.liveness } : {}), ...(o.knows ? { knows: o.knows } : {}), ...(o.standIn ? { standIn: true } : {}), ...(o.proofRepos ? { repos: () => o.proofRepos ?? [] } : {}) });
+  const board = new BoardService({ store, cards: o.ledger != null, policy: () => access.policy(), ...(o.now ? { now: o.now } : {}), lanes: () => (o.observation?.snapshot().workers ?? []).map(w => w.name), ...(o.runs ? { runs: o.runs } : {}), ...(o.orphans ? { orphans: o.orphans } : {}), ...(o.liveness ? { liveness: o.liveness } : {}), ...(o.knows ? { knows: o.knows } : {}), ...(o.standIn ? { standIn: true } : {}), ...(o.proofRepos ? { repos: () => o.proofRepos ?? [] } : {}) });
   // ADR-0035: the proof of work, over the same store, wired as main.ts wires it.
   const proof = new ProofService({
     store, board, ...(o.now ? { now: o.now } : {}), ...(o.forge ? { forge: o.forge } : {}),
     ...(o.proofMode ? { mode: o.proofMode } : {}), ...(o.proofRepos ? { allowedRepos: o.proofRepos } : {}),
   });
   // B18, D7: the wait watch over the same forge, wired as main.ts wires it, without its timer.
-  const waits = new WaitWatch({ board, forge: o.forge ?? null, ledger: null, repos: () => o.proofRepos ?? ["morndo/morndo"], ...(o.now ? { now: o.now } : {}) });
+  const waits = new WaitWatch({ board, forge: o.forge ?? null, ledger: o.ledger ?? null, repos: () => o.proofRepos ?? ["morndo/morndo"], ...(o.now ? { now: o.now } : {}) });
   board.attachWaits(waits);
   const agents = new AgentAccess(store, "manager", o.now);
   const usage = new UsageService({ store, ...(o.now ? { now: o.now } : {}), ...(o.profiles ? { profiles: o.profiles } : {}), ...(o.laneNode ? { laneNode: o.laneNode } : {}) });
@@ -232,7 +233,7 @@ export async function startInProcessHub(o: {
     }) : null,
     transcription,
     signin: o.signin ?? null,
-    ...(o.limits ? { limits: o.limits } : {}), ...(o.heartbeatMs ? { heartbeatMs: o.heartbeatMs } : {}), ...(o.cockpitPingMs !== undefined ? { cockpitPingMs: o.cockpitPingMs } : {}), ...(o.now ? { now: o.now } : {}),
+    ...(o.laterTimers ? { laterTimers: o.laterTimers } : {}), ...(o.limits ? { limits: o.limits } : {}), ...(o.heartbeatMs ? { heartbeatMs: o.heartbeatMs } : {}), ...(o.cockpitPingMs !== undefined ? { cockpitPingMs: o.cockpitPingMs } : {}), ...(o.now ? { now: o.now } : {}),
   });
   await http.ready;
   const base = `http://127.0.0.1:${(http.server.address() as AddressInfo).port}`;
