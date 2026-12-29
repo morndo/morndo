@@ -591,7 +591,7 @@ private struct CardGrid<Card: View>: View {
 
 /// Someone on a coding-agent lane, as a card (`.agent`): who, their state, what they do now, the agent's engine and
 /// model or a person's role.
-private struct PersonCard: View {
+struct PersonCard: View {
     let card: LaneOverview.Card
 
     var body: some View {
@@ -609,8 +609,14 @@ private struct PersonCard: View {
                 }
             }
             if let text = card.text {
-                Text(text).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
-                    .lineBox(size: Tokens.FontSize.fsUi, multiple: Tokens.LineHeight.lhUi).fixedSize(horizontal: false, vertical: true)
+                let line = Text(text).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
+                    .lineBox(size: Tokens.FontSize.fsUi, multiple: Tokens.LineHeight.lhUi)
+                    .fixedSize(horizontal: false, vertical: true)
+                if card.showsWorkingStep {
+                    line.lineLimit(1).truncationMode(.tail).help(text).accessibilityLabel(text)
+                } else {
+                    line
+                }
             }
             if let footer = card.footer, !footer.isEmpty {
                 Text(footer).font(Fonts.sans(Tokens.FontSize.fs2xs)).foregroundStyle(Palette.muted)

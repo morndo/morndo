@@ -82,6 +82,7 @@ struct LaneOverview: Equatable {
         var text: String?
         /// The agent's engine and model; a person's role.
         var footer: String?
+        var showsWorkingStep = false
     }
 
     /// What the overview is made from: the lane's session as this app holds it, and the people reading.
@@ -249,19 +250,21 @@ struct LaneOverview: Equatable {
     static func latestStep(_ items: [LaneTranscript.Entry], folder: String?) -> String? {
         var answered = Set<String>()
         for entry in items { if case .result(let result) = entry.kind { answered.insert(result.toolUseId) } }
+        // Thinking is a fallback until the first call after either side speaks.
+        var thinking: String?
         for entry in items.reversed() where entry.parent == nil {
             switch entry.kind {
             case .tool(let call):
                 let summary = ToolWords.summary(toolName: call.toolName, input: call.input, folder: folder,
                                                 running: !answered.contains(call.toolUseId))
                 return summary.kind == .agent ? "Subagent: \(sentence(summary.words))" : sentence(summary.words)
-            case .thinking: return "Thinking."
-            case .assistant: return "Writing its answer."
-            case .user: return "Reading the message."
+            case .thinking: thinking = "Thinking."
+            case .assistant: return thinking ?? "Writing its answer."
+            case .user: return thinking ?? "Reading the message."
             case .notice, .compaction, .result: continue
             }
         }
-        return nil
+        return thinking
     }
 
     /// How the last turn ended: with the agent's work after the person's last message (`line`, the first line of its
@@ -392,7 +395,8 @@ struct LaneOverview: Equatable {
         var cards = [Card(id: "agent", kind: .agent, name: agent, initial: ConversationAuthor.initial(of: agent),
                           word: known ? status.word : nil, mark: known ? status.mark : nil,
                           text: known ? agentLine(status, inputs) : nil,
-                          footer: [engineName(inputs.view?.session?.engine), model(inputs)].compactMap { $0 }.joined(separator: " \u{B7} "))]
+                          footer: [engineName(inputs.view?.session?.engine), model(inputs)].compactMap { $0 }.joined(separator: " \u{B7} "),
+                          showsWorkingStep: status.kind == .working)]
         if let me = inputs.me {
             let yours = status.kind == .waiting && waitsFor(inputs) == "you"
             let asked = sender(inputs.older ? nil : inputs.transcript.items.first { $0.kind == .user && $0.parent == nil }?.by, inputs) == "You"
