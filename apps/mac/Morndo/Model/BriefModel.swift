@@ -113,7 +113,25 @@ final class BriefModel {
     /// The note the card shows once it is settled: the hub's words for what happens now.
     func doneNote(_ decision: Cockpit.BriefDecision) -> String { decision.doneNote }
 
-    func approve(_ id: Cockpit.DecisionId) async { await run(.decisionApprove(.init(decisionId: id)), at: .decision(id)) }
+    func approve(_ id: Cockpit.DecisionId) async {
+        if let card = view?.decisions.first(where: { $0.id == id }), card.need == .task {
+            await complete(id, words: card.doneLabel ?? "Done")
+        } else {
+            await run(.decisionApprove(.init(decisionId: id)), at: .decision(id))
+        }
+    }
+
+    func complete(_ id: Cockpit.DecisionId, words: String) async {
+        await run(.decisionChange(.init(decisionId: id, text: words)), at: .decision(id))
+    }
+
+    func putLater(_ id: Cockpit.DecisionId, choice: Cockpit.LaterChoice) async {
+        await run(.decisionLater(.init(choice: choice, decisionId: id)), at: .decision(id))
+    }
+
+    func bringBack(_ id: Cockpit.DecisionId) async {
+        await run(.decisionBringBack(.init(decisionId: id)), at: .decision(id))
+    }
     func undo(_ id: Cockpit.DecisionId) async { await run(.decisionUndo(.init(decisionId: id)), at: .decision(id)) }
     func undoOvernight(_ id: Cockpit.ActionId) async { await run(.agentActionUndo(.init(actionId: id)), at: .overnight(id)) }
     func redoOvernight(_ id: Cockpit.ActionId) async { await run(.agentActionRedo(.init(actionId: id)), at: .overnight(id)) }

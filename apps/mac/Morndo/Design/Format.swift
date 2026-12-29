@@ -91,6 +91,26 @@ enum Clock {
         namesOnlyTheMoment(timestamp) ? here : TimeZone(secondsFromGMT: offset(timestamp)) ?? .gmt
     }
 
+    /// The same workspace clock for the menu and the return line.
+    static func back(_ until: Cockpit.Timestamp, now: Date, zone: TimeZone, menuLabel: String? = nil) -> String {
+        guard let instant = until.date else { return "" }
+        var local = calendar
+        local.timeZone = zone
+        let timeParts = local.dateComponents([.hour, .minute], from: instant)
+        let time = String(format: "%02d:%02d", timeParts.hour ?? 0, timeParts.minute ?? 0)
+        if let menuLabel { return "\(menuLabel), \(time)" }
+
+        let days = local.dateComponents([.day], from: local.startOfDay(for: now), to: local.startOfDay(for: instant)).day ?? 0
+        let destination: String
+        switch days {
+        case ...0: destination = "today"
+        case 1: destination = "tomorrow"
+        case 2...6: destination = weekdays[local.component(.weekday, from: instant) - 1]
+        default: destination = "\(local.component(.day, from: instant)) \(months[local.component(.month, from: instant) - 1])"
+        }
+        return "Back \(destination) at \(time)"
+    }
+
     /// When something comes next, short enough to sit under a meter: "14:20" today, "Fri 08:40" in the next six days, "1 Dec"
     /// later.
     static func ahead(_ moment: Cockpit.Timestamp, now: Date) -> String? {
@@ -104,16 +124,16 @@ enum Clock {
 
     /// A due time in words, judged against the hub's `now` and the clock the due time is written on:
     /// "Today, 17:00", "Tomorrow", "Wednesday", "20 Nov", or "Overdue" once it has passed.
-    static func dueWords(_ due: Cockpit.Timestamp, now: Date) -> String {
-        guard let d = wall(due), let moment = due.date else { return "" }
+    static func dueWords(_ due: Cockpit.Timestamp, now: Date, here: TimeZone = .current) -> String {
+        guard let d = wall(due, here: here), let moment = due.date else { return "" }
         if moment < now { return "Overdue" }
         var zoned = Calendar(identifier: .gregorian)
-        zoned.timeZone = zone(of: due)
+        zoned.timeZone = zone(of: due, here: here)
         let today = zoned.dateComponents([.year, .month, .day], from: now)
         let n = Wall(year: today.year ?? 0, month: today.month ?? 0, day: today.day ?? 0, hour: 0, minute: 0)
         let days = calendar.dateComponents([.day], from: date(n), to: date(d)).day ?? 0
         switch days {
-        case 0: return "Today, \(hourMinute(due) ?? "")"
+        case 0: return String(format: "Today, %02d:%02d", d.hour, d.minute)
         case 1: return "Tomorrow"
         case 2...6: return weekday(d)
         default: return "\(d.day) \(months[d.month - 1])"
@@ -121,8 +141,8 @@ enum Clock {
     }
 
     /// The same for the brief's decision cards: "Due today, 14:00", "Due tomorrow", "Due Wednesday", "Due 20 Nov".
-    static func due(_ due: Cockpit.Timestamp, nowDate: Date) -> String {
-        let words = dueWords(due, now: nowDate)
+    static func due(_ due: Cockpit.Timestamp, nowDate: Date, here: TimeZone = .current) -> String {
+        let words = dueWords(due, now: nowDate, here: here)
         return words == "Overdue" ? words : "Due " + inSentence(words)
     }
 
@@ -174,10 +194,10 @@ enum Clock {
     }
 
     /// How many days ahead of the hub's now a moment falls, on the clock it is written in (0 today, 1 tomorrow).
-    static func daysAhead(_ moment: Cockpit.Timestamp, now: Date) -> Int? {
-        guard let wall = wall(moment) else { return nil }
+    static func daysAhead(_ moment: Cockpit.Timestamp, now: Date, here: TimeZone = .current) -> Int? {
+        guard let wall = wall(moment, here: here) else { return nil }
         var zoned = Calendar(identifier: .gregorian)
-        zoned.timeZone = zone(of: moment)
+        zoned.timeZone = zone(of: moment, here: here)
         let today = zoned.dateComponents([.year, .month, .day], from: now)
         let n = Wall(year: today.year ?? 0, month: today.month ?? 0, day: today.day ?? 0, hour: 0, minute: 0)
         return calendar.dateComponents([.day], from: date(n), to: date(wall)).day

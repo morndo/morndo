@@ -538,6 +538,7 @@ struct BriefCard<Content: View>: View {
 struct DueWords: View {
     let brief: BriefModel
     let due: Cockpit.Timestamp
+    var zone: TimeZone? = nil
 
     var body: some View {
         if due.rawValue == "1970-01-01T00:00:00.000Z" {
@@ -546,8 +547,8 @@ struct DueWords: View {
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 let now = brief.hubTime(at: context.date) ?? context.date
                 HStack(spacing: 6) {
-                    if Clock.daysAhead(due, now: now) == 0 { Dot(color: Palette.warn) }
-                    Text(Clock.due(due, nowDate: now))
+                    if Clock.daysAhead(due, now: now, here: zone ?? .current) == 0 { Dot(color: Palette.warn) }
+                    Text(Clock.due(due, nowDate: now, here: zone ?? .current))
                 }
             }
         }

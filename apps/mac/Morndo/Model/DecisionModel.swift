@@ -6,7 +6,32 @@ final class QueueModel {
     private let hub: any Hub
     private(set) var view: Cockpit.DecisionQueueView?
     private(set) var failure: String?
-    private var approveLabels: [Cockpit.DecisionId: String] = [:]
+    private var details: [Cockpit.DecisionId: Cockpit.DecisionView] = [:]
+    var nextFocus: Cockpit.DecisionId?
+
+    struct Group: Identifiable {
+        enum Kind: String, CaseIterable {
+            case decisions, tasks, later
+
+            var title: String {
+                switch self {
+                case .decisions: "Decisions"
+                case .tasks: "Only you can do"
+                case .later: "Later"
+                }
+            }
+
+            func contains(_ item: Cockpit.QueueItem) -> Bool {
+                if item.laterUntil != nil { return self == .later }
+                return self == (item.need == .task ? .tasks : .decisions)
+            }
+        }
+
+        let kind: Kind
+        let items: [Cockpit.QueueItem]
+        var id: Kind { kind }
+        var count: Int { items.count }
+    }
 
     init(hub: any Hub) {
         self.hub = hub
@@ -15,8 +40,8 @@ final class QueueModel {
     func load() async {
         do {
             let loaded = try await hub.read(Cockpit.DecisionQueueView.self, "/decisions")
-            approveLabels = await DecisionModel.approvalLabels(
-                for: loaded.items.filter { $0.state == .open && $0.canDecide }.map(\.id), hub: hub
+            details = await DecisionModel.readDetails(
+                for: loaded.items.filter { $0.state == .open && $0.laterUntil == nil && $0.canDecide }.map(\.id), hub: hub
             )
             view = loaded
             failure = nil
@@ -27,7 +52,27 @@ final class QueueModel {
 
     var items: [Cockpit.QueueItem] { view?.items ?? [] }
     var openCount: Int { Int(view?.open ?? 0) }
-    func approveLabel(for id: Cockpit.DecisionId) -> String { approveLabels[id] ?? "Approve" }
+    var showsGroupHeadings: Bool { groups.count > 1 }
+
+    var groups: [Group] {
+        Group.Kind.allCases.compactMap { kind in
+            let rows = items.filter(kind.contains)
+            return rows.isEmpty ? nil : Group(kind: kind, items: rows)
+        }
+    }
+
+    func detail(for id: Cockpit.DecisionId) -> Cockpit.DecisionView? { details[id] }
+
+    func approveLabel(for id: Cockpit.DecisionId) -> String {
+        guard let detail = details[id] else { return "" }
+        return DecisionModel.inlineLabel(for: detail)
+    }
+
+    func focusAfterLater(_ id: Cockpit.DecisionId, formerPosition: Int) {
+        let active = items.filter { $0.state == .open && $0.laterUntil == nil && $0.id != id }
+        nextFocus = active.dropFirst(max(0, formerPosition - 1)).first?.id ?? active.first?.id
+    }
+
 }
 
 @MainActor @Observable
@@ -78,7 +123,16 @@ final class DecisionModel {
     func hubNow(at device: Date) -> Date { hub.now(at: device) ?? device }
 
     var title: String { view?.title ?? "" }
-    var approveLabel: String { view?.approveLabel ?? "Approve" }
+    var approveLabel: String {
+        if view?.need == .task { return view?.doneLabel ?? "Done" }
+        return view?.approveLabel ?? "Approve"
+    }
+    var offersLater: Bool { view.map(Self.offersLater) ?? false }
+
+    static func offersLater(_ view: Cockpit.DecisionView) -> Bool {
+        guard view.state == .open, view.laterUntil == nil, let choices = view.laterChoices else { return false }
+        return !choices.isEmpty || view.laterDates != nil
+    }
     var canDecide: Bool { view?.canDecide ?? false }
     var openLaneTarget: Page? {
         guard let view, view.state == .open else { return nil }
@@ -91,18 +145,25 @@ final class DecisionModel {
     }
 
     static func approvalLabels(for ids: [Cockpit.DecisionId], hub: any Hub) async -> [Cockpit.DecisionId: String] {
-        await withTaskGroup(of: (Cockpit.DecisionId, String?).self) { group in
+        let details = await readDetails(for: ids, hub: hub)
+        return Dictionary(uniqueKeysWithValues: ids.map { id in
+            (id, details[id].map(inlineLabel) ?? "")
+        })
+    }
+
+    static func inlineLabel(for detail: Cockpit.DecisionView) -> String {
+        if detail.need == .task { return detail.doneLabel ?? "Done" }
+        return (detail.blocks ?? []).isEmpty ? detail.approveLabel : ""
+    }
+
+    static func readDetails(for ids: [Cockpit.DecisionId], hub: any Hub) async -> [Cockpit.DecisionId: Cockpit.DecisionView] {
+        await withTaskGroup(of: (Cockpit.DecisionId, Cockpit.DecisionView?).self) { group in
             for id in ids {
-                group.addTask {
-                    let decision = try? await hub.read(Cockpit.DecisionView.self, "/decisions/\(id)")
-                    // Both card lists use an empty label to offer only Open. The page keeps every option.
-                    guard let decision else { return (id, "") }
-                    return (id, (decision.blocks ?? []).isEmpty ? decision.approveLabel : "")
-                }
+                group.addTask { (id, try? await hub.read(Cockpit.DecisionView.self, "/decisions/\(id)")) }
             }
-            var labels: [Cockpit.DecisionId: String] = [:]
-            for await (id, label) in group { labels[id] = label }
-            return labels
+            var details: [Cockpit.DecisionId: Cockpit.DecisionView] = [:]
+            for await (id, detail) in group { details[id] = detail }
+            return details
         }
     }
     /// Where a reader who may not decide is told who does: the hub's own sentence.
@@ -147,7 +208,7 @@ final class DecisionModel {
     }
 
     var options: [Cockpit.DecisionOption] {
-        guard let view, view.state == .open, view.canDecide else { return [] }
+        guard let view, view.state == .open, view.canDecide, view.need != .task else { return [] }
         return view.options ?? []
     }
 
@@ -167,6 +228,7 @@ final class DecisionModel {
         guard view.canDecide else { return [] }
         switch view.state {
         case .open:
+            if view.need == .task { return [.approve] }
             if !options.isEmpty || approveLabel.isEmpty { return [.change] }
             return view.topicId == "owner-asks" ? [.approve, .change] : [.approve, .decline, .change]
         case .approved, .declined: return [.undo]
@@ -179,12 +241,26 @@ final class DecisionModel {
         await run(.decisionChoose(.init(decisionId: id, option: option.key)))
     }
 
-    func approve() async { await run(.decisionApprove(.init(decisionId: id))) }
+    func approve() async {
+        if view?.need == .task { await completeTask() }
+        else { await run(.decisionApprove(.init(decisionId: id))) }
+    }
+
+    func completeTask() async {
+        guard view?.need == .task else { return }
+        await run(.decisionChange(.init(decisionId: id, text: approveLabel)))
+    }
+
+    func putLater(_ choice: Cockpit.LaterChoice) async -> Bool {
+        await run(.decisionLater(.init(choice: choice, decisionId: id)))
+    }
+
+    func bringBack() async { await run(.decisionBringBack(.init(decisionId: id))) }
     func decline() async { await run(.decisionDecline(.init(decisionId: id))) }
     func undo() async { await run(.decisionUndo(.init(decisionId: id))) }
 
-    private func run(_ command: Cockpit.Command) async {
-        guard !acting else { return }
+    @discardableResult private func run(_ command: Cockpit.Command) async -> Bool {
+        guard !acting else { return false }
         acting = true
         defer { acting = false }
         actionFailure = nil
@@ -194,5 +270,6 @@ final class DecisionModel {
             actionFailure = (error as? HubFailure)?.words(record: "decision") ?? "The hub cannot be reached."
         }
         await load()
+        return actionFailure == nil
     }
 }
