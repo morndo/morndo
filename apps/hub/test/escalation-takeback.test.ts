@@ -10,6 +10,7 @@ import { endpointId, sessionId, type Message } from "@morndo/domain";
 import { Store } from "../src/adapters/store.ts";
 import { ledgerReader } from "../src/adapters/ledger.ts";
 import { fleetDeliveries } from "../src/adapters/fleet-deliveries.ts";
+import { watchDecisions } from "../src/application/cockpit-views/decisions.ts";
 import { EscalationService, type SettleInDoubt, type Watch } from "../src/application/escalation-service.ts";
 import { ManagerQueue } from "../src/application/manager-queue.ts";
 import { SendInDoubt, type SendOutcome } from "../src/application/ports.ts";
@@ -36,6 +37,7 @@ const auth: Authenticated = {
 };
 const buttons: Message = { id: "m1", at: T0 - 60_000, author: { kind: "agent", name: "manager" }, kind: "text", text: "Ready to ship.\n\n[buttons ny-7] ship=Ship it | hold=Hold for a day" };
 const tapped = (id: string, at: number): Message => ({ id, at, author: { kind: "principal", name: "You" }, kind: "text", text: "[tap ny-7] ship (Ship it)" });
+const untapped = (id: string, at: number): Message => ({ id, at, author: { kind: "principal", name: "You" }, kind: "text", text: UNTAP });
 const watch: Watch = {
   workers: () => [{ id: MANAGER, name: "manager" }],
   history: id => (id === MANAGER ? manager : []),
@@ -170,8 +172,8 @@ describe("typed directly", () => {
     clock = T0 + 120_000;
     const after = await start({ on: false });
     expect(item(after)).toMatchObject({ status: "open", decision: null });
-    // A tap typed by hand after the take-back is a new answer.
-    manager = [...manager, tapped("m3", T0 + 90_000)];
+    // A tap typed by hand after the take-back is a new answer: it follows the untap line.
+    manager = [...manager, untapped("m3", T0 + 5000), tapped("m4", T0 + 90_000)];
     after.poll();
     expect(item(after)).toMatchObject({ status: "answered", decision: { via: "elsewhere" } });
     expect(item(after)?.canUndo).toBeUndefined();
@@ -221,5 +223,135 @@ describe("typed directly", () => {
     await answer(svc, "ship", "r1");
     expect(await takeBack(svc, "u1")).toMatchObject({ ok: false, problem: "acted" });
     expect(item(svc)).toMatchObject({ status: "settled", decision: { choice: { key: "ship" } } });
+  });
+});
+
+const open = (svc: EscalationService) => expect(item(svc)).toMatchObject({ status: "open", decision: null });
+const see = (svc: EscalationService, ...lines: Message[]) => { manager = [buttons, ...lines]; svc.poll(); };
+const restart = async (o: Parameters<typeof start>[0]) => {
+  for (const r of running.splice(0)) { r.queue.stop(); r.svc.stop(); }
+  return start(o);
+};
+
+describe("an answer line read after the take-back", () => {
+  it.each(["typed", "delivered"] as const)("an answer %s whose line is read late never answers the question again", async state => {
+    const svc = await start();
+    await answer(svc, "ship", "r1");
+    rig.fleet.moveDelivery(ID, state === "typed" ? { state, typedAt: T0 + 5 } : { state, deliveredAt: T0 + 9 });
+    await until(() => (state === "typed" ? item(svc)?.waiting === "typed" : item(svc)?.decision?.delivery?.state === "delivered"));
+    clock = T0 + 5000;
+    expect(await takeBack(svc, "u1")).toEqual({ ok: true });
+    see(svc, tapped("m2", T0 + 50_000));
+    open(svc);
+    see(svc, tapped("m2", T0 + 50_000), untapped("m3", T0 + 51_000));
+    open(svc);
+    // Another reading of the same lines, without the untap line's place in it.
+    see(svc, tapped("m2", T0 + 50_000));
+    open(svc);
+  });
+
+  it("the untap line read once counts across a restart and after it left the window", async () => {
+    const svc = await start({ on: false });
+    await answer(svc, "ship", "r1");
+    clock = T0 + 5000;
+    await takeBack(svc, "u1");
+    const unread = await restart({ on: false });
+    see(unread, tapped("m2", T0 + 50_000));
+    open(unread);
+    see(unread, tapped("m2", T0 + 50_000), untapped("m3", T0 + 51_000));
+    const after = await restart({ on: false });
+    see(after);
+    see(after, tapped("m4", T0 + 90_000));
+    expect(item(after)).toMatchObject({ status: "answered", decision: { via: "elsewhere" } });
+  });
+
+  it("A, taken back, B, with A's lines read late: B stands", async () => {
+    const svc = await start({ on: false });
+    await answer(svc, "ship", "r1");
+    clock = T0 + 5000;
+    await takeBack(svc, "u1");
+    expect(await answer(svc, "hold", "r2")).toMatchObject({ ok: true });
+    see(svc, tapped("m2", T0 + 50_000), untapped("m3", T0 + 51_000));
+    expect(item(svc)).toMatchObject({ status: "answered", decision: { choice: { key: "hold" }, via: "here" }, canUndo: true });
+  });
+
+  it("two take-backs wait for two untap lines", async () => {
+    const svc = await start({ on: false });
+    for (const request of ["r1", "r2"]) {
+      await answer(svc, "ship", request);
+      clock += 1000;
+      await takeBack(svc, `undo-${request}`);
+    }
+    see(svc, tapped("m2", T0 + 50_000), untapped("m3", T0 + 51_000), tapped("m4", T0 + 52_000));
+    open(svc);
+    see(svc, tapped("m2", T0 + 50_000), untapped("m3", T0 + 51_000), tapped("m4", T0 + 52_000), untapped("m5", T0 + 53_000));
+    open(svc);
+  });
+
+  it("the answer and the take-back recorded as one message answer nothing", async () => {
+    const svc = await start({ on: false });
+    await answer(svc, "ship", "r1");
+    clock = T0 + 5000;
+    await takeBack(svc, "u1");
+    see(svc, { ...tapped("m2", T0 + 50_000), text: `[tap ny-7] ship (Ship it)\n${UNTAP}` });
+    open(svc);
+    // The untap line in it was read: a later tap is a new answer.
+    see(svc, { ...tapped("m2", T0 + 50_000), text: `[tap ny-7] ship (Ship it)\n${UNTAP}` }, tapped("m3", T0 + 60_000));
+    expect(item(svc)).toMatchObject({ status: "answered", decision: { via: "elsewhere" } });
+  });
+
+  it("a take-back cancelled in the queue typed nothing and waits for no line", async () => {
+    const svc = await start();
+    await answer(svc, "ship", "r1");
+    clock = T0 + 5000;
+    await takeBack(svc, "u1");
+    see(svc, tapped("m2", T0 + 50_000));
+    expect(item(svc)).toMatchObject({ status: "answered", decision: { via: "elsewhere" } });
+  });
+});
+
+describe("an asker that was never told of a take-back", () => {
+  const NOT_TOLD = "The asker was not told that you took your answer back. Tell them yourself.";
+  const UNTAP_ID = "hub:untap:ny-7:m1";
+  async function told(svc: EscalationService) {
+    await answer(svc, "ship", "r1");
+    rig.fleet.moveDelivery(ID, { state: "typed", typedAt: T0 + 5 });
+    await until(() => item(svc)?.waiting === "typed");
+    clock = T0 + 5000;
+    expect(await takeBack(svc, "u1")).toEqual({ ok: true });
+    expect(item(svc)?.notice).toBeUndefined();
+  }
+  const view = (svc: EscalationService) => {
+    const watched = watchDecisions(svc, () => clock, () => {});
+    const queued = item(svc)!;
+    const got = watched.read(`ny-7--${queued.version}`);
+    watched.stop();
+    return got;
+  };
+
+  it("says so on the open question when the fleet gives the line up, until a new answer", async () => {
+    const svc = await start();
+    await told(svc);
+    rig.fleet.moveDelivery(UNTAP_ID, { state: "given_up", why: "expired" });
+    await until(() => item(svc)?.notice === NOT_TOLD);
+    expect(view(svc)?.ifNoAnswer).toBe(NOT_TOLD);
+    // The old answer, still in the asker's input, is read after all: it answers nothing.
+    see(svc, tapped("m2", T0 + 50_000));
+    open(svc);
+    expect(await answer(svc, "hold", "r2")).toMatchObject({ ok: true });
+    expect(item(svc)?.notice).toBeUndefined();
+  });
+
+  it("says so when a start with the queue off cancels the line, and keeps saying it across restarts", async () => {
+    const svc = await start();
+    await told(svc);
+    const off = await restart({ on: false });
+    await until(() => item(off)?.notice === NOT_TOLD);
+    const again = await restart({ on: false });
+    expect(item(again)?.notice).toBe(NOT_TOLD);
+    list(true);
+    again.poll();
+    expect(item(again)).toMatchObject({ status: "settled" });
+    expect(item(again)?.notice).toBeUndefined();
   });
 });
