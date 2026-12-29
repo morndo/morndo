@@ -3,7 +3,7 @@
 // §7). The example itself is the fixture; every mutation is one rule broken.
 import { describe, expect, it } from "vitest";
 import {
-  askFromBrief, askVersion, briefMarkdown, cardOf, Escalations, escalationId, endpointId, hasMoney, HUB_TTL_MS,
+  askFromBrief, askVersion, briefMarkdown, briefSections, cardOf, Escalations, escalationId, endpointId, hasMoney, HUB_TTL_MS,
   KEEP_SETTLED_MS, lintBrief, refusal, sessionId,
   type Ask, type BriefProblem, type DecisionBrief, type Sighting, type SourceState,
 } from "../src/index.ts";
@@ -811,5 +811,37 @@ describe("askVersion: a restated brief changes it, with or without the markdown 
       shortTitle: "Short", summary: "One sentence.", minutes: 2, link: null, details: "The long text.",
     });
     expect(v).toBe("vd53659b59b");                           // pinned before briefVersion joined the hash
+  });
+});
+
+describe("the case on the decision page", () => {
+  it("keeps the ask, the option order, the figures and the terms of approval", () => {
+    const b = lintBrief(example(), NOW).brief!;
+    const { context, sections } = briefSections(b);
+    expect(context).toBe([b.ask.text, "Alternative: " + b.ask.alternative, "Main uncertainty: " + b.ask.uncertainty].join("\n\n"));
+    expect(context).toContain("**$2,400**");
+    expect(sections.map(s => s.title)).toEqual(["Why now", "Options compared", "Why the recommendation",
+      "Risk and control", "What your approval allows", "Evidence"]);
+    const body = sections.map(s => s.text).join("\n");
+    expect(sections[1]!.text).toContain("| Factor | Keep manual triage | Extend the triage script | Buy a hosted add-on |");
+    expect(sections[1]!.text).toContain("| Year-one cost | $0 | $2,400 | $2,160 |");
+    for (const word of [b.whyNow, b.comparison.note, b.why.text, ...b.why.assumptions, b.why.downside,
+      b.changeIf, b.risk.risk, b.risk.control, ...b.authorizes.limits, b.authorizes.freshApproval,
+      b.authorizes.reviewPoint, ...b.evidence.map(e => "[" + e.label + "](" + e.url + ")")]) expect(body).toContain(word);
+    expect(body).not.toContain(b.ifNoAnswer);
+  });
+
+  it("omits empty evidence and assumptions, and keeps one row and one cell per value", () => {
+    const b = lintBrief(example(), NOW).brief!;
+    b.evidence = [];
+    b.why.assumptions = [];
+    b.comparison.rows[0]!.cells[0] = "one | two\r\nthree";
+    const { sections } = briefSections(b);
+    expect(sections).toHaveLength(5);
+    expect(sections[2]!.text).not.toContain("Assumptions");
+    const table = sections[1]!.text.split("\n\n")[0]!.split("\n");
+    expect(table).toHaveLength(b.comparison.rows.length + 2);
+    expect(table[2]).toContain("one &#124; two three");
+    expect(table.every(row => row.split("|").length === b.options.length + 3)).toBe(true);
   });
 });

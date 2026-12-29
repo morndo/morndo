@@ -11,6 +11,7 @@ import { parseBriefMarkdown } from "../src/adapters/brief-template.ts";
 import { ledgerReader } from "../src/adapters/ledger.ts";
 import { EscalationService, type Watch } from "../src/application/escalation-service.ts";
 import { ORIGIN, startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
+import { readCockpit, signedCookie } from "./helpers/cockpit.ts";
 import { frameText } from "./http-crash-fixture.ts";
 import type { RawData, WebSocket } from "ws";
 
@@ -82,6 +83,28 @@ const briefJson = () => {
 };
 
 describe("filing a brief", () => {
+  it("opens the whole case, redacts the new words and leaves the headline on the card", async () => {
+    await boot();
+    const brief = briefJson();
+    const sample = "sk-ant-" + "z".repeat(30);
+    brief.whyNow = "Review " + sample;
+    expect((await agent(manager()).call("POST", "/api/agent/decisions", { json: brief })).status).toBe(201);
+    hub.escalations.poll();
+    const cookie = await signedCookie(hub);
+    const queue = await readCockpit(hub, "/api/cockpit/decisions", cookie);
+    const id = (queue.body as { items: { id: string }[] }).items[0]!.id;
+    const result = await readCockpit(hub, "/api/cockpit/decisions/" + id, cookie);
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      context: [brief.ask.text, "Alternative: " + brief.ask.alternative, "Main uncertainty: " + brief.ask.uncertainty].join("\n\n"),
+      cardContext: brief.headline, ifNoAnswer: brief.ifNoAnswer,
+      sections: ["Why now", "Options compared", "Why the recommendation", "Risk and control",
+        "What your approval allows", "Evidence"].map(title => expect.objectContaining({ title })),
+    });
+    expect(JSON.stringify(result.body)).toContain("Review [redacted]");
+    expect(JSON.stringify(queue.body)).not.toContain(brief.ask.text);
+  });
+
   it("accepts the guide's markdown and the same brief as JSON, and a dry run stores nothing", async () => {
     await boot();
     const token = manager();

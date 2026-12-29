@@ -15,3 +15,11 @@ describe("decision options (1.15.0)", () => {
     for (const option of ["", "a".repeat(201), undefined]) expect(validate("Command", { ...choose, option }).ok).toBe(false);
   });
 });
+
+it("reads 1.15 decisions and checks each section of a 1.16 decision", () => {
+  const view = loadFixtures("gtm").find(file => file.path.endsWith("decisions/d1.json"))!.value as DecisionView;
+  const { sections: _, ...older } = view;
+  expect(validate("DecisionView", older).ok).toBe(true);
+  expect(validate("DecisionView", { ...older, sections: [{ title: "Details", text: "**Two** days" }] }).ok).toBe(true);
+  expect(validate("DecisionView", { ...older, sections: [{ title: "Details" }] }).ok).toBe(false);
+});

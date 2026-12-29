@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import SwiftUI
 import Testing
 @testable import Morndo
 
@@ -14,7 +15,7 @@ import Testing
 
     @Test func aDecisionPageHasItsFiveSectionsAndItsOwnApproveLabel() async {
         let hub = MockHub.gtm()
-        hub.reply(Path.decision("d1"), fixture: "decision-d1") { $0["options"] = nil }
+        hub.reply(Path.decision("d1"), fixture: "decision-d1") { $0["options"] = nil; $0["sections"] = nil }
         let model = DecisionModel(hub: hub, id: "d1")
         await model.load()
         #expect(model.title == "Move \u{20AC}1,200 a week from LinkedIn to Google Search")
@@ -23,6 +24,39 @@ import Testing
         #expect(model.sections == [.context, .numbers, .scenarios, .suggestion, .nextSteps])
         #expect(model.canDecide)
         #expect(model.actions == [.approve, .decline, .change])
+    }
+
+    @Test func theCaseStartsAtTwoAndMovesTheNumbersToFour() async {
+        let hub = MockHub.gtm()
+        hub.reply(Path.decision("d1"), fixture: "decision-d1") {
+            $0["sections"] = [["title": "Why now", "text": "Due **today**."],
+                              ["title": "Options compared", "text": "Keep both."]]
+        }
+        let model = DecisionModel(hub: hub, id: "d1")
+        await model.load()
+        #expect(model.sections == [.context, .filed(0), .filed(1), .numbers, .scenarios, .suggestion, .nextSteps])
+        #expect(model.view?.sections?.map(\.title) == ["Why now", "Options compared"])
+    }
+
+    @Test(arguments: [700, 320])
+    func wideComparisonScrollsWithinItsColumn(width: Int) {
+        let value = String(repeating: "W", count: 100)
+        let table = "| Factor | First | Second |\n|---|---|---|\n| Time | \(value) | \(value) |"
+        let host = NSHostingController(rootView: DecisionMarkdown(text: table))
+        let limit = CGFloat(width)
+        let fit = host.sizeThatFits(in: CGSize(width: limit, height: 1000))
+        #expect(fit.width <= limit)
+        #expect(fit.height > 0)
+    }
+
+    @Test func decisionWordsKeepEmphasisAndPipesInsideCells() {
+        let words = LaneMarkdown(source: "**$24**\n\n| Value | Other |\n|---|---|\n| X &#124; Y | Z |")
+        #expect(words.plainText.contains("$24"))
+        #expect(!words.plainText.contains("**"))
+        #expect(words.plainText.contains("X | Y"))
+        #expect(DecisionMarkdown.allows(URL(string: "https://sample.example/notes")!))
+        #expect(!DecisionMarkdown.allows(URL(string: "http://sample.example/notes")!))
+        #expect(!DecisionMarkdown.allows(URL(string: "file:///sample")!))
     }
 
     @Test func approveThenUndoThenDeclineThenUndo() async {

@@ -238,3 +238,14 @@ fn a_decision_from_before_1_15_reads_with_no_options_and_nothing_to_take_back() 
     assert!(read.options.is_empty());
     assert!(!read.can_undo);
 }
+
+#[test]
+fn a_decision_from_1_15_has_no_filed_sections() {
+    let mut old: Value = serde_json::from_str(include_str!(
+        "../../../packages/cockpit-api/fixtures/gtm/decisions/d1.json"
+    ))
+    .unwrap();
+    old.as_object_mut().unwrap().remove("sections");
+    let view: DecisionView = serde_json::from_value(old).unwrap();
+    assert!(view.sections.is_empty());
+}

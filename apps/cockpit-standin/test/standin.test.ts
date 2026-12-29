@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { WebSocket as NodeSocket } from "ws";
+import { validate, type DecisionView } from "@morndo/cockpit-api";
 import { World } from "../src/world.ts";
 
 const BASE = "/api/cockpit";
@@ -353,4 +354,19 @@ describe("choosing an option in the stand-in", () => {
       expect((await get(url, "/decisions/d1")).body).toMatchObject({ state: "open", doneNote: open.doneNote, canUndo: false });
     } finally { await stop(); }
   });
+});
+
+it.each(["gtm", "dev"] as const)("serves the complete case for %s", async module => {
+  const { url, stop } = await boot(module);
+  try {
+    const { status, body } = await get(url, "/decisions/d1");
+    expect(status).toBe(200);
+    expect(validate("DecisionView", body).ok).toBe(true);
+    const sections = (body as DecisionView).sections!;
+    expect(sections.map(s => s.title)).toEqual(["Why now", "Options compared", "Why the recommendation",
+      "Risk and control", "What your approval allows", "Evidence"]);
+    const rows = sections[1]!.text.split("\n").filter(line => line.startsWith("|"));
+    expect(rows).toHaveLength(7);
+    expect(rows.every(line => line.split("|").length === 6)).toBe(true);
+  } finally { await stop(); }
 });
