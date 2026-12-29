@@ -735,6 +735,15 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `),
   },
+  {
+    version: 49,
+    name: "decision picture storage size",
+    compat: "additive",
+    up: db => db.exec(`
+      ALTER TABLE brief_pictures ADD COLUMN size INTEGER NOT NULL DEFAULT 0;
+      UPDATE brief_pictures SET size = length(bytes);
+    `),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

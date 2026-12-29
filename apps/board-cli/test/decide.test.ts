@@ -212,6 +212,7 @@ it("expires abandoned and legacy stranded pictures while keeping the draft", asy
   expect(draft.code).toBe(0);
   expect(hub.store.pruneBriefPictures(NOW - 1)).toBe(0);
   expect(hub.store.pruneBriefPictures(NOW)).toBe(1);
+  expect((await cli(["show", draft.out, "--pictures", hub.dir], manager)).err).toContain("picture no longer stored");
   const show = await cli(["show", draft.out], manager);
   expect(show.out).toContain("picture no longer stored");
   expect(show.out).toContain("One dot");
@@ -226,10 +227,15 @@ it("limits illustrated drafts by lane and counts stored lengths across versions"
   expect((await draftWithPicture(illustrated(), "lilac")).code).toBe(0);
   expect((await draftWithPicture(example())).code).toBe(0);
   expect((await draftWithPicture(illustrated(), "violet", "d-1")).code).toBe(0);
+  const lengths = hub.store.db.prepare("SELECT size, length(bytes) AS length FROM brief_pictures").all() as { size: number; length: number }[];
+  expect(lengths.every(row => row.size === row.length && row.size === hub.store.seals.sealedSize(png.length))).toBe(true);
   hub.store.db.exec("UPDATE brief_pictures SET size = 536870912 WHERE brief_id='d-1'");
+  expect((await post(files(), illustrated(), manager, "?dry=1")).status).toBe(422);
   expect((await post(files())).status).toBe(422);
   expect((await post({}, example())).status).toBe(201);
   expect(rows()).toHaveLength(6);
+  expect((await draftWithPicture(example(), "violet", "d-1")).code).toBe(0);
+  expect((await draftWithPicture()).code).toBe(0);
 });
 
 it("refuses a turned JPEG before removing EXIF, on the command and on the hub", async () => {

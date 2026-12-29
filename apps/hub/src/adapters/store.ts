@@ -1274,14 +1274,25 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
     this.db.prepare("UPDATE job_notices SET acked = 1 WHERE id = ?").run(id);
   }
 
-  // Decision briefs (ADR-0023). The counter only grows, and is taken in the same transaction as the insert, only once
-  // the brief is accepted (a refusal burns no number, as the board's counter, B7). A ref id (ny-…) takes none.
+  pictureSpace(lane: string | null, replacing: string | null) {
+    // Count only current draft versions. Closed and replaced rows still
+    // occupy space while their retention period runs.
+    const usage = this.db.prepare(`
+      SELECT COALESCE(SUM(size), 0) AS bytes,
+        COUNT(DISTINCT CASE WHEN b.state='draft' AND b.asker_name=? THEN p.brief_id END) AS drafts
+      FROM brief_pictures p
+      LEFT JOIN decision_briefs b ON b.id=p.brief_id AND b.version=p.version
+      WHERE p.brief_id IS NOT ?
+    `).get(lane, replacing) as { bytes: number; drafts: number };
+    return usage;
+  }
+
   saveBriefPictures(id: string, version: number, rows: PictureRow[]) {
     if (!rows.length) return;
-    const insert = this.db.prepare("INSERT INTO brief_pictures VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+    const insert = this.db.prepare("INSERT INTO brief_pictures VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
     for (const [i, { picture, mime, bytes }] of rows.entries()) {
       const sealed = this.seals.sealBytes(bytes, { table: "brief_pictures", row: picture.id, column: "bytes" });
-      insert.run(picture.id, id, version, i + 1, mime, picture.width, picture.height, sealed);
+      insert.run(picture.id, id, version, i + 1, mime, picture.width, picture.height, sealed, sealed.byteLength);
     }
   }
 
@@ -1301,12 +1312,26 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
   }
 
   pruneBriefPictures(cutoff: number) {
-    return this.db.prepare(`DELETE FROM brief_pictures AS p WHERE EXISTS (
-      SELECT 1 FROM decision_briefs AS b WHERE b.id=p.brief_id AND
-        ((b.version=p.version AND b.closed_at<=?) OR (b.version=p.version+1 AND b.filed_at<=?))
-    )`).run(cutoff, cutoff).changes;
+    // Older drafts may have no successor at this id after the manager claimed a ref.
+    return this.db.prepare(`DELETE FROM brief_pictures AS p WHERE
+      NOT EXISTS (SELECT 1 FROM decision_briefs WHERE id=p.brief_id AND version=p.version)
+      OR EXISTS (
+        SELECT 1 FROM decision_briefs AS b WHERE b.id=p.brief_id AND
+          ((b.version=p.version AND (b.closed_at<=? OR (b.state='draft' AND b.filed_at<=?)))
+            OR (b.version=p.version+1 AND b.filed_at<=?))
+      )`).run(cutoff, cutoff, cutoff).changes;
   }
 
+  removeDraftPictures(id: string, version: number) {
+    this.db.prepare("DELETE FROM brief_pictures WHERE brief_id=? AND version=?").run(id, version);
+  }
+
+  hasBriefPictures(id: string, version: number) {
+    return !!this.db.prepare("SELECT 1 FROM brief_pictures WHERE brief_id=? AND version=?").get(id, version);
+  }
+
+  // Decision briefs (ADR-0023). The counter only grows, and is taken in the same transaction as the insert, only once
+  // the brief is accepted (a refusal burns no number, as the board's counter, B7). A ref id (ny-…) takes none.
   peekBriefNumber(): number { return (this.setting<number>("brief_counter") ?? 0) + 1; }
   takeBriefNumber(n: number) {
     if (n !== this.peekBriefNumber()) throw new Error(`brief number ${n} is not the next one`);

@@ -30,6 +30,11 @@ export class Sealer {
     return this.sealBytes(Buffer.from(plain, "utf8"), ctx).toString("ascii");
   }
 
+  // The quota includes the key id, nonce, authentication tag and base64 expansion.
+  sealedSize(length: number): number {
+    return 5 + this.#ring.current.length + 16 + Math.ceil((length + TAG) * 4 / 3);
+  }
+
   sealBytes(plain: Uint8Array, ctx: SealContext): Buffer {
     const id = this.#ring.current;
     this.#onUse?.(id);

@@ -264,6 +264,10 @@ Use Picture: file | caption | alt alone or in place of a Today or After fence. E
 Crop to what matters. Remove names and secrets first because the hub cannot hide them in a picture.
 The caption says why it matters. The alt says what the reader learns from it.
 Use up to four PNGs or JPEGs from the brief folder. Run morndo-decide show d-1 --pictures folder to save them in an existing folder.
+A lane can keep pictures in five drafts. Restating a draft removes its old pictures immediately.
+The hub drops pictures after 30 days in a draft or 30 days after a decision closes or changes version.
+At 512 MiB of stored pictures, wait for space or file without pictures. The text stays readable.
+
 
 Add one optional `## Examples` at the very end after Evidence. Drop that section from the template if unused.
 

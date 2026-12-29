@@ -4,7 +4,7 @@
 // token, never the text. A refusal is a log line of its codes, not an audit row.
 import {
   HUB_TTL_MS, KEEP_SETTLED_MS,
-  type Asker, type BoardActor, type BriefProblem, type DecisionBrief,
+  briefPictures, type Asker, type BoardActor, type BriefProblem, type DecisionBrief,
 } from "@morndo/domain";
 import { lintForFiling, parseBriefMarkdown } from "../adapters/brief-template.ts";
 import { preparePictures } from "../adapters/brief-pictures.ts";
@@ -57,10 +57,14 @@ export type BriefSummary = {
   answer: BriefAnswer; draftedBy: string | null; asker: { kind: "manager" | "worker"; name: string };
   resolution: string | null;
 };
-export type BriefDetail = BriefSummary & { brief: DecisionBrief };
+export type BriefDetail = BriefSummary & { brief: DecisionBrief; picturesRemoved?: true };
 
 const filer = (actor: BoardActor): Filer | null =>
   actor.kind === "principal" ? null : { kind: actor.kind, name: actor.name, token: actor.token };
+
+function refusePictures(text: string) {
+  return { ok: "refused" as const, problems: [{ level: "error" as const, code: "bad_block", where: "blocks", text }] };
+}
 
 export class BriefService {
   #store: Store;
@@ -144,17 +148,22 @@ export class BriefService {
     const warnings = lint.problems.filter(p => p.level === "warning");
     let prepared;
     try { prepared = preparePictures(lint.brief, pictures === undefined ? {} : pictures); }
-    catch (e) {
-      return { ok: "refused", problems: [{ level: "error", code: "bad_block", where: "blocks", text: (e as Error).message }] };
-    }
+    catch (e) { return refusePictures((e as Error).message); }
     const { brief, rows } = prepared;
     const state: BriefState = previous ? previous.state : who.kind === "worker" ? "draft" : "open";
     // Only an open brief claims a ref. A draft keeps the ref in its text for a later forward, and holds no id.
     const ref = state === "open" ? brief.ref : null;
     const early = this.#filingRefusal(brief, state, ref, previous, who);
     if (early) return early;
-    if (dry) return { ok: "dry", warnings };
     const result = this.#store.transaction(() => {
+      if (rows.length) {
+        const replacing = previous?.state === "draft" ? previous.id : null;
+        const usage = this.#store.pictureSpace(state === "draft" ? who.name : null, replacing);
+        const size = rows.reduce((total, row) => total + this.#store.seals.sealedSize(row.bytes.byteLength), 0);
+        if (usage.drafts >= 5) return refusePictures("this lane has five drafts with pictures; forward one or remove its pictures and restate it");
+        if (usage.bytes + size > 512 * 1024 * 1024) return refusePictures("picture storage is full; wait for space or file the decision without pictures");
+      }
+      if (dry) return { ok: "dry" as const, warnings };
       const taken = ref !== null && !previous ? this.#store.brief(ref) : null;
       if (taken && this.#holdsRef(taken)) return { ok: false as const, problem: "ref_taken" as const };
       const askerKind = previous?.askerKind ?? who.kind;
@@ -168,6 +177,7 @@ export class BriefService {
         filedByKind: previous?.filedByKind ?? who.kind, filedByName: previous?.filedByName ?? who.name,
         brief, state, filedAt: now, resolution: null, draftedBy: previous?.draftedBy ?? null, closedAt: null,
       };
+      if (previous?.state === "draft") this.#store.removeDraftPictures(previous.id, previous.version);
       this.#store.insertBrief(row);
       this.#store.saveBriefPictures(id, version, rows);
       if (n !== null) this.#store.takeBriefNumber(n);
@@ -200,7 +210,9 @@ export class BriefService {
     this.#refresh();
     const row = this.#store.brief(id);
     if (!row || !this.#canSee(row, who)) return { ok: false, problem: "unknown" };
-    return { ok: true, request: { ...this.#summary(row, this.#escalations.board()), brief: row.brief } };
+    const removed = briefPictures(row.brief).length > 0 && !this.#store.hasBriefPictures(row.id, row.version);
+    return { ok: true, request: { ...this.#summary(row, this.#escalations.board()), brief: row.brief,
+      ...(removed ? { picturesRemoved: true as const } : {}) } };
   }
 
   withdraw(actor: BoardActor, id: string, why: string): BriefAction {

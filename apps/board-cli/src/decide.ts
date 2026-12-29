@@ -126,6 +126,7 @@ class Unreachable extends Error { constructor(message: string) { super(message);
 
 type Answer = { kind: "option"; key: string; label: string } | { kind: "words" } | null;
 type Summary = {
+  picturesRemoved?: boolean;
   id: string; version: number; topic: string; headline: string; status: string;
   answer: Answer; draftedBy: string | null; asker: { kind: string; name: string }; resolution: string | null;
 };
@@ -252,6 +253,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
       io.out(request.headline);
       if (request.resolution) io.out(`  ${request.resolution}`);
       if (request.brief) { io.out(""); io.out(briefMarkdown(request.brief)); }
+      if (request.picturesRemoved) io.out("picture no longer stored");
       io.out("");
       io.out(`Answer: ${answerText(request.answer)}`);
     };
@@ -281,6 +283,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
         if (flags.pictures === true || flags.pictures === "") throw new Usage("give an existing folder after --pictures");
         const folder = text("pictures");
         if (folder) {
+          if (request.picturesRemoved) throw new Refused("picture no longer stored");
           try {
             if (!statSync(folder).isDirectory()) throw new Error();
           } catch { throw new Refused("choose an existing folder for --pictures"); }
