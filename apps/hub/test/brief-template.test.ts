@@ -2,7 +2,7 @@
 // and a column that isn't an option is named. One change each, so a parser that drops text still fails.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { lintBrief } from "@morndo/domain";
+import { briefMarkdown, lintBrief } from "@morndo/domain";
 import { BRIEF_TEMPLATE, parseBriefMarkdown } from "../src/adapters/brief-template.ts";
 
 const NOW = Date.parse("2026-10-01T00:00:00Z");
@@ -41,4 +41,30 @@ describe("the brief template", () => {
     const parsed = parseBriefMarkdown(dropped);
     expect(parsed.problems.map(p => p.code)).toContain("table_columns");
   });
+});
+
+describe("the last Examples section", () => {
+  const fenced = (text: string) => ["```", text, "```"].join("\n");
+  const read = (body: string) => parseBriefMarkdown(example() + "\n## Examples\n" + body);
+  it("round trips headings, markdown, blank lines, spaces, tabs and fences as words", () => {
+    const sample = "\n ## An ask\n## Evidence\n\t[raw](http://sample.example)\n```\n**yes**  \n";
+    const blocks = [{ kind: "example", text: sample }, { kind: "copy", title: "Notice", text: "Done." },
+      { kind: "comparison", title: "Status", today: { kind: "text", text: "Open" }, after: { kind: "text", text: "Closed" } }];
+    const first = lintBrief({ ...parseBriefMarkdown(example()).draft, blocks }, NOW).brief!;
+    const printed = briefMarkdown(first);
+    expect(printed).toContain("## Examples");
+    const parsed = parseBriefMarkdown(printed.replaceAll("\n", "\r\n"));
+    expect(parsed.problems).toEqual([]);
+    expect(parsed.draft.blocks).toEqual(blocks);
+    expect(lintBrief(parsed.draft, NOW).brief?.blocks).toEqual(blocks);
+  });
+
+  it.each(["Other:\n", "After:\n", "Today:\n", "Example:\n````\nopen\n", "Copy:\nmissing",
+    "Today:\n" + fenced("A") + "\nToday:\n", "Today:\n" + fenced("A") + "\nAfter:\n" + fenced("B") + "\nAfter:\n"])(
+    "names the broken block in %s", source => {
+      const errors = read(source + fenced("value")).problems;
+      expect(errors).toHaveLength(1);
+      expect(errors[0]!.where).toMatch(/blocks\[0\]/);
+      expect(errors[0]!.text).not.toContain("\n");
+    });
 });

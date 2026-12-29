@@ -16,3 +16,13 @@ it("keeps the hub strict and maps new event and enum values for installed reader
   expect(parseResponse("DecisionState", "paused")).toEqual({ ok: true, value: "unknown" });
   expect(parseFeedFrame({ type: "feed.reset" })).toEqual({ ok: true, value: { type: "feed.reset" } });
 });
+
+it("skips a new decision block and a new side while retaining the other words", () => {
+  const copy = { kind: "copy", title: "Receipt", text: "  **Two** days  " };
+  const newer = { kind: "later", value: 7 };
+  expect(parseResponse("DecisionBlock", copy)).toMatchObject({ ok: true, value: copy });
+  for (const shape of ["DecisionBlock", "DecisionSide"]) {
+    expect(validate(shape, newer).ok).toBe(false);
+    expect(parseResponse(shape, newer)).toEqual({ ok: true, value: { kind: "unknown" } });
+  }
+});

@@ -116,3 +116,9 @@ describe("a decision item's brief on the wire (§4.5)", () => {
     expect(readFileSync(path, "utf8")).toBe(generated);
   });
 });
+
+it("reads older cases and literal comparison sides on the wire", () => {
+  const blocks = [{ kind: "comparison", today: { kind: "text", text: " Old " }, after: { kind: "text", text: " New " } }];
+  expect(DecisionBriefSchema.parse({ ...brief, blocks })).toMatchObject({ blocks });
+  expect(DecisionBriefSchema.parse(brief)).not.toHaveProperty("blocks");
+});

@@ -288,8 +288,8 @@ describe("DB5: money needs its assumptions, every brief a downside case", () => 
     expect(lines(d => { delete (d.why as { downside?: string }).downside; })).toEqual(["error no_downside (why.downside)"]);
     expect(lines(d => { (d.why as { downside: string }).downside = " "; })).toEqual(["error no_downside (why.downside)"]);
   });
-  it("assumptions may be empty when no money appears", () => {
-    expect(lines(d => {
+  it("a figure in literal words also needs an assumption", () => {
+    const noMoney = (d: Record<string, unknown>) => {
       (d.why as { assumptions: string[] }).assumptions = [];
       (d.ask as { text: string; alternative: string }).text = "Approve **6 agent-days** to extend the in-house triage script. It pays back in about **3 weeks**.";
       (d.ask as { text: string; alternative: string }).alternative = "buy the hosted add-on (C); it starts faster and costs more from month 14.";
@@ -300,7 +300,12 @@ describe("DB5: money needs its assumptions, every brief a downside case", () => 
       (d.authorizes as { limits: string[] }).limits = ["Up to 6 agent-days on the script and its tests."];
       (d.authorizes as { freshApproval: string }).freshApproval = "a new vendor, or sending ticket text outside our systems.";
       (d.why as { downside: string }).downside = "if the saving is only 2 hours a week, B still beats A; we would stop at the review point.";
-    })).toEqual([]);
+    };
+    expect(lines(noMoney)).toEqual([]);
+    expect(lines(d => {
+      noMoney(d);
+      d.blocks = [{ kind: "copy", text: "$36" }];
+    })).toEqual(["error money_without_assumption (why.assumptions)"]);
   });
 });
 
@@ -845,5 +850,32 @@ describe("the case on the decision page", () => {
     expect(table).toHaveLength(b.comparison.rows.length + 2);
     expect(table[2]).toContain("one &#124; two three");
     expect(table.every(row => row.split("|").length === b.options.length + 3)).toBe(true);
+  });
+});
+
+describe("literal blocks", () => {
+  const block = { kind: "example", text: "  # Route\n\n\t**wait**  " };
+  const draft = (blocks: unknown) => ({ ...example(), blocks });
+  it("keeps literal words and prints a longer fence for a fence in the words", () => {
+    const b = lintBrief(draft([block, { kind: "copy", title: "Line", text: "start\n```\nend" }]), NOW).brief!;
+    expect(b.blocks?.[0]).toEqual(block);
+    const out = briefMarkdown(b);
+    expect(out).toContain("## Examples\nExample:\n```\n" + block.text + "\n```");
+    expect(out).toContain("Copy: Line\n````\nstart\n```\nend\n````");
+  });
+  it("limits the list, both sides, the title and the whole brief", () => {
+    for (const blocks of [[], Array(7).fill(block), [{ ...block, title: "x".repeat(81) }],
+      [{ ...block, text: " " }], [{ ...block, text: "a".repeat(2001) }], [{ ...block, extra: true }],
+      [{ kind: "comparison", today: { kind: "text", text: "x" } }],
+      [{ kind: "comparison", today: { kind: "text", text: "x" }, after: { kind: "text", text: "" } }],
+      [{ kind: "example", text: "a\u0000b" }], [{ kind: "image", text: "x" }]]) {
+      const result = lintBrief(draft(blocks), NOW);
+      expect(result.brief).toBeNull();
+      expect(result.problems[0]!.where).toMatch(/^blocks/);
+    }
+    const full = { ...block, title: "a".repeat(80), text: "a".repeat(2000) };
+    expect(lintBrief(draft([full]), NOW).brief).not.toBeNull();
+    expect(lintBrief(draft(Array(6).fill(full)), NOW).problems.some(p => p.where === "brief")).toBe(true);
+    expect(lintBrief(draft(Array(6).fill(block)), NOW).brief?.blocks).toHaveLength(6);
   });
 });

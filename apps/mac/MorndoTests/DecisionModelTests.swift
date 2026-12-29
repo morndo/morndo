@@ -15,7 +15,7 @@ import Testing
 
     @Test func aDecisionPageHasItsFiveSectionsAndItsOwnApproveLabel() async {
         let hub = MockHub.gtm()
-        hub.reply(Path.decision("d1"), fixture: "decision-d1") { $0["options"] = nil; $0["sections"] = nil }
+        hub.reply(Path.decision("d1"), fixture: "decision-d1") { $0["options"] = nil; $0["sections"] = nil; $0["blocks"] = nil }
         let model = DecisionModel(hub: hub, id: "d1")
         await model.load()
         #expect(model.title == "Move \u{20AC}1,200 a week from LinkedIn to Google Search")
@@ -29,6 +29,7 @@ import Testing
     @Test func theCaseStartsAtTwoAndMovesTheNumbersToFour() async {
         let hub = MockHub.gtm()
         hub.reply(Path.decision("d1"), fixture: "decision-d1") {
+            $0["blocks"] = nil
             $0["sections"] = [["title": "Why now", "text": "Due **today**."],
                               ["title": "Options compared", "text": "Keep both."]]
         }
@@ -68,6 +69,28 @@ import Testing
         #expect(DecisionMarkdown.allows(URL(string: "https://sample.example/notes")!))
         #expect(!DecisionMarkdown.allows(URL(string: "http://sample.example/notes")!))
         #expect(!DecisionMarkdown.allows(URL(string: "file:///sample")!))
+    }
+
+    @Test func examplesFollowContextAndSkipUnfamiliarBlocksAndSides() async {
+        let hub = MockHub.gtm()
+        hub.reply(Path.decision("d1"), fixture: "decision-d1") {
+            $0["sections"] = [["title": "Reasons", "text": "Due."]]
+            $0["blocks"] = [
+                ["kind": "later"],
+                ["kind": "example", "text": "**As written**"],
+                ["kind": "comparison", "today": ["kind": "later"], "after": ["kind": "text", "text": "Soon"]],
+                ["kind": "copy", "title": "Line", "text": "  Keep\tthis\n"],
+            ] as [[String: Any]]
+        }
+        let model = DecisionModel(hub: hub, id: "d1")
+        await model.load()
+        #expect(model.sections.prefix(3).elementsEqual([.context, .examples, .filed(0)]))
+        #expect(model.examples.count == 2)
+        guard case .copy(let item) = model.examples.last else { Issue.record("Missing copy text"); return }
+        #expect(item.text == "  Keep\tthis\n")
+        #expect(item.title == "Line")
+        #expect(DecisionExamples.sideBySide(width: 700))
+        #expect(!DecisionExamples.sideBySide(width: 320))
     }
 
     @Test func approveThenUndoThenDeclineThenUndo() async {

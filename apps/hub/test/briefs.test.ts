@@ -88,7 +88,12 @@ describe("filing a brief", () => {
     const brief = briefJson();
     const sample = "sk-ant-" + "z".repeat(30);
     brief.whyNow = "Review " + sample;
-    expect((await agent(manager()).call("POST", "/api/agent/decisions", { json: brief })).status).toBe(201);
+    const blocks = [{ kind: "example", text: "  **check** " + sample }, { kind: "copy", text: "  Ready.  " }];
+    const api = agent(manager());
+    const refused = await api.call("POST", "/api/agent/decisions", { json: { ...brief, blocks: [{ kind: "copy", text: sample }] } });
+    expect(refused.status).toBe(422);
+    expect(await json(refused)).toMatchObject({ problems: [expect.objectContaining({ where: "blocks[0].text" })] });
+    expect((await api.call("POST", "/api/agent/decisions", { json: { ...brief, blocks } })).status).toBe(201);
     hub.escalations.poll();
     const cookie = await signedCookie(hub);
     const queue = await readCockpit(hub, "/api/cockpit/decisions", cookie);
@@ -97,12 +102,14 @@ describe("filing a brief", () => {
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({
       context: [brief.ask.text, "**Alternative:** " + brief.ask.alternative, "**Main uncertainty:** " + brief.ask.uncertainty].join("\n\n"),
+      blocks: [{ kind: "example", text: "  **check** [redacted]" }, blocks[1]],
       cardContext: brief.headline, ifNoAnswer: brief.ifNoAnswer,
       sections: ["Why now", "Options compared", "Why the recommendation", "Risk and control",
         "What your approval allows", "Evidence"].map(title => expect.objectContaining({ title })),
     });
     expect(JSON.stringify(result.body)).toContain("Review [redacted]");
     expect(JSON.stringify(queue.body)).not.toContain(brief.ask.text);
+    expect(JSON.stringify(queue.body)).not.toContain("**check**");
   });
 
   it("accepts the guide's markdown and the same brief as JSON, and a dry run stores nothing", async () => {

@@ -246,6 +246,17 @@ fn a_decision_from_1_15_has_no_filed_sections() {
     ))
     .unwrap();
     old.as_object_mut().unwrap().remove("sections");
+    old.as_object_mut().unwrap().remove("blocks");
     let view: DecisionView = serde_json::from_value(old).unwrap();
     assert!(view.sections.is_empty());
+    assert!(view.blocks.is_empty());
+}
+
+#[test]
+fn unknown_blocks_and_sides_leave_the_rest_readable() {
+    let extra = json!({"kind": "later", "value": 7});
+    let block: cockpit_api::DecisionBlock = serde_json::from_value(extra.clone()).unwrap();
+    let side: cockpit_api::DecisionSide = serde_json::from_value(extra).unwrap();
+    assert_eq!(block, cockpit_api::DecisionBlock::Unknown);
+    assert_eq!(side, cockpit_api::DecisionSide::Unknown);
 }

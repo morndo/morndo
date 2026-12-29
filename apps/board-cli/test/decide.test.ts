@@ -88,3 +88,17 @@ describe("filing", () => {
     expect((await cli(["settle", settled.out, "--note", "bought the script time"], manager)).out).toBe(`${settled.out} settled`);
   });
 });
+
+it("lints, files, restates and shows literal words through the CLI", async () => {
+  const source = example() + "\n## Examples\nCopy: Pickup\n```\n  **Use**\tthis  \n```\n";
+  const files = { "notice.md": source };
+  expect((await cli(["lint", "notice.md"], null, { files })).code).toBe(0);
+  const filed = await cli(["new", "notice.md"], manager, { files });
+  expect(filed.code).toBe(0);
+  const changed = { "notice.md": source.replace("**Use**", "**Keep**") };
+  expect((await cli(["restate", filed.out, "notice.md"], manager, { files: changed })).code).toBe(0);
+  expect((await cli(["show", filed.out], manager)).out).toContain("Copy: Pickup\n```\n  **Keep**\tthis  \n```");
+  const unsafe = { "notice.md": source.replace("**Use**", "sk-ant-" + "z".repeat(30)) };
+  expect((await cli(["lint", "notice.md"], null, { files: unsafe })).err).toContain("blocks[0]");
+  expect((await cli(["new", "notice.md"], manager, { files: unsafe })).code).toBe(1);
+});
