@@ -112,4 +112,27 @@ final class ManagerChatTests: XCTestCase {
         waitText(app.el("chat.title"), contains: "Manager")
         waitExists(app.el("chat.panel"))
     }
+
+    @MainActor func testSendingWhileReadingAnOpenGroupBringsTheOwnersRowIntoView() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let hub = Standin(base: gtm)
+        for index in 1...14 {
+            try await hub.act(["type": "message.send", "threadId": "manager", "text": "Check orchard gate \(index)."])
+        }
+        let app = launchApp(gtm: gtm)
+        openManagerChat(app)
+        app.el("chat.panel").scroll(byDeltaX: 0, deltaY: 5_000)
+        let disclosure = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat.notes.")).firstMatch
+        waitExists(disclosure)
+        disclosure.click()
+        let composer = app.el("chat.composer")
+        composer.click()
+        composer.typeText("Check the path by the orchard.")
+        app.el("chat.send").click()
+        let row = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "chat.message.", "Check the path by the orchard."
+        )).firstMatch
+        waitExists(row)
+        XCTAssertTrue(row.isHittable)
+    }
 }

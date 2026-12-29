@@ -2,10 +2,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { formatSessionLaneId, type Delivery } from "@morndo/protocol";
 import type { ThreadView } from "@morndo/cockpit-api";
+import { redactSessionFrame } from "../src/adapters/view-redact.ts";
 import { machineTagsOf } from "../src/config.ts";
 import { ObservationService } from "../src/application/observation-service.ts";
-import { SendInDoubt, type SendOutcome } from "../src/application/ports.ts";
+import { ManagerQueue } from "../src/application/manager-queue.ts";
+import { pruneOnce } from "../src/application/retention.ts";
+import { SendInDoubt, type Deliveries, type SendOutcome } from "../src/application/ports.ts";
 import { SteeringService } from "../src/application/steering-service.ts";
 import { expectContract, openFeed, readCockpit, signedCookie } from "./helpers/cockpit.ts";
 import { makeFixtureMember } from "./helpers/people.ts";
@@ -23,7 +27,7 @@ afterEach(async () => {
 
 const pane = "%8";
 const clock = () => Date.now();
-function conversation() {
+function conversation(files?: NonNullable<ConstructorParameters<typeof ObservationService>[3]>["files"]) {
   let bytes = Buffer.alloc(0);
   let count = 0;
   return {
@@ -31,13 +35,14 @@ function conversation() {
       const content = type === "assistant" ? [{ type: "text", text: words }] : words;
       const line = { uuid: `line-${++count}`, type, timestamp: new Date(clock() + count).toISOString(), message: { content }, ...extra };
       bytes = Buffer.concat([bytes, Buffer.from(JSON.stringify(line) + "\n")]);
+      return line.uuid;
     },
     observe(machineTags: ReadonlySet<string> = new Set()) {
       return new ObservationService({
         listWorkers: async () => [{ id: pane, name: "manager", location: "Orchard", node: "spruce", offline: false }],
         captureMany: async () => new Map([[pane, "❯ "]]),
       }, 60_000, clock, {
-        machineTags,
+        machineTags, ...(files ? { files } : {}),
         sessions: { byPane: async () => new Map([[pane, { sessionId: "orchard-session", name: null, pane, cwd: "/example/orchard", version: null, pid: 24, status: null }]]) },
         transcripts: {
           size: async () => bytes.length,
@@ -52,9 +57,10 @@ function conversation() {
   };
 }
 
-async function start(observation?: ObservationService, type?: (words: string) => Promise<SendOutcome>) {
+async function start(observation?: ObservationService, type?: (words: string) => Promise<SendOutcome>, options: Parameters<typeof startInProcessHub>[0] = {}) {
   await observation?.poll();
   hub = await startInProcessHub({
+    ...options,
     ...(dir ? { dataDir: dir } : {}),
     ...(observation ? { observation } : {}),
     ...(type ? { steering: store => new SteeringService(store, { send: async (_pane, words) => type(words) },
@@ -202,4 +208,187 @@ it("no_manager_is_an_empty_thread", async () => {
     expect(view.messages).toEqual([]);
     expect(view.nextCursor).toBeNull();
   }
+});
+
+
+it("tool notes contain names only and other note text is redacted before serialization", async () => {
+  const values = ["orchard-demo-amber", "orchard-demo-blue", "orchard-demo-green"];
+  const assignments = `DB_PASSWORD=${values[0]}\nCLIENT_SECRET="${values[1]}"\nAPI_TOKEN='${values[2]}'`;
+  const log = conversation();
+  log.add("assistant", "", { message: { content: [
+    { type: "tool_use", id: "orchard-bash", name: "Bash", input: { command: assignments } },
+    { type: "tool_use", id: "orchard-write", name: "Write", input: { content: assignments } },
+  ] } });
+  log.add("user", "[brief-timer] File the brief.\n" + assignments);
+  const who = await start(log.observe());
+  const result = await fetch(who.hub.base + "/api/cockpit/threads/manager", { headers: { cookie: `__Host-morndo=${who.cookie}` } });
+  expect(result.status).toBe(200);
+  const bytes = await result.text();
+  for (const value of values) expect(bytes).not.toContain(value);
+  expect(JSON.parse(bytes).messages[0].notes.map((note: { text: string }) => note.text)).toEqual([
+    "Bash", "Write", "[brief-timer] File the brief.\nDB_PASSWORD=[redacted]\nCLIENT_SECRET=[redacted]\nAPI_TOKEN=[redacted]",
+  ]);
+});
+
+it("pages count words through 400 tool calls and find the short initial tail of a long transcript", async () => {
+  const log = conversation();
+  log.add("user", "First orchard question.");
+  for (let i = 0; i < 53; i++) log.add("assistant", `Answer ${i} ` + "x".repeat(45_000));
+  for (let i = 0; i < 400; i++) log.add("assistant", "", { message: { content: [
+    { type: "tool_use", id: `orchard-tool-${i}`, name: "Bash", input: {} },
+  ] } });
+  const who = await start(log.observe());
+  const newest = await thread(who);
+  expect(newest.messages.filter(row => !row.notes)).toHaveLength(50);
+  expect(newest.messages.at(-1)?.text).toBe("400 notes between agents");
+  const notes = newest.messages.at(-1)?.notes ?? [];
+  expect(notes).toHaveLength(400);
+  expect(new Set(notes.map(note => Reflect.get(note, "id"))).size).toBe(400);
+  expect(Buffer.byteLength(JSON.stringify(newest))).toBeLessThanOrEqual(256 * 1024);
+  expect(newest.nextCursor).toBeTruthy();
+  const older = await thread(who, "manager", `?cursor=${encodeURIComponent(newest.nextCursor!)}`);
+  expect(older.messages[0]?.text).toBe("First orchard question.");
+  expect(older.messages).toHaveLength(4);
+  expect(older.nextCursor).toBeNull();
+});
+
+it("long notes keep their count and say what was cut", async () => {
+  const log = conversation();
+  for (let i = 0; i < 38; i++) log.add("user", "[brief-timer] " + "🌳".repeat(4_500));
+  const result = await thread(await start(log.observe()));
+  expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(256 * 1024);
+  expect(result.messages[0]?.text).toBe("38 notes between agents");
+  expect(result.messages[0]?.notes).toHaveLength(38);
+  for (const note of result.messages[0]?.notes ?? []) {
+    expect(Buffer.byteLength(note.text)).toBeLessThanOrEqual(8 * 1024);
+    expect(note.text).toMatch(/… \d+ more characters$/);
+  }
+});
+
+it("refuses slash commands and oversized marked sends while keeping paths and window commands", async () => {
+  const log = conversation();
+  log.add("user", "<command-name>/compact</command-name>");
+  const typed: string[] = [];
+  const who = await start(log.observe(), async words => {
+    typed.push(words);
+    return { problem: null, typedAt: clock() };
+  });
+  const refused = await send(who, "orchard-compact", "/compact now");
+  expect(refused.status).toBe(400);
+  expect(refused.body).toMatchObject({ detail: "Commands that start with / work only in the Manager's own window." });
+  expect((await send(who, "orchard-path", "/orchard/gate")).status).toBe(200);
+  const caller = who.hub.access.authenticate(who.cookie)!;
+  const steering = new SteeringService(who.hub.store, { send: async () => { throw new Error("Oversized write"); } },
+    clock, undefined, null, undefined, undefined, undefined, null, null, () => pane);
+  expect(await steering.sendToManager(caller, "x".repeat(99_980), "orchard-long", [], undefined, false, undefined,
+    { receipt: "1".repeat(32) })).toEqual({ ok: false, problem: "too_long" });
+  expect(typed).toHaveLength(1);
+  expect((await thread(who)).messages[0]).toMatchObject({ text: "/compact", author: { name: "You" } });
+});
+
+it("confirmed submissions wait fifteen minutes and late echoes still arrive", async () => {
+  let now = clock();
+  const log = conversation();
+  const observation = log.observe();
+  let typed = "";
+  const who = await start(observation, async words => {
+    typed = words;
+    return { problem: null, typedAt: now };
+  }, { now: () => now });
+  await send(who, "orchard-confirmed", "Check the trees.");
+  now += 14 * 60_000;
+  expect((await thread(who)).messages[0]?.delivery?.state).toBe("waiting");
+  now += 2 * 60_000;
+  expect((await thread(who)).messages[0]?.delivery?.state).toBe("uncertain");
+  log.add("user", typed);
+  await observation.poll();
+  expect((await thread(who)).messages[0]?.delivery?.state).toBe("arrived");
+});
+
+it("Manager file copies have separate named rows and announce their links", async () => {
+  let finish: (() => void) | undefined;
+  const copied = new Promise<void>(resolve => { finish = resolve; });
+  const log = conversation({
+    register: async (_worker, file) => {
+      await copied;
+      return { id: file.endsWith("gate.png") ? "orchard-gate" : "orchard-path", size: 31 };
+    },
+  });
+  const observation = log.observe();
+  const who = await start(observation);
+  const feed = await openFeed(who.hub, "/api/cockpit/feed", who.cookie);
+  try {
+    log.add("assistant", "", { message: { content: [
+      { type: "tool_use", id: "orchard-files", name: "Bash", input: { command: 'lanes sendfile /example/gate.png "Gate view"; lanes sendfile /example/path.png "Path view"' } },
+    ] } });
+    log.add("user", "", { message: { content: [
+      { type: "tool_result", tool_use_id: "orchard-files", content: "sent /example/gate.png\nsent /example/path.png" },
+    ] } });
+    await observation.poll();
+    await heard(feed, 2, ["thread.changed"]);
+    expect((await thread(who)).messages.filter(row => !row.notes).map(row => row.text)).toEqual([
+      expect.stringContaining("gate.png"), expect.stringContaining("path.png"),
+    ]);
+    finish?.();
+    await heard(feed, 2, ["thread.changed"]);
+    expect((await thread(who)).messages.filter(row => !row.notes)).toMatchObject([
+      { attachment: { name: "gate.png", url: expect.stringContaining("orchard-gate") } },
+      { attachment: { name: "path.png", url: expect.stringContaining("orchard-path") } },
+    ]);
+  } finally { finish?.(); feed.ws.terminate(); }
+});
+
+it("queue give-ups survive pruning and waiting rows survive Manager chat retention", async () => {
+  const day = 86_400_000;
+  let now = clock();
+  let listener: ((word: Delivery) => void) | undefined;
+  let queue: ManagerQueue | undefined;
+  const words = new Map<string, Delivery>();
+  const deliveries: Deliveries = {
+    async deliver(request) {
+      const delivery: Delivery = { id: request.id, node: "spruce", target: { lane: "manager" }, state: "queued", queuedAt: now, notAfter: now + day };
+      words.set(request.id, delivery);
+      return { ok: true, delivery };
+    },
+    async get(id) { return words.get(id) ?? null; },
+    async cancel() { return { ok: false, unknown: true }; },
+    subscribe(on) { listener = on; return () => { listener = undefined; }; },
+    async stickyLanes() { return ["manager"]; },
+    async laneNodeOnline() { return true; },
+  };
+  const who = await start(conversation().observe(), undefined, {
+    now: () => now, manager: pane,
+    queue: store => queue = new ManagerQueue({ store, deliveries, lane: "manager", on: true, now: () => now, pollMs: day }),
+  });
+  await queue?.start();
+  try {
+    await send(who, "orchard-queued", "Check the path.");
+    await send(who, "orchard-expired", "Check the gate.");
+    expect((await thread(who)).messages.map(row => row.delivery?.state)).toEqual(["waiting", "waiting"]);
+    const expired = [...words.values()].find(word => word.id.endsWith("orchard-expired"))!;
+    listener?.({ ...expired, state: "given_up", why: "expired" });
+    who.hub.store.pruneManagerDeliveries(now + 1);
+    expect((await thread(who)).messages[1]?.delivery).toMatchObject({ state: "failed", reason: "The send expired." });
+    now += 31 * day;
+    pruneOnce(who.hub.store, now);
+    const settings = who.hub.store.db.prepare("SELECT key FROM settings WHERE key GLOB 'manager.chat.*'").all();
+    expect(settings).toHaveLength(3);
+  } finally { queue?.stop(); }
+});
+
+
+it("general points to a session Manager and the session relay keeps receipt marks out of words", async () => {
+  const observation = new ObservationService({
+    listWorkers: async () => [{
+      id: formatSessionLaneId("spruce", "orchard-session"), name: "manager", location: "Orchard", node: "spruce", offline: false,
+      session: { engine: "claude", host: "spruce", sessionId: "orchard-session", state: "running", pending: 0, asks: [] },
+    }],
+    captureMany: async () => new Map(),
+  }, 60_000, clock);
+  const who = await start(observation);
+  expect(await thread(who, "general")).toMatchObject({ sub: "The Manager answers on its page.", messages: [], nextCursor: null });
+  const result = redactSessionFrame({ result: { mode: "snapshot", snapshot: { items: [
+    { kind: "user", text: `Check the gate. ⟨m:${"1".repeat(32)}⟩` },
+  ] } } });
+  expect(result).toEqual({ result: { mode: "snapshot", snapshot: { items: [{ kind: "user", text: "Check the gate." }] } } });
 });
