@@ -13,7 +13,9 @@ final class BriefTests: XCTestCase {
         waitExists(app.el("brief.page"))
         waitExists(app.el("brief.masthead"))
         waitExists(app.el("brief.artwork"))
-        waitText(app.el("brief.lede"), contains: brief["lede"] as? String ?? "?")
+        let written = try XCTUnwrap(brief["written"] as? [String: Any])
+        waitText(app.el("brief.lede"), contains: try XCTUnwrap(written["lede"] as? String))
+        waitText(app.el("brief.live"), contains: try XCTUnwrap(brief["lede"] as? String))
         let open = brief["openCount"] as? Int ?? -1
         waitText(app.el("brief.decisions"), contains: "\(open) open")
         for decision in (brief["decisions"] as? [[String: Any]]) ?? [] {
@@ -25,6 +27,31 @@ final class BriefTests: XCTestCase {
         }
         waitExists(app.el("brief.next"))
         waitExists(app.el("shell.breadcrumb"))
+    }
+
+    @MainActor func testEarlierBriefOpensItsLane() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let hub = Standin(base: gtm)
+        let archive = try await hub.get("/briefs")
+        let items = try XCTUnwrap(archive["items"] as? [[String: Any]])
+        let edition = try XCTUnwrap(items.first { $0["state"] as? String == "here" })
+        let slot = try XCTUnwrap(edition["slot"] as? String)
+        let lane = try await hub.get("/lanes/brand-list")
+        let app = launchApp(gtm: gtm)
+        waitExists(app.el("brief.page"))
+        let earlier = app.el("brief.earlier")
+        for _ in 0..<18 where !earlier.isHittable {
+            app.el("shell.content").scroll(byDeltaX: 0, deltaY: -450)
+        }
+        waitExists(earlier)
+        earlier.click()
+        waitExists(app.el("brief.archive"))
+        app.el("brief.archive.\(slot)").click()
+        waitExists(app.el("brief.earlier.page"))
+        let link = app.links["sample work"].firstMatch
+        waitExists(link)
+        link.click()
+        waitText(app.el("lane.title"), contains: try XCTUnwrap(lane["title"] as? String))
     }
 
     /// Approving on the brief stamps the card with its done note and offers Undo; the count follows; Undo puts it back.
@@ -158,7 +185,8 @@ final class BriefTests: XCTestCase {
         let leaBrief = try await hub.get("/brief", as: "lea-brandt")
         let app = launchApp(gtm: gtm, viewer: "lea-brandt")
         waitExists(app.el("brief.page"))
-        waitText(app.el("brief.lede"), contains: leaBrief["lede"] as? String ?? "?")
+        waitText(app.el("brief.lede"), contains: try XCTUnwrap(leaBrief["lede"] as? String))
+        XCTAssertFalse(app.el("brief.live").exists)
         for id in ["d1", "d2", "d3", "d4"] {
             XCTAssertFalse(app.el("brief.decision.\(id).approve").exists, "Lea is offered no Approve on \(id)")
         }

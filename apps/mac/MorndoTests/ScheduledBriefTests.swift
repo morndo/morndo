@@ -74,6 +74,13 @@ import Testing
         friday.written?.slot = "2026-03-27T18:00"
         #expect(ScheduledBriefWords.home(friday, zone: zone).line == "Friday, 18:00 brief")
 
+        var older = old
+        older.at = .init("2026-12-10T01:00:00+01:00")
+        older.nextBriefAt = .init("2026-12-10T08:00:00+01:00")
+        older.written?.slot = "2026-12-02T18:00"
+        older.written?.dueAt = .init("2026-12-02T18:00:00+01:00")
+        #expect(ScheduledBriefWords.home(older, zone: zone).line == "2 December, 18:00 brief")
+
         old.at = old.nextBriefAt
         #expect(ScheduledBriefWords.home(old, zone: zone).lede == old.lede)
         old.written?.dueAt = old.at

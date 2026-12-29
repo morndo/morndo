@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { expect, it } from "vitest";
 import { checkBriefCopy } from "../src/application/brief-copy.ts";
 
@@ -28,3 +29,40 @@ it.each(["  - Nested", "  1. Nested", "  > Quoted", "- A <span> tag", "- A <!-- 
       .toMatchObject({ ok: false, error: expect.stringContaining("line 4") });
   },
 );
+
+it.each(["<a" + " ".repeat(16384) + "x",
+  Array.from({ length: 182 }, (_, i) => "`".repeat(i + 1) + "x").join(""),
+  "[".repeat(16384), "](".repeat(8192),
+])("checks a worst-case 16 KiB brief in under 50 ms (%#)", pattern => {
+  const head = "Ready.\n## Since the last brief\n- ";
+  const tail = "\n## Next\n- Check the cover.";
+  const budget = 16384 - head.length - tail.length;
+  const raw = head + pattern.slice(0, budget - 1) + "x" + tail;
+  expect(Buffer.byteLength(raw)).toBe(16384);
+  const module = new URL("../src/application/brief-copy.ts", import.meta.url).href;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { readFileSync } from "node:fs";
+    import { checkBriefCopy } from ${JSON.stringify(module)};
+    const raw = readFileSync(0, "utf8");
+    const start = performance.now();
+    checkBriefCopy(raw);
+    process.stdout.write(String(performance.now() - start));
+  `], { encoding: "utf8", input: raw, timeout: 2500 });
+  expect(result.error).toBeUndefined();
+  expect(result.status).toBe(0);
+  expect(Number(result.stdout)).toBeLessThan(50);
+});
+
+it.each(["[sample](http://sample.example.test)", "![sample](https://sample.example.test)"])(
+  "checks markup between escaped backticks (%#)", markup => {
+    const raw = "Ready.\n## Since the last brief\n- \\`" + markup + "\\`\n## Next\n- Check it.";
+    expect(checkBriefCopy(raw)).toMatchObject({ ok: false, error: expect.stringContaining("line 3") });
+  },
+);
+
+it("takes an escaped-looking closer literally inside code and checks what follows", () => {
+  const head = "Ready.\n## Since the last brief\n- ";
+  const tail = "\n## Next\n- Check it.";
+  expect(checkBriefCopy(head + "`![sample](http://sample.example.test)\\`" + tail)).toMatchObject({ ok: true });
+  expect(checkBriefCopy(head + "`sample\\` ![sample](https://sample.example.test)\\`" + tail)).toMatchObject({ ok: false });
+});

@@ -61,10 +61,10 @@ it.each([["2026-03-29", "+02:00", "2026-03-28T18:01:00+01:00"], ["2026-10-25", "
     f.move(`${day}T12:49:00${offset}`);
     await f.service.tick();
     f.restart();
-    expect(f.sent).toHaveLength(0);
+    expect(f.sent.map(item => item.id)).toEqual([`brief:${day}T08:00`]);
     f.move(`${day}T12:50:00${offset}`);
     await f.service.tick();
-    expect(f.sent).toEqual([expect.objectContaining({
+    expect(f.sent.slice(1)).toEqual([expect.objectContaining({
       lane: "sample-manager", text: "[brief-timer] The 13:00 brief is due. Facts: morndo-board brief facts. File it by 13:00: morndo-board brief file <file>. It counts until 17:50.",
     })]);
     f.restart();
@@ -75,12 +75,12 @@ it.each([["2026-03-29", "+02:00", "2026-03-28T18:01:00+01:00"], ["2026-10-25", "
     f.move(`${day}T13:01:00${offset}`);
     f.restart();
     await f.service.tick();
-    expect(f.sent).toHaveLength(1);
+    expect(f.sent.map(item => item.id)).toEqual([`brief:${day}T08:00`, `brief:${day}T13:00`]);
     expect(f.service.current()?.state).toBe("waiting");
   },
 );
 
-it("does not ask before start, after stop or after sleeping past a slot", async () => {
+it("asks only after start and catches up the latest still-open slot", async () => {
   const f = rig("2026-03-29T12:52:00+02:00");
   await f.service.tick();
   expect(f.sent).toHaveLength(0);
@@ -89,12 +89,12 @@ it("does not ask before start, after stop or after sleeping past a slot", async 
   f.service.start();
   f.move("2026-03-29T13:05:00+02:00");
   await f.service.tick();
-  expect(f.sent).toHaveLength(0);
+  expect(f.sent.map(item => item.id)).toEqual(["brief:2026-03-29T13:00"]);
   f.service.stop();
   f.restart();
   f.move("2026-03-29T17:50:00+02:00");
   await f.service.tick();
-  expect(f.sent).toHaveLength(0);
+  expect(f.sent).toHaveLength(1);
   expect(f.service.current()).toBeNull();
 });
 
@@ -251,12 +251,12 @@ it("retries a definite non-send after a minute with the same id, even after rest
   expect(f.sent[1]).toEqual(expect.objectContaining({ id: f.sent[0]!.id, text: f.sent[0]!.text }));
 });
 
-it.each([false, new Error("Sample transport did not reply")])("does not reattempt a missed or uncertain send after its window", async outcome => {
+it("never retries an uncertain send after the slot is due", async () => {
+  const outcome = new Error("Sample transport did not reply");
   const f = rig("2026-03-29T12:59:00+02:00");
   f.service.start();
   f.outcome(outcome);
-  if (outcome instanceof Error) await expect(f.service.tick()).rejects.toThrow(outcome.message);
-  else await f.service.tick();
+  await expect(f.service.tick()).rejects.toThrow(outcome.message);
   f.restart();
   f.move("2026-03-29T13:00:00+02:00");
   await f.service.tick();
@@ -281,4 +281,86 @@ it("names tomorrow when an evening request counts into the next day", async () =
   f.service.start();
   await f.service.tick();
   expect(f.sent[0]?.text).toContain("It counts until tomorrow 07:50.");
+});
+
+it.each(["12:57", "13:00", "13:04"])("asks when new facts turn up at %s", async wall => {
+  const f = rig("2026-03-29T12:50:00+02:00");
+  f.facts([]);
+  f.service.start();
+  await f.service.tick();
+  expect(f.sent).toHaveLength(0);
+  f.facts([{ rank: 0, text: "Check the sample", link: "morndo://lane/sample-cover" }]);
+  f.move(`2026-03-29T${wall}:00+02:00`);
+  await f.service.tick();
+  expect(f.sent.map(item => item.id)).toEqual(["brief:2026-03-29T13:00"]);
+  if (wall >= "13:00") expect(f.service.current()?.state).toBe("waiting");
+});
+
+it("settles only the latest missed slot and stops retrying when it no longer counts", async () => {
+  const f = rig("2026-03-29T08:01:00+02:00");
+  f.service.start();
+  f.restart();
+  f.outcome(false);
+  f.move("2026-03-29T18:12:00+02:00");
+  await f.service.tick();
+  f.restart();
+  f.move("2026-03-29T18:13:00+02:00");
+  await f.service.tick();
+  expect(f.sent.map(item => item.id)).toEqual(Array(2).fill("brief:2026-03-29T18:00"));
+  f.move("2026-03-30T07:50:00+02:00");
+  await f.service.tick();
+  expect(f.sent.map(item => item.id)).toEqual([...Array(2).fill("brief:2026-03-29T18:00"), "brief:2026-03-30T08:00"]);
+});
+
+it.each([
+  ["2026-03-29T08:00:00+02:00", "2026-03-29T13:00:00+02:00", "08:00"],
+  ["2026-03-29T18:00:00+02:00", "2026-03-30T08:00:00+02:00", "yesterday 18:00"],
+  ["2026-03-27T18:00:00+01:00", "2026-03-30T08:00:00+02:00", "Friday 18:00"],
+])("labels quiet by an earlier edition's due slot", async (earlier, current, expected) => {
+  const f = rig(new Date(Date.parse(earlier) - 5 * 60_000).toISOString());
+  f.service.start();
+  f.service.facts();
+  f.move(earlier);
+  expect(f.service.file(text)).toMatchObject({ ok: true });
+  f.facts([]);
+  f.move(current);
+  await f.service.tick();
+  expect(f.service.current()).toMatchObject({ state: "quiet", lede: `Nothing new since ${expected}.` });
+});
+
+it("keeps a previous schedule's edition only in history", () => {
+  const f = rig("2026-03-29T12:50:00+02:00");
+  f.service.start();
+  f.move("2026-03-29T13:00:00+02:00");
+  expect(f.service.file(text)).toMatchObject({ ok: true });
+  f.service.stop();
+  f.move("2026-03-29T14:00:00+02:00");
+  f.service.start();
+  expect(f.service.current()).toBeNull();
+  expect(f.service.list()[0]).toMatchObject({ slot: "2026-03-29T13:00", state: "here" });
+});
+
+it("files fact links without exposing Markdown or addresses from their titles", () => {
+  const f = rig("2026-03-29T12:52:00+02:00");
+  f.service.start();
+  f.facts([
+    { rank: 0, text: "Check | sample `copy` ![picture](bad) <tag> \\ sample\u0000\t", link: "morndo://lane/sample-cover" },
+    { rank: 1, text: "Read https://sample.example.test and MORndo://lane/elsewhere", link: "morndo://decision/sample-change" },
+    { rank: 2, text: " | [ ] ` ", link: "morndo://topic/sample-print" },
+  ]);
+  const facts = f.service.facts();
+  expect(facts.lines).toHaveLength(3);
+  expect(f.service.file(`Ready.\n## Since the last brief\n${facts.lines.join("\n")}\n## Next\n- Check it.`)).toMatchObject({ ok: true, warnings: [expect.stringContaining("add a link")] });
+});
+
+it("settles quiet at due if the facts clear after a confirmed refusal", async () => {
+  const f = rig("2026-03-29T12:59:30+02:00");
+  f.service.start();
+  f.outcome(false);
+  await f.service.tick();
+  f.facts([]);
+  f.move("2026-03-29T13:00:00+02:00");
+  await f.service.tick();
+  expect(f.sent).toHaveLength(1);
+  expect(f.service.current()?.state).toBe("quiet");
 });
