@@ -586,6 +586,25 @@ describe("the compact card, derived for every Ask (§4.4)", () => {
     expect(card.topic.startsWith("Should we ship the release candidate today")).toBe(true);
     expect(card.headline).toBe("Should we ship the release candidate today together with the migration, or wait for Monday?");
   });
+  const wait = { key: "wait", label: "Wait", detail: null };
+  it.each([
+    ["short title", { shortTitle: "Quote for $42" }],
+    ["context", { context: "The quote is $42." }],
+    ["default", { ifNoAnswer: "The $42 renewal goes ahead." }],
+    ["recommendation", { recommendation: "Pay $42" }],
+    ["option label", { options: [wait, { key: "send", label: "Pay $42", detail: null }] }],
+    ["option detail", { options: [wait, { key: "send", label: "Send", detail: "Pay $42" }] }],
+  ] satisfies [string, Partial<Ask>][])("requires reading a plain ask with money only in its %s", (_, fields) => {
+    const a = ask({ options: [wait], ...fields });
+    expect(cardOf({ ...a, brief: null })).toMatchObject({ spend: true, quickAnswers: [] });
+  });
+  it.each(["context", "label", "number"])("requires reading a filed brief with money only in %s", field => {
+    const b = noMoney();
+    if (field === "label") b.options[0]!.label = "Pay $42";
+    if (field === "number") b.numbers = [{ label: "Quote", value: "$42", checkedBy: null, where: null }];
+    const a = ask({ context: field === "context" ? "The quote is $42." : null });
+    expect(cardOf({ ...a, brief: b })).toMatchObject({ spend: true, quickAnswers: [] });
+  });
   it("a plain ask that mentions money says so", () => {
     const a = ask({ title: "Spend $2,400 on the contractor", summary: "Approve the quote" });
     expect(cardOf({ ...a, brief: null }).spend).toBe(true);
