@@ -6,6 +6,7 @@ import {
   Relay,
   rotateToken,
   initial,
+  slot,
   type Talk,
   type Control,
   type Home,
@@ -55,7 +56,15 @@ export function relayRequest(base: string, send = fetch): Request {
       signal: AbortSignal.timeout(5000),
       redirect: "error",
     });
+    const refused = op === "lease" && response.status >= 400 && response.status < 500;
+    // A 409 can carry old_state. Other lease refusals need no body.
+    if (!response.ok && !(refused && response.status === 409)) {
+      await response.body?.cancel();
+      if (refused) return { error: "refused" };
+      throw new Error("Relay unavailable");
+    }
     const reader = response.body?.getReader();
+    if (!reader && refused) return { error: "refused" };
     if (!reader) throw new Error("Empty reply");
     const chunks: Uint8Array[] = [];
     let bytes = 0;
@@ -69,18 +78,17 @@ export function relayRequest(base: string, send = fetch): Request {
       }
       chunks.push(value);
     }
-    const body: unknown = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(Buffer.concat(chunks)));
+    let body: unknown;
+    try {
+      body = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(Buffer.concat(chunks)));
+    } catch (error) {
+      if (refused) return { error: "refused" };
+      throw error;
+    }
     if (response.ok) return body;
-    if (
-      response.status === 409 &&
-      op === "lease" &&
-      body &&
-      typeof body === "object" &&
-      "error" in body &&
-      body.error === "old_state"
-    )
+    if (body && typeof body === "object" && "error" in body && body.error === "old_state")
       return { error: "old_state" };
-    throw new Error("Relay refused");
+    return { error: "refused" };
   };
 }
 
@@ -126,8 +134,7 @@ export function relayStore({ db, seals }: RelayDatabase): RelayStore {
       } catch {
         // Preserve the damaged envelope for a key restore. Never sign from it.
         damaged.add(talk);
-        talks.set(talk, { talk, closed: true, report: { time: 0, unreadable: true } });
-        continue;
+        t = { talk, closed: true, report: { time: slot(talk).opens, unreadable: true } };
       }
       const newest = Math.max(t.report?.time ?? 0, t.question?.time ?? 0, t.answer?.time ?? 0);
       if (newest < now - 90 * 86400) db.prepare("DELETE FROM relay_questions WHERE talk=?").run(talk);

@@ -1045,7 +1045,7 @@ test("an unopenable talk is isolated", async () => {
   ]);
   const opens = Date.parse("2027-01-31T14:00Z") / 1000;
   expect.soft(relay.view().talks[1]?.report?.time).toBe(opens);
-  advance(90 * 86400 - 16 * 3600);
+  advance(90 * 86400 - 17 * 3600);
   expect(relay.view().talks).toHaveLength(2);
   advance(1);
   expect(relay.view().talks).toHaveLength(1);

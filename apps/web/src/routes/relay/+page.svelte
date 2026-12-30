@@ -9,7 +9,9 @@
     text: string; hash: string; post: number; stop: number; until: number;
     state: "waiting" | "approved" | "dropped"; reason?: string;
   };
+  const omittedMessage = "One question was left out: it seemed to ask Grok to buy, book, order or pay.";
   type Talk = {
+    omitted?: {time:number; reason:string};
     talk: string; closed?: boolean; useful?: boolean;
     report?: Entry<{ summary: string; posts: {url: string; words: string}[] }>;
     pending?: Pending; question?: Entry<{post: number; text: string}>; answer?: Entry<{text: string}>;
@@ -41,7 +43,7 @@
     if (t.answer?.unreadable || t.report?.unreadable || t.question?.unreadable) return "Unreadable";
     if (t.answer) return t.useful === undefined ? "Answered" : t.useful ? "Useful" : "Not useful";
     if (t.question) return t.question.fetched ? "Fetched" : "Sent";
-    if (t.pending?.state === "dropped") return "Dropped";
+    if (t.omitted || t.pending?.state === "dropped") return "Dropped";
     return t.closed ? "Closed" : "Report only";
   };
   function sentence(v: View) {
@@ -115,9 +117,18 @@
       }
       if (id === generation) notice = message;
     } catch (e) {
-      if (id === generation) notice = e instanceof ApiError && e.code === "asks_for_money"
-        ? "Question dropped · asks_for_money."
-        : e instanceof ApiError && e.status === 409
+      if (id !== generation) return;
+      if (e instanceof ApiError && e.code === "asks_for_money") {
+        // Remove the old preview even if the following refresh loses its connection.
+        if (data && "talk" in body) {
+          const talks = data.talks.map(t => t.talk === body.talk && t.pending
+            ? {...t, pending: {...t.pending, state: "dropped" as const, reason: e.code, text: ""}}
+            : t);
+          data = {...data, talks};
+        }
+        return;
+      }
+      notice = e instanceof ApiError && e.status === 409
         ? "Already answered or the page changed. Check the latest state."
         : "Could not confirm. Check the connection and try again.";
     } finally { await refresh(); busy = false; }
@@ -134,7 +145,7 @@
 {/snippet}
 
 {#snippet conversation(t: Talk, v: View)}
-  {@const q = t.pending}
+  {@const q = t.pending?.reason === "asks_for_money" ? undefined : t.pending}
   {@const post = q?.post ?? t.question?.body?.post ?? 0}
   {@const selected = t.report?.body?.posts[post-1]}
   <article aria-label={t.talk}>
@@ -153,6 +164,9 @@
           {/each}
         {:else}<p>Unreadable report</p>{/if}
       </section>
+    {/if}
+    {#if t.omitted || t.pending?.reason === "asks_for_money"}
+      <p>{omittedMessage}</p>
     {/if}
     {#if t.question || q}
       <section aria-label="Question from Asker">
@@ -177,11 +191,7 @@
             <button type="button" class="btn quiet" disabled={busy || stopping} onclick={()=>decide(t.talk,q,"drop")}>Drop</button>
           </div>
         {:else if q.state === "dropped"}
-          {#if q.reason === "asks_for_money"}
-            <p>Question dropped · asks_for_money. Choose a list question to ask about the report.</p>
-          {:else}
-            <p>Question dropped · {q.reason ?? "expired"}</p>
-          {/if}
+          <p>Question dropped · {q.reason ?? "expired"}</p>
         {:else if q.state === "approved"}
           <p>Approved until {time(q.until)}.</p>
         {/if}

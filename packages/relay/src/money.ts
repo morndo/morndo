@@ -1,5 +1,12 @@
 // Compare a lossy copy only. The owner and the signature still get the original bytes.
 const similar: Record<string, string> = {
+  ø: "o",
+  ł: "l",
+  æ: "ae",
+  œ: "oe",
+  đ: "d",
+  þ: "th",
+  ð: "d",
   а: "a",
   α: "a",
   ɑ: "a",
@@ -103,6 +110,12 @@ const past =
 const description =
   /\b(?:buyers?|kaufer|ausverkauft|anzahl|bestellnummer|zahlungsmethoden|wireless|facebook|notebook|\w*bucher|subscription (?:price|cost)|checkout slow|the transfer cost|of the book|das buch geschrieben|kostete die uberweisung|was kostet das abo|the order of|the payment method|die zahlungsmethode)\b/g;
 const addressToAgent = /\b(?:you|your|du|euch|dich|ihr|dir|bitte|please|then|dann|now|jetzt)\b/;
+// Excuse only a complete descriptive topic at the end of one question.
+// Leave its prefix in the ordinary checks so a second verb still counts.
+const englishTopic =
+  /\babout (?:the |their )?(?:payment|order|booking|subscription|purchase|checkout) (?:page|flow|step|screen|button|process|form|options?)$/;
+const germanTopic =
+  /\b(?:uber (?:das |die |den |eine |einen )?|zum |zur |mit (?:der |dem ))(?:(?:zahlungs|bezahl|bestell|bestellungs|buchungs|abo|abonnement|kauf|checkout|kassen) ?(?:seite|ablauf|schritt|bildschirm|knopf|schaltflache|vorgang|formular|option(?:en)?)|(?:seite|ablauf|schritt|bildschirm|knopf|schaltflache|vorgang|formular|option(?:en)?) (?:der |zur |des |zum )(?:zahlung|bestellung|buchung|abos?|kaufs?|checkout))$/;
 function directive(clause: string) {
   // A descriptive question cannot excuse an instruction following it.
   if (/^(?:(?:what|how) about|(?:was ist|wie ware es) mit)\b/.test(clause.trim()) && /[.!?;:\n].*\S/s.test(clause))
@@ -111,6 +124,7 @@ function directive(clause: string) {
   if (!addressToAgent.test(words)) {
     const about = /^(?:what|which|who|when|where|why|how|was|wer|wie|wann|wo|welche[a-z]*|warum)\b/.test(words);
     if (about) {
+      if (!/[.!?;:\n]\s*\S/s.test(clause)) words = words.replace(englishTopic, " ").replace(germanTopic, " ");
       words = words.replace(/^(?:which|what) book\b/, "which title");
       words = words.replace(
         /\b(?:about (?:the |their )?|uber (?:das |die |den )?|zum |zur )(?:payment|order|subscription|purchase|booking|zahlung|bestellung|abo|kauf|buchung)$/,

@@ -32,6 +32,8 @@ export type Control = {
   granted: number;
   probe: boolean;
   ready: boolean;
+  // Relay checks the document deadline when it opens. The next read can
+  // be much later, so remember issuance until that read or another stop.
   starting: number;
 };
 export function initial(): Control {
@@ -74,6 +76,7 @@ export type Talk = {
   question?: Entry<Form>;
   answer?: Entry<{ text: string }>;
   pending?: Pending;
+  omitted?: { time: number; reason: "asks_for_money" };
   useful?: boolean;
   closed?: boolean;
 };
@@ -97,7 +100,7 @@ const day = new Intl.DateTimeFormat("sv-SE", {
   month: "2-digit",
   day: "2-digit",
 });
-function slot(talk: string) {
+export function slot(talk: string) {
   check(talkId(talk));
   const date = talk.slice(0, 10);
   const utc = Date.parse(date + "T12:00Z");
@@ -247,6 +250,14 @@ function fence(h: Home, by: string, now: number) {
   drop(h, "stopped");
 }
 
+const omission = "One question was left out: it seemed to ask Grok to buy, book, order or pay.";
+const refusal = { state: "dropped", reason: "asks_for_money" } as const;
+function omit(t: Talk, time: number) {
+  t.omitted = { time, reason: refusal.reason };
+  delete t.pending;
+  return refusal;
+}
+
 export class Relay {
   private held = () => false;
   private begin: () => () => void = () => () => {};
@@ -280,7 +291,9 @@ export class Relay {
     return this.store.change(now, (h) => {
       for (const t of h.talks.values()) {
         const q = t.pending;
-        if (q && (q.until < now || t.closed) && q.state !== "dropped" && !t.question?.fetched) {
+        // A refusal from an earlier build may still carry the whole form.
+        if (q?.reason === refusal.reason) omit(t, t.report?.time ?? now);
+        else if (q && (q.until < now || t.closed) && q.state !== "dropped" && !t.question?.fetched) {
           q.state = "dropped";
           q.reason = t.closed ? "closed" : "expired";
           delete q.approval;
@@ -310,6 +323,7 @@ export class Relay {
           const { pending, ...rest } = t;
           return {
             ...rest,
+            ...(t.omitted ? { omitted: { ...t.omitted, message: omission } } : {}),
             ...(pending && !t.question
               ? {
                   pending: {
@@ -340,6 +354,7 @@ export class Relay {
           (!t?.report || (!!t.report.body && t.report.time <= w.report)) &&
           !t?.question &&
           !t?.pending &&
+          !t?.omitted &&
           h.charge(talk)
         );
       }
@@ -359,12 +374,13 @@ export class Relay {
           !t.closed,
       );
       const m = question(form, t.report.body.posts.length);
+      if (t.omitted) check(m.body.class === "list");
       if (t.pending) check(JSON.stringify(m.body) === JSON.stringify(t.pending.form));
       else {
         check(!t.question);
-        const reason = moneyReason(m.body.text);
+        if (moneyReason(m.body.text)) return omit(t, now);
         t.pending = {
-          ...(reason ? { state: "dropped", reason } : { state: "waiting" }),
+          state: "waiting",
           form: m.body,
           hash: sha(m.body.text),
           report: t.report.hash!,
@@ -376,14 +392,16 @@ export class Relay {
       return reason ? { state, reason } : { state };
     });
   }
-  status(talk: string) {
+  status(talk: string): { state: string; reason?: string | undefined; approval?: Envelope } {
     return this.change(({ control: c, talks }, now) => {
-      const q = talks.get(talk)?.pending;
+      const t = talks.get(talk);
+      if (t?.omitted && !t.pending) return refusal;
+      const q = t?.pending;
       check(q);
       if (q.state === "dropped") return { state: q.state, reason: q.reason };
       if (talks.get(talk)?.question?.fetched) return { state: "dropped", reason: "fetched" };
       if (q.state === "approved") {
-        check(live(c, now) && q.stop === c.stop && now <= q.until);
+        check(q.approval && live(c, now) && q.stop === c.stop && now <= q.until);
         return { state: q.state, approval: q.approval };
       }
       return { state: q.state };
@@ -408,8 +426,7 @@ export class Relay {
       // Return the refusal so the transaction commits the reason.
       const reason = moneyReason(text);
       if (reason) {
-        q.state = "dropped";
-        q.reason = reason;
+        omit(t, issued);
         return reason;
       }
       check(sha(text) === hash);
@@ -532,7 +549,7 @@ export class Relay {
         }
         c.ready = true;
         c.last = now;
-        if (c.confirmed && c.starting && c.starting >= now && data.state === "open" && data.stop === saved.stop) {
+        if (c.confirmed && c.starting && data.state === "open" && data.stop === saved.stop) {
           // A replacement may have an unrelated row at our old number.
           c.cursor = 0;
           c.mark = zero;
@@ -556,7 +573,7 @@ export class Relay {
         drop(h, "old_state");
         c.last = 0;
         c.old = true;
-        c.probe = saved.running && !saved.recover;
+        c.probe = saved.running;
         c.recover = false;
         c.granted = 0;
         c.since = this.now();
@@ -565,17 +582,13 @@ export class Relay {
         c.confirmed = false;
         c.starting = 0;
       });
-      if (saved.running && !saved.recover) await this.lease(saved);
+      if (saved.running) await this.lease(saved);
       return;
     }
     const renew = this.change((h, now) => {
       const c = h.control;
       if (c.stop !== saved.stop || c.pendingStop) return;
-      if (
-        natural(data.stop) &&
-        data.state === "open" &&
-        (data.stop !== c.stop || (!c.running && (!c.starting || c.starting < now)))
-      ) {
+      if (natural(data.stop) && data.state === "open" && (data.stop !== c.stop || (!c.running && !c.starting))) {
         check(data.stop < Number.MAX_SAFE_INTEGER);
         c.ready = true;
         c.stop = Math.max(c.stop, data.stop);
@@ -641,6 +654,11 @@ export class Relay {
     this.change((h) => {
       const c = h.control;
       if (c.stop !== saved.stop || c.pendingStop) return;
+      // Even a refusal acknowledges receipt of the rollback probe.
+      if (c.probe && typeof r.error === "string" && r.error !== "old_state") {
+        c.probe = false;
+        return;
+      }
       check(r.error === "old_state" || r.lease_end === until);
       c.probe = false;
       if (r.error === "old_state") {

@@ -29,7 +29,10 @@ can see these messages, decide about a question or mark an answer.
 
 The hub screens the final wording at submission and again before signing.
 It drops requests to spend money or to give or use card or bank details.
-The asker sees the reason `asks_for_money`. Asking what people paid is fine. If the wording is
+For a refused free question the hub keeps only the reason
+`asks_for_money` and the time. The owner sees a short explanation.
+The asker can still submit one list question for that talk. It waits
+for the owner's decision. Asking what people paid is fine. If the wording is
 ambiguous, use the fixed list. This check finds words, not every meaning.
 
 ## Stop
