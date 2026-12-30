@@ -396,7 +396,14 @@ export class EscalationService {
         !(b.closed?.state === "withdrawn" && isTaskBrief(b.brief) && openLedger.has(b.ref)));
     this.#briefOf = new Map([...briefs.filter(b => b.ref === null), ...refs].map(b => [b.id, b]));
     const sightings = [...this.#managerSightings(ledger, now, readingSince), ...this.#workerSightings(now), ...this.#hubSightings(), ...this.#memorySightings(), ...this.#signinSightings()];
+    const briefTaps = sightings.filter(s => s.answered && this.#briefOf.has(s.ask.id)
+      && this.#x.get(s.ask.id)?.decision?.at !== s.answered.at);
     const changed = this.#x.reconcile(sightings, now, ledger?.ok ?? true);
+    // Remember taps the brief accepted so they can be found after the board drops the item.
+    for (const { ask, answered } of briefTaps) {
+      const decision = this.#x.get(ask.id)?.decision;
+      if (decision?.via === "elsewhere" && decision.at === answered?.at) this.#store.saveDecision(ask.id, decision);
+    }
     for (const id of this.#buttons.keys()) if (!this.#x.get(id)) this.#buttons.delete(id);   // kept as long as its ask
     this.#followTakeBacks();
     this.#withdrawStale();

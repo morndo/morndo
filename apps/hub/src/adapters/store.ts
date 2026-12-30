@@ -14,7 +14,7 @@ import { sealHead, sealMessage } from "./comment-seal.ts";
 import { FINAL_DELIVERY_STATES, type DeliveryState } from "@morndo/protocol";
 import {
   endpointId, pairingTokenId, sessionId, REF_STATES, START_RECORD_HOLD_MS, RECORD_CONFLICT_MS,
-  isTaskBrief, type AccessEvent, type AccountUsage, type BoardChanged, type FiledBrief, type EnginesChanged, type EscalationAnswered, type Endpoint, type LinkRequest, type LinkState, type NotificationEvent, type PairingToken, type Person,
+  isTaskBrief, type AccessEvent, type AccountUsage, type BoardChanged, type Decision, type FiledBrief, type EnginesChanged, type EscalationAnswered, type Endpoint, type LinkRequest, type LinkState, type NotificationEvent, type PairingToken, type Person,
   type RefResult, type Session, type Task, type TaskEvent, type TaskStatus, type Transcription, type UpdateCommanded, type Upload, type MergeRecord,
   type SourceHealth, type UsageNotice, type SeatRecord, type WindowReading, type LaneRecord,
 } from "@morndo/domain";
@@ -25,6 +25,7 @@ import {
 export type BriefAudit = {
   type: "BriefFiled" | "BriefRestated" | "BriefWithdrawn" | "BriefSettled" | "BriefForwarded" | "BriefDeclined";
   id: string; version: number; asker: { kind: "manager" | "worker"; name: string }; token: string; at: number;
+  again?: string;
 };
 // ADR-0039: sign-in relay steps; no link, code, sealed value or email (SI6).
 export type SignInAudit = {
@@ -1398,6 +1399,21 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
   currentBriefs(): BriefRecord[] {
     return (this.db.prepare(`SELECT * FROM decision_briefs AS b
       WHERE version = (SELECT MAX(version) FROM decision_briefs WHERE id = b.id) ORDER BY filed_at`).all() as Row[]).map(briefFrom);
+  }
+  answeredBriefs(since: number): { row: BriefRecord; decision: Decision | null }[] {
+    // The timestamp in the Decision is when it was given. The decisions table's at is when SQLite received it.
+    const rows = this.db.prepare(`WITH candidates(id) AS (
+        SELECT escalation_id FROM decisions WHERE json_extract(body, '$.at') >= ?
+        UNION
+        SELECT id FROM decision_briefs
+          WHERE state IN ('settled', 'task_settled') AND resolution IS NOT NULL AND closed_at >= ?
+      )
+      SELECT b.*, d.body AS decision FROM candidates c
+      JOIN decision_briefs b ON b.id = c.id AND b.version = (SELECT MAX(version) FROM decision_briefs WHERE id = c.id)
+      LEFT JOIN decisions d ON d.escalation_id = b.id AND json_extract(d.body, '$.at') >= b.filed_at
+      WHERE b.state IN ('open', 'settled', 'expired', 'task_open', 'task_settled', 'task_expired')
+        OR (b.state IN ('withdrawn', 'task_withdrawn') AND d.escalation_id IS NOT NULL)`).all(since, since) as Row[];
+    return rows.map(r => ({ row: briefFrom(r), decision: r.decision === null ? null : JSON.parse(r.decision as string) as Decision }));
   }
   openBriefCount(kind: "manager" | "worker", name: string): number {
     const r = this.db.prepare(`SELECT COUNT(*) AS n FROM decision_briefs AS b

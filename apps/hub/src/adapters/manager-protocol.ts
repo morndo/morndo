@@ -56,7 +56,8 @@ export const parseUntaps = (text: string): string[] =>
   text.split("\n").flatMap(line => /^\[untap\s+([A-Za-z0-9_-]{1,32})\]/.exec(line.trim())?.[1] ?? []);
 
 // The principal's answer in words to a list item: the manager files items by id, so the id leads.
-export const wordsLine = (id: string, text: string) => `About ${id}: ${text.trim()}`;
+export const wordsLinePrefix = (id: string) => `About ${id}:`;
+export const wordsLine = (id: string, text: string) => `${wordsLinePrefix(id)} ${text.trim()}`;
 
 export function parseTap(text: string): { id: string; key: string; label: string } | null {
   const m = TAP.exec(text.trim());

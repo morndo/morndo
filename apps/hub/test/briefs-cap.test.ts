@@ -50,7 +50,7 @@ describe("the open cap", () => {
       needsYou: [],
       needsYouClosed: open.map(i => ({ ...i, answer: "done", closedAt: new Date(now).toISOString() })),
     }));
-    const next = await post(lint.brief);
+    const next = await post({ ...lint.brief, topic: "Garden shed", headline: "Approve option B: repair the roof before winter" });
     expect(next.status).toBe(201);
   });
 });

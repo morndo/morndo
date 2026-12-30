@@ -758,7 +758,7 @@ export function startHttp(p: {
       const listed = briefs.list(actor, { open: q.get("open") === "1", drafts: q.get("drafts") === "1" });
       return listed.ok ? json(res, 200, { requests: listed.requests }) : json(res, briefStatus(listed.problem), { error: listed.problem });
     }
-    if (path === "/api/agent/decisions" && method === "POST") return briefAnswer(res, briefs.file(await readBriefBody(req), actor, q.get("dry") === "1"));
+    if (path === "/api/agent/decisions" && method === "POST") return briefAnswer(res, briefs.file(await readBriefBody(req), actor, q.get("dry") === "1", q.get("again")));
     const download = /^\/api\/agent\/decisions\/([A-Za-z0-9_-]{1,32})\/pictures\/([1-4])$/.exec(path);
     if (download && method === "GET") {
       const picture = briefs.picture(actor, download[1]!, Number(download[2]));
@@ -778,7 +778,7 @@ export function startHttp(p: {
     }
     if (!action && method === "PUT") return briefAnswer(res, briefs.restate(id, await readBriefBody(req), actor, q.get("dry") === "1"));
     if (method !== "POST" || !action) throw new HttpError(404, "no such route");
-    if (action === "forward") return briefAnswer(res, briefs.forward(actor, id));
+    if (action === "forward") return briefAnswer(res, briefs.forward(actor, id, q.get("again")));
     const body = await readJson(req);
     if (action === "decline") return briefAnswer(res, briefs.decline(actor, id, typeof body.why === "string" ? body.why : ""));
     if (action === "withdraw") return briefAnswer(res, briefs.withdraw(actor, id, typeof body.why === "string" ? body.why : ""));
