@@ -1,6 +1,29 @@
 import XCTest
 
 final class DecisionJourneyTests: XCTestCase {
+    @MainActor func testWorkingAgentOpensItsFiledDecision() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let address = ProcessInfo.processInfo.environment["MORNDO_IOS_PLAIN"] ?? "http://127.0.0.1:44272"
+        app.launchArguments = ["--hub-url", address]
+        app.launch()
+        let agents = app.buttons["Agents"]
+        XCTAssertTrue(agents.waitForExistence(timeout: 20))
+        agents.tap()
+        let row = app.buttons["agent-decision"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.label.contains("Labels"))
+        row.tap()
+        XCTAssertTrue(app.buttons["decision-back"].waitForExistence(timeout: 10))
+        let detail = app.descendants(matching: .any)["decision-title"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 10))
+        XCTAssertTrue(detail.label.contains("workshop labels"))
+        XCTAssertFalse(agents.exists)
+        app.buttons["decision-back"].tap()
+        XCTAssertTrue(agents.waitForExistence(timeout: 10))
+        XCTAssertTrue(agents.isSelected)
+    }
+
     @MainActor func testTabsScrollAndReturnFromALaneDecision() {
         continueAfterFailure = false
         let app = XCUIApplication()
