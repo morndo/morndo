@@ -63,6 +63,14 @@ describe("the brief template", () => {
     expect(lint.brief).toMatchObject({ topic: "Support inbox triage", recommend: "b", minutes: 4 });
   });
 
+  const figureLine = "Figure: see the table below.";
+  it.each([figureLine, ["```", figureLine, "```"].join("\n")])("keeps literal text in Why now: %s", text => {
+    const { draft } = parseBriefMarkdown(example());
+    const parsed = parseBriefMarkdown(example().replace("## Why now\n", "## Why now\n" + text + "\n"));
+    expect(parsed.problems).toEqual([]);
+    expect(parsed.draft).toEqual({ ...draft, whyNow: text + "\n" + draft.whyNow });
+  });
+
   it("an unknown heading is refused, and a missing column is table_columns", () => {
     const renamed = parseBriefMarkdown(example().replace("## Why now", "## Why soon"));
     const lint = lintBrief(renamed.draft, NOW);
