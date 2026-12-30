@@ -7,7 +7,7 @@ import { createHmac } from "node:crypto";
 import {
   ACCOUNT_NAME, DEFAULT_ACCOUNT, FORGET_MS, NOTICE_KEEP, RECORD_FRESH_MS, SESSION_FRESH_MS, STATUS_STALE_MS,
   accountNow, applyLimit, applyReport, backNoticeText, cadenceInput, cadenceOf, changeSignature, cleanHint, cleanLength,
-  cleanNote, clearSeat, failedRead, fixFor, fixForReason, forgottenNoticeText, isBackTimeEstimated, limitKindOfError, markExpired, mergeWindow, noCycleBook,
+  cleanNote, clearSeat, failedRead, fixFor, fixForReason, forgottenNoticeText, limitKindOfError, markExpired, mergeWindow, noCycleBook, reportedBackAt,
   noHealth, noPlanWatch, noThresholdWatch, observeCycle, okRead, planFamilyOf, planNoticeText, pruneSessions, reasonOf, resolveAccount,
   seatClearedNoticeText, seatExpiredNoticeText, seatNoticeText,
   seatResetNoticeText, shownSeat, sourceState, shouldForget, takeNamed, takePercent, thresholdNoticeText, unavailableSince,
@@ -272,11 +272,17 @@ export class UsageService {
     const seat = shownSeat(pool, this.#store.usageSeat(account)?.record ?? null);
     const answer = { known: true as const, seat: opaque("seat"), windows };
     if (seat?.state !== "out") return answer;
-    const reported = windows.filter(w => w.leftPercent !== null);
-    const lastHitAt = seat.lastHitAt ?? seat.markedAt;
-    if (reported.length > 0 && reported.every(w => !w.stale && w.measuredAt !== null && w.measuredAt > lastHitAt && (w.leftPercent ?? 0) > 0)) return answer;
-    const backAt = seat.backAt !== null && seat.backAt > now && !isBackTimeEstimated(seat) ? seat.backAt : null;
-    return { ...answer, backAt };
+    if (seat.owner === "derived") {
+      const lastHitAt = seat.lastHitAt ?? seat.markedAt;
+      const hitMeasured = seat.windowId === null
+        ? windows.length > 0 && windows.every(w => w.leftPercent !== null)
+        : shown.some(w => w.cycleKey === seat.windowId);
+      const headroom = windows.every(w => w.leftPercent === null ||
+        (w.leftPercent > 0 && !w.stale && w.measuredAt !== null && w.measuredAt > lastHitAt));
+      if (hitMeasured && headroom) return answer;
+    }
+    const backAt = reportedBackAt(seat);
+    return { ...answer, backAt: backAt !== null && backAt > now ? backAt : null };
   }
 
   // A 5-hour or week window the usage view has dropped because its reset has passed. The last reading still holds

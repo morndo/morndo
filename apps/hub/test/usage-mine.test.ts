@@ -175,6 +175,52 @@ describe("GET /api/agent/usage/mine", () => {
     expect(await mine()).toMatchObject({ backAt: now + HOUR });
   });
 
+  it("keeps a pool block even after fresh headroom in every window", async () => {
+    const backAt = now + HOUR;
+    hub.usage.poolSeat({ account: ACCOUNT, action: "set", state: "out", backAt, at: now, by: "pool-bot" });
+    now += 1000;
+    await report();
+    expect(await mine()).toMatchObject({ backAt });
+  });
+
+  it("keeps a weekly block when only the short window has a measurement", async () => {
+    await report({ weekly: null });
+    await reading([{ id: "seven_day", length_mins: 10080, used_percent: 100, resets_at: now / 1000 + 60 }]);
+    const backAt = now + HOUR;
+    hub.usage.noteLimit({ account: ACCOUNT, kind: "usage_limit", backAt, at: now, by: "builder" });
+    expect(hub.store.usageSeat(ACCOUNT)?.record.windowId).toBe("seven_day");
+    now += 61_000;
+    await report({ weekly: null });
+    const answer = await mine();
+    expect(answer.windows[1]?.leftPercent).toBeNull();
+    expect(answer).toMatchObject({ backAt });
+    now += 1000;
+    await report();
+    expect(await mine()).not.toHaveProperty("backAt");
+  });
+
+  it("requires every window when the hit named none", async () => {
+    const backAt = now + HOUR;
+    hub.usage.noteLimit({ account: ACCOUNT, kind: "usage_limit", backAt, at: now, by: "builder" });
+    now += 1000;
+    await report({ weekly: null });
+    expect(await mine()).toMatchObject({ backAt });
+    now += 1000;
+    await report();
+    expect(await mine()).not.toHaveProperty("backAt");
+  });
+
+  it("shows the reported back time even when a later default extends the seat", async () => {
+    await report();
+    const backAt = now + 10 * 60_000;
+    hub.usage.noteLimit({ account: ACCOUNT, kind: "usage_limit", backAt, at: now, by: "builder" });
+    now += 1000;
+    hub.usage.noteLimit({ account: ACCOUNT, kind: "usage_limit", backAt: null, at: now, by: "builder" });
+    expect(await mine()).toMatchObject({ backAt });
+    now = backAt;
+    expect(await mine()).toMatchObject({ backAt: null });
+  });
+
   it("omits a block after all reported windows show fresh headroom, without clearing the seat", async () => {
     await report({ used: 100, weekly: 100 });
     const backAt = now + HOUR;

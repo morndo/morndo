@@ -18,7 +18,7 @@ describe("one seat state per account (plan 4.5)", () => {
   it("a usage limit marks the seat out, with the reset it named and the back time clamped to 1 min..168 h", () => {
     const r = applyLimit(null, hit());
     expect(r.changed).toBe(true);
-    expect(r.seat).toEqual({ state: "out", why: "usage_limit", since: T, markedAt: T, backAt: T + DEFAULT_MARK_MS, backAtEstimated: true, cycleReset: T + 3 * HOUR, windowId: "five_hour", owner: "derived", by: "seat-a" });
+    expect(r.seat).toEqual(out({ backAt: T + DEFAULT_MARK_MS, reportedBackAt: null }));
     expect(applyLimit(null, hit({ backAt: T + 10_000 }))?.seat?.backAt).toBe(T + MIN_MARK_MS);
     expect(applyLimit(null, hit({ backAt: T + 200 * HOUR }))?.seat?.backAt).toBe(T + MAX_MARK_MS);
     expect(DEFAULT_MARK_MS).toBe(HOUR);
@@ -49,10 +49,24 @@ describe("one seat state per account (plan 4.5)", () => {
   it("the same state and why updates the timer and latest hit without a seat change", () => {
     const prev = out({ backAt: T + 5 * HOUR, by: "worker-one" });
     const r = applyLimit(prev, hit({ at: T + 30 * MIN, backAt: null }));      // would say 90 min; the seat already says 5 h
-    expect(r).toEqual({ seat: { ...prev, backAtEstimated: false, lastHitAt: T + 30 * MIN }, changed: false });
+    expect(r).toEqual({ seat: { ...prev, reportedBackAt: prev.backAt, lastHitAt: T + 30 * MIN }, changed: false });
     const both = applyLimit(out({ backAt: null }), hit({ backAt: T + 2 * HOUR }));
     expect(both.seat?.backAt).toBe(T + 2 * HOUR);
     expect(both.changed).toBe(false);
+  });
+
+  it("keeps the original placement timer across default, clamped and repeated hits", () => {
+    // Minutes from T. Each hit has its own clamp and default before extending the previous timer.
+    for (const [first, second, timer, reported] of [
+      [null, null, 90, null], [null, 45, 60, 45], [45, null, 90, 45],
+      [60, null, 90, 60], [120, 45, 120, 120], [45, 120, 120, 120],
+      [null, 30, 60, 31], [null, 200 * 60, 30 + 168 * 60, 30 + 168 * 60],
+    ] as const) {
+      const prev = applyLimit(null, hit({ backAt: first === null ? null : T + first * MIN })).seat;
+      const result = applyLimit(prev, hit({ at: T + 30 * MIN, backAt: second === null ? null : T + second * MIN }));
+      expect(result.seat?.backAt).toBe(T + timer * MIN);
+      expect(result.seat?.reportedBackAt).toBe(reported === null ? null : T + reported * MIN);
+    }
   });
 
   it("clearing an out mark delegates to the mark's own rule: a fresh new cycle clears, a stale read holds", () => {

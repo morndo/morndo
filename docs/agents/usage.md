@@ -49,10 +49,11 @@ itself in its conversation. Home only shows what the accounts reported.
 
 Run `morndo-board usage` to see the percentage left in each window and when it renews in local time. A window
 with no measurement for the current cycle reads `unknown`. A stale window includes its own last-read time.
-If the account is out, the command gives its future back time when it was reported.
-With a default or elapsed back time it says `Usage is blocked. The back time is unknown.`
-When every reported window has fresh headroom measured after the latest hit, the lane sees its usage
-without a block message. With an older hub, the plain command prints `This hub does not support lane usage yet.`
+For a blocked account, the command gives the latest reported back time while it is still in the future.
+If that time has passed or nobody reported one, it says `Usage is blocked. The back time is unknown.`
+A pool block always appears. The lane omits a derived block when the limited window and every other
+measured window show fresh headroom after the latest hit. If the hit named no window, every window needs
+such a reading. With an older hub, the plain command prints `This hub does not support lane usage yet.`
 and exits 0. With `--json`, that sentence goes to stderr, stdout stays empty, and the command exits 1.
 
 The command uses the [board settings](board.md#setup) and reads `GET /api/agent/usage/mine` with a live agent

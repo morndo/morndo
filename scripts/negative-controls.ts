@@ -4570,7 +4570,7 @@ export const CONTROLS: Control[] = [
     find: "leased: this.#leaseBook.valid(leaseId, account, source, tokenId)", replace: "leased: true",
     run: ["apps/hub/test/usage-seats.test.ts"] },
   { id: "t415s2-same-hit-is-a-change", task: "T-415", file: "packages/domain/src/usage-seatbook.ts",
-    find: "return { seat: { ...prev, backAt }, changed: false };", replace: "return { seat: { ...prev, backAt }, changed: true };",
+    find: "return { seat, changed: false };", replace: "return { seat, changed: true };",
     run: ["packages/domain/test/usage-seatbook.test.ts"] },
   { id: "t415s2-every-difference-disagrees", task: "T-415", file: "packages/domain/src/usage-merge.ts",
     find: "Math.abs(first.c.usedPercent - other.c.usedPercent) >= DISAGREE_POINTS", replace: "Math.abs(first.c.usedPercent - other.c.usedPercent) >= 0",
