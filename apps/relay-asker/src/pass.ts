@@ -9,7 +9,6 @@ type Ports = {
   hub: Request;
   relay: Request;
   model: (body: Report, stillAllowed: () => Promise<boolean>) => Promise<Suggestion | undefined>;
-  sleep: (ms: number) => Promise<void>;
   now: () => number;
 };
 
@@ -60,7 +59,7 @@ function approved(value: unknown, talk: string) {
   return { kind: "question", body, approval: value };
 }
 
-export async function runPass({ hub, relay, model, sleep, now }: Ports) {
+export async function runPass({ hub, relay, model, now }: Ports) {
   const talk = currentTalk(now());
   const end = (step: string, code: string) => ({ talk, step, code });
   if (talk === "-") return end("window", "outside");
@@ -68,14 +67,17 @@ export async function runPass({ hub, relay, model, sleep, now }: Ports) {
   let step = "status";
   const may = async (step: string) => record(await hub("may", { talk, step })).yes === true;
   try {
-    let state = status(await hub("status", { talk }));
-    if (state.state === "approved") {
+    const state = status(await hub("status", { talk }));
+    if (state.next === "nothing") return end(step, "idle");
+    if (state.next === "send") {
+      check(state.state === "approved");
       step = "send";
       if (!await may("send")) return end(step, "denied");
       const sent = record(await relay("relay_send", approved(state.approval, talk)));
       return end(step, sent.status === "accepted" && sent.id === talk + "/question" ? "accepted" : "denied");
     }
 
+    check(state.next === "fetch");
     step = "fetch";
     if (!await may("fetch")) return end(step, "denied");
     const fetched = record(await relay("relay_fetch", {}));
@@ -99,20 +101,7 @@ export async function runPass({ hub, relay, model, sleep, now }: Ports) {
       return await ack(true);
     }
 
-    step = "status";
-    // Include time spent on HTTP in the polling budget. An aborted final
-    // read grants no permission, just like any other unanswered read.
-    const pollingSince = performance.now();
-    const budget = AbortSignal.timeout(40_000);
-    for (let poll = 0; poll < 5; poll++) {
-      if (poll) await sleep(Math.max(0, Math.ceil(pollingSince + poll * 10_000 - performance.now())));
-      if (budget.aborted) break;
-      const update = await hub("status", { talk }, budget);
-      if (update === undefined && budget.aborted) break;
-      state = status(update);
-      if (state.state !== "none") return await ack(false);
-      if (state.report || state.called) break;
-    }
+    if (!state.report) return await ack(true);
 
     step = "call";
     if (!await may("call")) {
@@ -125,19 +114,30 @@ export async function runPass({ hub, relay, model, sleep, now }: Ports) {
     if (!proposal) return await ack(true);
 
     step = "submit";
-    for (let attempt = 0; attempt < 4; attempt++) {
-      const reply = await hub("submit", { talk, question: proposal.question });
-      if (reply === undefined) continue;
-      const submitted = status(reply);
-      check(submitted.state !== "none");
-      if (submitted.state === "dropped" && submitted.reason === "asks_for_money" && proposal.instead) {
-        const alternate = await hub("submit", { talk, question: proposal.instead });
-        if (alternate === undefined) return end(step, "unanswered");
-        check(status(alternate).state !== "none");
+    const moneyRefusal = (reply: ReturnType<typeof status>) =>
+      reply.state === "dropped" && reply.reason === "asks_for_money";
+    const submit = async (form: object, replacement = false) => {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const reply = await hub("submit", { talk, question: form }).catch((error: unknown) => {
+          if (error instanceof Refused && error.status === 409) return undefined;
+          throw error;
+        });
+        if (reply !== undefined) {
+          const submitted = status(reply);
+          check(submitted.state !== "none");
+          return submitted;
+        }
+        // A missing receipt and a conflict can both follow a durable hand-in.
+        const current = status(await hub("status", { talk }));
+        if (current.state !== "none" && !(replacement && moneyRefusal(current))) return current;
+        if (current.next !== "fetch") return undefined;
       }
-      return await ack(false);
-    }
-    return end(step, "unanswered");
+    };
+    const submitted = await submit(proposal.question);
+    if (!submitted) return end(step, "unanswered");
+    if (moneyRefusal(submitted) && submitted.next !== "nothing" && proposal.instead && !await submit(proposal.instead, true))
+      return end(step, "unanswered");
+    return await ack(false);
   } catch (error) {
     return end(step, error instanceof Refused ? "denied" : "unanswered");
   }

@@ -1,8 +1,10 @@
 # The Relay asker
 
 `morndo-relay-asker run` does one pass during the default Berlin talk
-windows (07:30–11:30 and 15:00–19:00). The hub records permission before
-the asker contacts Claude. Each talk can use one permission, including
+windows (07:30–11:30 and 15:00–19:00). It asks the hub for work first.
+An idle pass ends there. The hub asks it to fetch an unconfirmed report
+or send an approved question it has yet to read from Relay. The hub
+records permission before the asker contacts Claude. Each talk can use one permission, including
 when the asker dies or Claude times out. The asker keeps no files of its
 own. Relay keeps track of lent reports and the hub keeps the question.
 If a pass dies while holding a report, Relay can lend it again after
@@ -14,7 +16,10 @@ A free question may come with a list question as a second choice. If the
 hub refuses the free question for asking to spend money, it shows the
 owner a notice. The asker submits the list question once if Claude
 included one. A later pass confirms the report if needed and leaves the
-notice in place.
+notice in place. If a submission loses its reply or gets a conflict
+response, the current pass asks the hub what it saved before it tries
+again. A saved question ends submission. A saved money refusal lets the
+current pass use the list choice it already has.
 The asker counts the input first and uses at most 4,000 input tokens by
 that count and at most 4,000 output tokens. A failed call or invalid
 reply gives no question. The model has no tools. The asker cannot send
@@ -38,6 +43,10 @@ point `MORNDO_RELAY_ASKER_HUB_TOKEN_FILE`,
 `MORNDO_RELAY_ASKER_RELAY_KEY_FILE` and
 `MORNDO_RELAY_ASKER_MODEL_KEY_FILE` at private regular files. Use mode
 0600 or 0400. Put one secret in each file, with an optional final newline.
+The asker also accepts root-owned copies directly in the systemd
+credentials directory when systemd's read ACL appears as group read.
+Run `morndo-relay-asker check-settings` to validate the files and
+addresses without contacting any peer.
 The service reads the model key from that file even if an SDK profile
 or API key is configured elsewhere.
 

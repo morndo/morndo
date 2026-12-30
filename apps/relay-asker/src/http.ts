@@ -1,6 +1,13 @@
 import { check } from "@morndo/relay";
 
-export class Refused extends Error {}
+export class Refused extends Error {
+  readonly status: number | undefined;
+
+  constructor(status?: number) {
+    super();
+    this.status = status;
+  }
+}
 
 export async function boundedBody(response: Response, max: number) {
   const reader = response.body?.getReader();
@@ -33,9 +40,14 @@ function jsonPost(base: string, key: string, max: number) {
     if (!response) return undefined;
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
-      throw new Refused();
+      throw new Refused(response.status);
     }
-    const bytes = await boundedBody(response, max);
+    const bytes = await boundedBody(response, max).catch((error: unknown) => {
+      // The peer can commit a submission before its HTTP body is lost.
+      if (error instanceof TypeError || timeout.aborted || signal?.aborted) return undefined;
+      throw error;
+    });
+    if (!bytes) return undefined;
     return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown;
   };
 }
