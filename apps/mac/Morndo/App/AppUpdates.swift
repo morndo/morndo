@@ -122,8 +122,6 @@ final class AppUpdates {
 
     private func restart(approved: Set<UpdateBusyReason>) {
         guard let install else { return }
-        polling?.cancel()
-        polling = nil
         // Sparkle can miss the first quit request.
         retries = Task { [weak self, updater] in
             defer { if !Task.isCancelled { self?.retries = nil } }
