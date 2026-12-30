@@ -198,6 +198,111 @@ void test("7: Stop ends an unsent delivery even after restarting Relay and start
   assert.deepEqual(await r.grok.fetch(), { message: null });
 });
 
+for (const restart of [false, true]) {
+  for (const stopped of [false, true]) {
+    for (const queued of [false, true]) {
+      void test(`7: ${queued ? "queued question" : "owner tap"} across an outage${restart ? " and restart" : ""}${stopped ? " with Stop" : " without Stop"}`, async (t) => {
+        const r = await rig(t);
+        await r.sendReport();
+        await r.pass();
+        await r.tap();
+        if (queued) {
+          await r.pass();
+          await until("hub did not read the sent question", async () => !!(await r.talk())?.question || false);
+        }
+        r.disconnect(true);
+        if (stopped) {
+          await r.stopHub(false);
+          assert.equal((await r.view()).confirmed, false);
+        }
+        r.advance(121);
+        if (restart) await r.restart();
+        assert.equal((await r.grok.fetch()).error, "lease");
+        r.disconnect(false);
+
+        if (stopped) {
+          await until("owed Stop was not confirmed after reconnecting", async () => (await r.view()).confirmed || false);
+          assert.equal((await r.grok.fetch()).error, "closed");
+          r.localStart(await r.downloadStart());
+        }
+        await r.waitLease();
+        await r.pass();
+        if (stopped) {
+          assert.deepEqual(await r.grok.fetch(), { message: null });
+        } else {
+          const message = (await r.grok.fetch()).message as Message;
+          assert.deepEqual(message?.body, { text: free.text, post: free.post });
+          assert.equal((await r.grok.send("answer", answerBody)).status, "accepted");
+          r.advance(601);
+          await r.waitLease();
+          assert.deepEqual(await r.grok.fetch(), { message: null });
+        }
+        assert.equal(r.generations.length, 1);
+      });
+    }
+  }
+}
+
+const spending = { ...free, text: "Would you buy a paper lantern for me?" };
+
+for (const instead of [undefined, list]) {
+  void test(`money refusal is visible to the owner ${instead ? "with a tap for the list choice" : "without a list choice"}`, async (t) => {
+    const r = await rig(t);
+    r.setModel({ form: spending, instead });
+    await r.sendReport();
+    await r.pass();
+    assert.equal(r.generations.length, 1);
+    const row = await r.talk();
+    assert.equal(row?.omitted?.reason, "asks_for_money");
+    assert.ok(row.omitted.message);
+    assert.ok(!JSON.stringify(row).includes(spending.text));
+    assert.deepEqual(await r.grok.fetch(), { message: null });
+    assert.equal(r.requests.filter((name) => name === "/api/agent/relay/submit").length, instead ? 2 : 1);
+    assert.equal(r.requests.filter((name) => name === "relay_ack").length, 1);
+    if (!instead) {
+      assert.equal(row.pending, undefined);
+      return;
+    }
+    const expected = question(instead, reportBody.posts.length).body;
+    assert.equal(row.pending?.text, expected.text);
+    await r.tap();
+    await r.pass();
+    const message = (await r.grok.fetch()).message as Message;
+    assert.deepEqual(message?.body, { text: expected.text, post: expected.post });
+    assert.equal(r.generations.length, 1);
+  });
+}
+
+void test("after a crash at the money refusal the next pass only confirms", async (t) => {
+  const r = await rig(t);
+  r.setModel({ form: spending, instead: list });
+  await r.sendReport();
+  const child = r.launch();
+  r.setHook({
+    name: "/api/agent/relay/submit", when: "after",
+    action: async () => { child.child.kill("SIGKILL"); },
+  });
+  assert.equal((await child.done).signal, "SIGKILL");
+  assert.equal((await r.talk())?.omitted?.reason, "asks_for_money");
+  r.advance(601);
+  await r.waitLease();
+  await r.pass();
+  assert.equal(r.requests.filter((name) => name === "/api/agent/relay/submit").length, 1);
+  assert.equal(r.requests.filter((name) => name === "relay_ack").length, 1);
+  assert.equal(r.generations.length, 1);
+  assert.equal((await r.talk())?.pending, undefined);
+});
+
+void test("an out-of-window invocation exits silently without contacting a peer", async (t) => {
+  const r = await rig(t, false);
+  r.advance(-3600);
+  const child = r.launch();
+  assert.equal((await child.done).code, 0);
+  assert.equal(child.output(), "");
+  assert.ok(!r.requests.some((name) => name.startsWith("/api/agent/relay/") || name.startsWith("relay_")));
+  assert.equal(r.counts.length, 0);
+});
+
 for (const copy of ["old", "empty"] as const) {
   void test(`8: ${copy} database kills both old keys and recovery permits a full talk`, async (t) => {
     const r = await rig(t);
@@ -231,7 +336,6 @@ const bad = [
   ["two questions", { form: { ...free, text: "Wie hell? Wie grün?" } }],
   ["item 11", { form: { ...list, item: 11 } }],
   ["missing post", { form: { ...list, post: 2 } }],
-  ["spending", { form: { ...free, text: "Please order one for me" } }],
   ["refusal", { form: free, stop: "refusal" }],
   ["broken JSON", { raw: "{]broken" }],
   ["5 MiB", { raw: "a".repeat(5 * 1024 * 1024) }],

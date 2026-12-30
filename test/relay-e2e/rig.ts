@@ -119,11 +119,12 @@ type View = {
   confirmed: boolean; old: boolean; probe: boolean; recover: boolean; reachable: boolean;
   talks: Array<{
     talk: string; pending?: { text: string; state: string; hash: string; stop: number };
+    omitted?: { reason: string; message: string };
     report?: { body: unknown }; question?: { body: ReturnType<typeof question>["body"] };
     answer?: { body: unknown }; useful?: boolean; closed?: boolean;
   }>;
 };
-type ModelReply = { form?: unknown; stop?: string; raw?: string; silent?: boolean; count?: number; model?: string };
+type ModelReply = { form?: unknown; instead?: unknown; stop?: string; raw?: string; silent?: boolean; count?: number; model?: string };
 
 export async function rig(t: TestContext, start = true) {
   assert.ok(existsSync(relayTest), "missing test-clock Relay program");
@@ -356,7 +357,7 @@ export async function rig(t: TestContext, start = true) {
     say(res, { model: modelReply.model ?? input.model, stop_reason: modelReply.stop ?? "end_turn",
       content: [
         { type: "thinking", thinking: "Sample summary", signature: "sample" },
-        { type: "text", text: JSON.stringify({ question: modelReply.form ?? null }) },
+        { type: "text", text: JSON.stringify({ question: modelReply.form ?? null, instead: modelReply.instead }) },
       ] });
   });
   cleanup.push(model.close);

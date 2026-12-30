@@ -20,7 +20,7 @@ function rig() {
       ? { message: { id: talk + "/report", kind: "report", from: "grok", delivery, body } }
       : { status: "confirmed", closed: false },
   );
-  const model = vi.fn(async (_body: typeof body): Promise<unknown> => form);
+  const model = vi.fn(async (_body: typeof body): Promise<{ question: object; instead?: object }> => ({ question: form }));
   const sleep = vi.fn(async (ms: number) => { now += ms; });
   const deps = { hub, relay, model, sleep, now: () => now };
   return { hub, relay, model, sleep, run: () => runPass(deps), set: (ms: number) => { now = ms; } };
@@ -116,3 +116,25 @@ test("no hub answer at the first permission prevents fetch", async () => {
   await r.run();
   expect(r.relay).not.toHaveBeenCalled();
 });
+
+test.each(["asks_for_money", "owner", undefined])(
+  "hands in the list choice once, only after an explicit money refusal (%s)", async (reason) => {
+    const r = rig();
+    const instead = { class: "list", table: 1, item: 3, post: 1 };
+    const primary = { ...form, text: "Would you buy a paper lantern for me?" };
+    r.model.mockResolvedValue({ question: primary, instead });
+    let sent = 0;
+    r.hub.mockImplementation(async (op) => {
+      if (op === "status") return ready;
+      if (op !== "submit") return ok;
+      if (++sent === 1) return reason ? { state: "dropped", reason } : { state: "waiting" };
+      return undefined;
+    });
+    await r.run();
+    expect(r.hub.mock.calls.filter(([op]) => op === "submit")).toEqual([
+      ["submit", { talk, question: primary }],
+      ...(reason === "asks_for_money" ? [["submit", { talk, question: instead }]] : []),
+    ]);
+    expect(r.model).toHaveBeenCalledTimes(1);
+  },
+);
