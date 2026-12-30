@@ -74,7 +74,6 @@ struct RootView: View {
                 }
                 .frame(width: 320)
                 .padding(24)
-                .task { await model.monitorLaneClose() }
             }
         }
         // The sign-in with a phone: closing the sheet, by its button or by Escape, ends the request on the hub.

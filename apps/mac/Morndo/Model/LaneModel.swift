@@ -19,15 +19,14 @@ final class LaneModel {
     let id: Cockpit.LaneId
     private let hub: any Hub
     private let onUnavailable: @MainActor (LaneModel) -> Void
-    private let onCloseStateChanged: @MainActor (LaneModel, CloseState) -> Void
-    private let onStopRequested: @MainActor (LaneModel) -> Void
+    private let onSessionEnded: @MainActor (LaneModel) -> Void
+    private let onStopRequested: @MainActor (LaneModel) async -> Void
     /// The workspace's people as the window knows them now, to name who answered or wrote.
     let people: @MainActor () -> PersonNames
     private var relay: (any LaneRelay)?
     private var generation = UUID()
     private var closed = false
-    /// Nil when no read is in progress. A close request can join an existing read.
-    private var loadWaiters: [CheckedContinuation<Void, Never>]?
+    private var probing = false
     private var subscribing = false
     private var relayOpened = false
     private var sequence: UInt64 = 0
@@ -43,7 +42,7 @@ final class LaneModel {
 
     private(set) var view: Cockpit.LaneView?
     private(set) var state: SessionAPI.SessionState? {
-        didSet { if state != nil { onCloseStateChanged(self, closeState) } }
+        didSet { if ending { onSessionEnded(self) } }
     }
     private(set) var relayState: HubConnection = .reconnecting
     private(set) var hubOffline = false
@@ -121,14 +120,14 @@ final class LaneModel {
     @ObservationIgnored var conversationKept: (inputs: ConversationInputs, conversation: LaneConversation)?
 
     init(hub: any Hub, id: Cockpit.LaneId, onUnavailable: @escaping @MainActor (LaneModel) -> Void = { _ in },
-         onCloseStateChanged: @escaping @MainActor (LaneModel, CloseState) -> Void = { _, _ in },
-         onStopRequested: @escaping @MainActor (LaneModel) -> Void = { _ in },
+         onSessionEnded: @escaping @MainActor (LaneModel) -> Void = { _ in },
+         onStopRequested: @escaping @MainActor (LaneModel) async -> Void = { _ in },
          people: @escaping @MainActor () -> PersonNames = { PersonNames() }) {
         self.hub = hub
         self.id = id
         self.people = people
         self.onUnavailable = onUnavailable
-        self.onCloseStateChanged = onCloseStateChanged
+        self.onSessionEnded = onSessionEnded
         self.onStopRequested = onStopRequested
     }
 
@@ -143,28 +142,19 @@ final class LaneModel {
     var ending: Bool { state == .exited || state == .failed }
     var canInterrupt: Bool { attached && !terminal && (state == .running || state == .waiting) }
 
-    enum CloseState {
-        case working, ended, other
-
-        init(_ view: Cockpit.LaneView) {
-            self.init(session: view.session?.state, lane: view.state)
-        }
-
-        init(session: Cockpit.SessionState?, lane: Cockpit.LaneState?) {
-            switch session {
-            case .running, .waiting: self = .working
-            case .exited, .failed: self = .ended
-            case nil where lane == .ok || lane == .warn: self = .working
-            default: self = .other
-            }
-        }
-    }
+    enum CloseState { case working, ended, other }
 
     var closeState: CloseState {
         switch state {
         case .running, .waiting: return .working
         case .exited, .failed: return .ended
-        case nil: return view.map(CloseState.init) ?? .other
+        case nil:
+            switch view?.session?.state {
+            case .running, .waiting: return .working
+            case .exited, .failed: return .ended
+            case nil where view?.state == .ok || view?.state == .warn: return .working
+            default: return .other
+            }
         default: return .other
         }
     }
@@ -195,18 +185,10 @@ final class LaneModel {
         }
     }
 
-    func load(waitForCurrent: Bool = false) async {
-        guard !closed else { return }
-        if loadWaiters != nil {
-            if waitForCurrent { await withCheckedContinuation { loadWaiters?.append($0) } }
-            return
-        }
-        loadWaiters = []
-        defer {
-            let waiters = loadWaiters
-            loadWaiters = nil
-            waiters?.forEach { $0.resume() }
-        }
+    func load() async {
+        guard !closed, !probing else { return }
+        probing = true
+        defer { probing = false }
         do {
             let data = try await hub.getLane(id)
             guard !closed, !Task.isCancelled else { return }
@@ -216,7 +198,7 @@ final class LaneModel {
                 disconnect()
             }
             view = incoming
-            onCloseStateChanged(self, CloseState(incoming))
+            if closeState == .ended { onSessionEnded(self) }
             if let session = incoming.session?.sessionId {
                 if relay == nil { connect() }
                 if relayState == .connected { await subscribe(session) }
@@ -348,7 +330,7 @@ final class LaneModel {
             if reason == "forbidden" {
                 invalidateAccess()
             } else {
-                onCloseStateChanged(self, .ended)
+                onSessionEnded(self)
                 clearSession()
                 resolved = []
                 failure = "The session could not be restored."
@@ -715,7 +697,7 @@ final class LaneModel {
     func changeLife(_ act: String) async {
         guard !closed, attached, !isOffline, !lifecyclePending else { return }
         switch act {
-        case "stop" where closeNeedsConfirmation: onStopRequested(self)
+        case "stop" where closeNeedsConfirmation: await onStopRequested(self)
         case "restart": await sendLifeChange(act)
         default: break
         }
