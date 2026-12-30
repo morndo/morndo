@@ -30,10 +30,10 @@ final class SparkleUpdates: NSObject, UpdateChecking, SPUUpdaterDelegate {
             let app = NSApplication.shared
             var reasons = model.updateBusyReasons
             if hasOpenSheet(windows: app.windows, modalWindow: app.modalWindow) {
-                reasons.insert(.sheet)
+                reasons.insert(.modalWindow)
             }
             return reasons
-        }, confirmRestart: Self.confirmRestart)
+        }, confirmRestart: Self.confirmRestart, showOpenWindowNotice: Self.showOpenWindowNotice)
         driver.updates = updates
         driver.checkObservation = driver.controller.updater.observe(\.canCheckForUpdates, options: [.initial, .new]) { [weak driver] updater, _ in
             // Sparkle's updater and its KVO changes run on the main thread.
@@ -76,6 +76,14 @@ final class SparkleUpdates: NSObject, UpdateChecking, SPUUpdaterDelegate {
         alert.addButton(withTitle: "Restart")
         cancel.keyEquivalent = "\r"
         return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    private static func showOpenWindowNotice() {
+        let alert = NSAlert()
+        alert.messageText = "Close the open window first"
+        alert.informativeText = "Then choose Restart to Update again."
+        alert.addButton(withTitle: "OK")
+        _ = alert.runModal()
     }
 
     private static func idleSeconds() -> TimeInterval {

@@ -68,6 +68,10 @@ final class AppUpdates {
 
     private func allowsRestart() -> Bool {
         let reasons = busyReasons()
+        if reasons.contains(.modalWindow) {
+            showOpenWindowNotice()
+            return false
+        }
         return reasons.isDisjoint(with: [.unsentInput, .command]) || confirmRestart()
     }
 
