@@ -1,7 +1,37 @@
 import XCTest
 
 final class DecisionJourneyTests: XCTestCase {
-    @MainActor func testManagerJourney() {
+    @MainActor func testManagerSuggestion() {
+        let app = launchConversation()
+        XCTAssertTrue(app.buttons["Manager"].waitForExistence(timeout: 10))
+        app.buttons["Manager"].tap()
+        let choice = app.buttons["What is stuck?"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 10))
+        choice.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        let field = app.descendants(matching: .any)["manager-draft"]
+        XCTAssertTrue(field.value as? String == "What is stuck?")
+        XCTAssertFalse(app.staticTexts["What is stuck?"].exists)
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 14))
+    }
+
+    @MainActor func testManagerRefusal() {
+        let app = launchConversation()
+        let field = app.descendants(matching: .any)["manager-draft"]
+        field.tap()
+        field.typeText("/status")
+        app.buttons["manager-send"].tap()
+        let failure = app.staticTexts["Commands that start with / work only in the Manager's own window."]
+        XCTAssertTrue(failure.waitForExistence(timeout: 10))
+        XCTAssertTrue(field.value as? String == "/status")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.24)).tap()
+        XCTAssertTrue(app.buttons["Brief"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Brief"].isSelected)
+        field.tap()
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7))
+    }
+
+    @MainActor private func launchConversation() -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         let address = ProcessInfo.processInfo.environment["MORNDO_IOS_STANDIN"] ?? "http://127.0.0.1:44271"
@@ -9,6 +39,12 @@ final class DecisionJourneyTests: XCTestCase {
         app.launch()
         let field = app.descendants(matching: .any)["manager-draft"]
         XCTAssertTrue(field.waitForExistence(timeout: 20))
+        return app
+    }
+
+    @MainActor func testManagerJourney() {
+        let app = launchConversation()
+        let field = app.descendants(matching: .any)["manager-draft"]
         field.tap()
         field.typeText("Check the fold")
         app.buttons["manager-send"].tap()
@@ -24,6 +60,12 @@ final class DecisionJourneyTests: XCTestCase {
         XCTAssertTrue(field.value as? String == "Next page")
         tab.tap()
         XCTAssertTrue(field.value as? String == "Next page")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        XCTAssertTrue(field.value as? String == "Next page")
+        field.tap()
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 9))
     }
 
     @MainActor func testWorkingAgentOpensItsFiledDecision() {
@@ -34,7 +76,7 @@ final class DecisionJourneyTests: XCTestCase {
         app.launch()
         let agents = app.buttons["Agents"]
         XCTAssertTrue(agents.waitForExistence(timeout: 20))
-        for word in ["Brief", "Agents", "Usage"] {
+        for word in ["Brief", "Manager", "Agents", "Usage"] {
             let buttons = app.buttons.matching(NSPredicate(format: "label == %@", word))
             XCTAssertEqual(buttons.count, 1, word)
         }

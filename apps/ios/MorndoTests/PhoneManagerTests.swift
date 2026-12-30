@@ -11,6 +11,8 @@ private actor ConversationHub: Hub {
         NoSubscription()
     }
 
+    private(set) var pageReads = 0
+    private(set) var conversationReads = 0
     private(set) var keys: [String] = []
     private(set) var threads: [String] = []
     private let failure: HubFailure?
@@ -39,7 +41,7 @@ private actor ConversationHub: Hub {
         if let failure, keys.count == 1 { throw failure }
         if failedReceipt {
             retried = command.retryMessageId
-            let data = try await get("/threads/manager")
+            let data = transcript(older: false)
             let thread = try JSONDecoder().decode(Cockpit.ThreadView.self, from: data)
             guard var item = thread.messages.first else { throw HubFailure.unreachable("fixture") }
             item.notes = nil
@@ -54,8 +56,18 @@ private actor ConversationHub: Hub {
     }
 
     func get(_ path: String) async throws -> Data {
+        if path == "/manager" {
+            pageReads += 1
+            return Data("""
+                {"asks":[],"intro":"","lanes":[],"schedules":[],"sharedResources":[],"since":[],"summary":""}
+                """.utf8)
+        }
         guard path.hasPrefix("/threads/manager") else { throw HubFailure.unreachable("fixture") }
-        let older = path.contains("?cursor=")
+        conversationReads += 1
+        return transcript(older: path.contains("?cursor="))
+    }
+
+    private func transcript(older: Bool) -> Data {
         let delivery = failedReceipt ? #","delivery":{"at":null,"echoId":null,"reason":null,"state":"failed"}"# : ""
         let note = #"{"id":"one","kind":"note","at":"2026-03-04T10:00:00Z","sender":"Paper","text":"Filed"}"#
         return Data("""
@@ -71,6 +83,87 @@ private actor ConversationHub: Hub {
 }
 
 @MainActor struct PhoneManagerTests {
+    @Test func tenHiddenUpdatesNeedOneReadWhenThePageAppears() async {
+        let hub = ConversationHub()
+        let manager = PhoneManager(hub: hub)
+        manager.adopt(.init(kind: .window, laneId: "paper"))
+        var tabs = PhoneTabs()
+        #expect(!tabs.showsManager)
+        for _ in 0..<10 { await manager.refresh([.manager, .thread]) }
+        #expect(await hub.pageReads == 0)
+        #expect(await hub.conversationReads == 0)
+        tabs.select(.manager)
+        await manager.setVisible(tabs.showsManager)
+        #expect(await hub.pageReads == 1)
+        #expect(await hub.conversationReads == 1)
+        tabs.path.append("check")
+        await manager.setVisible(tabs.showsManager)
+        await manager.refresh(.thread)
+        #expect(await hub.conversationReads == 1)
+        #expect(manager.chat.messages.last?.id == "last")
+        tabs.path.removeAll()
+        await manager.setVisible(tabs.showsManager)
+        #expect(await hub.conversationReads == 2)
+        #expect(await hub.pageReads == 1)
+        await manager.setVisible(false)
+        await manager.setVisible(true)
+        #expect(await hub.conversationReads == 2)
+    }
+
+    @Test func theBriefWaitsForTheSwitchBeforeReadingTheSend() async {
+        let hub = ConversationHub()
+        let manager = PhoneManager(hub: hub)
+        manager.adopt(.init(kind: .window, laneId: "paper"))
+        manager.draft = "Sample"
+        #expect(await manager.send())
+        #expect(await hub.conversationReads == 0)
+        await manager.setVisible(true)
+        #expect(await hub.conversationReads == 1)
+        #expect(manager.chat.messages.last?.id == "last")
+    }
+
+    @Test func activeUpdatesReadOnlyTheDirtyView() async {
+        let hub = ConversationHub()
+        let manager = PhoneManager(hub: hub)
+        manager.adopt(.init(kind: .window, laneId: "paper"))
+        await manager.setVisible(true)
+        await manager.refresh(.thread)
+        #expect(await hub.conversationReads == 2)
+        #expect(await hub.pageReads == 1)
+        await manager.refresh(.manager)
+        #expect(await hub.conversationReads == 2)
+        #expect(await hub.pageReads == 2)
+    }
+
+    @Test func aReopenedDraftBelongsOnlyToItsHub() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = PhoneDraftFile(origin: "https://paper.example", root: root)
+        let second = PhoneDraftFile(origin: "https://cloth.example", root: root)
+        func window(_ file: PhoneDraftFile) -> PhoneManager {
+            let manager = PhoneManager(hub: ConversationHub(), draftFile: file)
+            manager.adopt(.init(kind: .window, laneId: "paper"))
+            return manager
+        }
+        let writer = window(first)
+        writer.draft = "Fold\nIndex"
+        let restored = window(first)
+        let matches = restored.draft == writer.draft
+        #expect(matches)
+        #expect(window(second).draft.isEmpty)
+        let attrs = try FileManager.default.attributesOfItem(atPath: first.url.path)
+        #expect(attrs[.protectionKey] as? FileProtectionType == .complete)
+        #expect(await restored.send())
+        #expect(!FileManager.default.fileExists(atPath: first.url.path))
+        restored.suggest("What is stuck?")
+        restored.draft = ""
+        #expect(!FileManager.default.fileExists(atPath: first.url.path))
+        restored.draft = "Index"
+        restored.signOut()
+        restored.draft = "Late edit"
+        #expect(window(first).draft.isEmpty)
+    }
+
     @Test func onlyAWindowHasAComposer() async {
         let hub = ConversationHub()
         let manager = PhoneManager(hub: hub)
@@ -194,6 +287,7 @@ private actor ConversationHub: Hub {
         #expect(!manager.chat.draft.isEmpty)
         #expect(await manager.send())
         #expect(await hub.retried == "last")
+        #expect(await hub.conversationReads == 0)
         #expect(manager.chat.draft.isEmpty)
     }
 
