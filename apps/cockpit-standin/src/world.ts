@@ -360,7 +360,15 @@ export class World {
       ];
       const second = this.message(sender, "1 note between agents", null);
       second.notes = [{ id: "orchard-checklist", sender: "Forge", kind: "peer", at: this.now, text: "I left the checklist with Orchard." }];
-      manager.messages.push(first, this.message(sender, "The orchard gate is ready to check.", null), second);
+      const tools = this.message(sender, "4 notes between agents", null);
+      tools.notes = [
+        { id: "spruce-bash-one", sender: "Manager", kind: "activity", at: this.now, text: "Bash" },
+        { id: "spruce-bash-two", sender: "Manager", kind: "activity", at: this.now, text: "Bash" },
+        { id: "spruce-read", sender: "Manager", kind: "activity", at: this.now, text: "Read" },
+        { id: "spruce-checklist", sender: "Manager", kind: "lane-event", at: this.now, text: "The checklist is ready." },
+      ];
+      manager.messages.push(first, this.message(sender, "The orchard gate is ready to check.", null), second,
+        this.message(sender, "I’ll read the checklist.", null), tools);
       general.messages = manager.messages;
     }
     this.seedOwnerAsks();

@@ -80,7 +80,7 @@ enum Page: Hashable, Sendable {
 }
 
 /// A chat's place: its thread, and the page it reads.
-struct ChatPlace: Equatable, Sendable {
+struct ChatPlace: Hashable, Sendable {
     var threadId: Cockpit.ThreadId
     var page: Cockpit.TargetInput
 }

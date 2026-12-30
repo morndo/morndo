@@ -47,9 +47,10 @@ struct ConversationTurn: View, Equatable {
     /// Whether the turn is the newest and the lane still works on it.
     let live: Bool
     var managerChat: ChatModel? = nil
+    var newestOwn: String? = nil
 
     nonisolated static func == (lhs: ConversationTurn, rhs: ConversationTurn) -> Bool {
-        lhs.lane === rhs.lane && lhs.live == rhs.live && lhs.folder == rhs.folder && lhs.group == rhs.group
+        lhs.lane === rhs.lane && lhs.live == rhs.live && lhs.folder == rhs.folder && lhs.group == rhs.group && lhs.newestOwn == rhs.newestOwn
     }
 
     var body: some View {
@@ -70,7 +71,8 @@ struct ConversationTurn: View, Equatable {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(group.blocks.enumerated()), id: \.element.id) { index, block in
                     ConversationBlock(block: block, lane: lane, folder: folder,
-                                      live: live && index == group.blocks.count - 1, managerChat: managerChat)
+                                      live: live && index == group.blocks.count - 1, managerChat: managerChat,
+                                      newestOwn: block.id == newestOwn)
                         .padding(.top, index == 0 ? 0 : Self.gap(group.blocks[index - 1], block))
                 }
             }
@@ -101,6 +103,7 @@ struct ConversationBlock: View {
     let folder: String?
     let live: Bool
     var managerChat: ChatModel? = nil
+    var newestOwn = false
 
     var body: some View {
         switch block {
@@ -115,8 +118,12 @@ struct ConversationBlock: View {
                 ShowAll(entry: entry, lane: lane)
             }
             .landmark("lane.item.\(entry.id)", label: words)
-            if let message = entry.managerMessage, let delivery = message.delivery, let managerChat {
-                ChatDeliveryLine(delivery: delivery, sending: managerChat.sending) { Task { await managerChat.retry(message) } }
+            if let message = entry.managerMessage, let delivery = message.delivery, let managerChat,
+               ChatMessageCopy.showsDelivery(delivery.state, for: message.id, newestOwn: newestOwn ? message.id : nil) {
+                ChatDeliveryLine(delivery: delivery, sending: managerChat.sending) {
+                    Task { await managerChat.retry(message, managerSession: lane.session?.sessionId) }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
         case .waiting(let entry, let note):
             let words = LanePaths.scrub(entry.text, folder: folder)
@@ -747,18 +754,22 @@ struct ManagerNotesRow: View {
             .help(open ? "Hide notes" : "Show notes")
             .accessibilityIdentifier("chat.notes.\(message.id.rawValue)")
             if open {
-                ForEach(notes.indices, id: \.self) { index in
-                    let note = notes[index]
+                let sections = ChatMessageCopy.noteSections(notes)
+                ForEach(sections.indices, id: \.self) { index in
+                    let section = sections[index]
                     VStack(alignment: .leading, spacing: 3) {
-                        Text([note.sender, note.kind, Clock.local(note.at)].compactMap { $0 }.joined(separator: " · "))
+                        Text(verbatim: section.heading)
                             .font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.muted)
-                        Text(verbatim: note.text)
-                            .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
+                        ForEach(section.lines.indices, id: \.self) { line in
+                            Text(verbatim: section.lines[line])
+                                .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
                     }
                     .padding(.leading, 24)
-                    .id(note.id ?? String(index))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("chat.note.\(message.id.rawValue).\(index)")
                 }
             }
         }

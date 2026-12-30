@@ -162,6 +162,7 @@ struct LaneTimeline: View {
 
     var body: some View {
         let ids = conversation.groups.map(\.id)
+        let newestOwn = managerChat != nil ? conversation.newestOwnMessage : nil
         let span = TimelineWindow.span(ids, first: firstShown, last: lastShown)
         let start = span.start
         let sentId = managerChat?.sentMessage?.rawValue
@@ -189,7 +190,8 @@ struct LaneTimeline: View {
                 ForEach(conversation.groups[span.start..<span.end]) { group in
                     ConversationTurn(group: group, lane: lane, folder: lane.folder,
                                      live: group.id == conversation.groups.last?.id && (lane.state == .running || lane.state == .waiting),
-                                     managerChat: managerChat)
+                                     managerChat: managerChat,
+                                     newestOwn: group.blocks.contains { $0.id == newestOwn } ? newestOwn : nil)
                         .equatable()
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { scroll.heights[group.id] = $0 }
                 }

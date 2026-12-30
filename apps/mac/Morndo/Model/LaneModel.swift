@@ -66,6 +66,7 @@ final class LaneModel {
     private(set) var session: SessionAPI.SessionInfo?
     /// When this app first saw each item, from the event that brought it (snapshots carry no times).
     private(set) var times: [String: SessionAPI.Timestamp] = [:]
+    private(set) var snapshotSeenAt: Date?
     /// How long each thinking block took, in seconds, when this app saw it start and end.
     private(set) var thinkingSeconds: [String: Int] = [:]
     /// When this app saw a thinking block start (only then can it say how long it took).
@@ -223,6 +224,7 @@ final class LaneModel {
         attached = false
         sequence = 0
         transcript = LaneTranscript()
+        snapshotSeenAt = nil
         actions = []
         wholeActions = [:]
         fetchingActions = []
@@ -274,6 +276,7 @@ final class LaneModel {
             sequence = snapshot.session.lastSeq
             state = snapshot.session.state
             session = snapshot.session
+            snapshotSeenAt = Date()
             transcript.replace(with: snapshot.items)
             #if DEBUG
             if let turns = DebugConversation.turns { transcript.prepend(DebugConversation.items(turns: turns)) }

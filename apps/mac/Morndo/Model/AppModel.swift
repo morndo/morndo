@@ -96,7 +96,10 @@ final class AppModel {
     /// Everyone in the workspace (`/members`), when this reader may read it (only the owner may); empty otherwise.
     private(set) var members: [Cockpit.Member] = []
     private(set) var connection: HubConnection = .connected
-    private(set) var chatOpen = false
+    private(set) var chatOpen = false {
+        didSet { if chatOpen && !oldValue { chatOpening &+= 1 } }
+    }
+    private(set) var chatOpening = 0
     /// The chat kept as a sidebar beside the page, as the workspace's setting says (`chatMode`), until the hub says.
     private var chatDockedHere: Bool?
     /// The dock changes sent and not yet settled: while one is on its way, the panel keeps the choice made here.
@@ -1117,6 +1120,7 @@ final class AppModel {
         rememberDraft()
         dismissLinkNotice()
         page = next
+        chat.open(next)
         closeOverlays()
         lane?.close()
         if case .lane(let id) = next {

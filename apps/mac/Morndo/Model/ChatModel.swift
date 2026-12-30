@@ -22,6 +22,7 @@ final class ChatModel {
     #endif
     private(set) var paging = false
     private(set) var sentMessage: Cockpit.MessageId?
+    private var localSessionSends: [Cockpit.MessageId: (session: String, message: Cockpit.Message)] = [:]
     private var sendAttempts: [Cockpit.ThreadId: (text: String, key: String)] = [:]
     private var retryKeys: [Cockpit.MessageId: String] = [:]
     private(set) var readFailure: String?
@@ -60,6 +61,7 @@ final class ChatModel {
             place = next
             thread = nil
             sentMessage = nil
+            localSessionSends = [:]
             nearBottom = true
             resetHistory()
             readFailure = nil
@@ -242,7 +244,19 @@ final class ChatModel {
 
     var managerMessages: [Cockpit.Message] { messages.filter { $0.delivery != nil } }
 
-    func retry(_ message: Cockpit.Message) async {
+    func managerSends(for session: String?) -> (messages: [Cockpit.Message], local: Set<Cockpit.MessageId>) {
+        let local = localSessionSends.filter { $0.value.session == session }
+        let observed = managerMessages
+        let observedIds = Set(observed.map(\.id))
+        return (observed + local.values.map(\.message).filter { !observedIds.contains($0.id) }, Set(local.keys))
+    }
+
+    private func rememberSessionSend(_ message: Cockpit.Message?, session: String?) {
+        guard let session, let message, message.delivery != nil else { return }
+        localSessionSends[message.id] = (session, message)
+    }
+
+    func retry(_ message: Cockpit.Message, managerSession: String? = nil) async {
         guard let place, message.delivery?.state == "failed", !sending else { return }
         sending = true
         defer { sending = false }
@@ -250,7 +264,8 @@ final class ChatModel {
         let key = retryKeys[message.id] ?? hub.actionKeys.fresh()
         retryKeys[message.id] = key
         do {
-            try await hub.send(.messageSend(.init(page: place.page, retryMessageId: message.id, text: message.text, threadId: place.threadId)), key: key)
+            let result = try await hub.send(.messageSend(.init(page: place.page, retryMessageId: message.id, text: message.text, threadId: place.threadId)), key: key)
+            if self.place == place { rememberSessionSend(result?.message, session: managerSession) }
             retryKeys[message.id] = nil
         } catch {
             if self.place == place { actionFailure = (error as? HubFailure)?.words() ?? "The hub cannot be reached." }
@@ -325,10 +340,10 @@ final class ChatModel {
 
     /// Sends the composer's words: to the decision as its change request (`decision.change`) after Change something,
     /// else to the thread (`message.send`). A change request sent, the composer asks again.
-    func send() async { _ = await sendReporting() }
+    func send(managerSession: String? = nil) async { _ = await sendReporting(managerSession: managerSession) }
 
     /// `send`, saying whether the words went out (the Manager's session thread then shows them as waiting).
-    func sendReporting() async -> Bool {
+    func sendReporting(managerSession: String? = nil) async -> Bool {
         guard canSend, !sending, let place else { return false }
         sending = true
         defer { sending = false }
@@ -345,7 +360,10 @@ final class ChatModel {
                 try await hub.send(.decisionChange(.init(decisionId: decision, text: text)))
             } else {
                 let result = try await hub.send(.messageSend(.init(model: engine, page: place.page, text: text, threadId: place.threadId)), key: attempt)
-                if self.place == place { sentMessage = result?.message?.id }
+                if self.place == place {
+                    sentMessage = result?.message?.id
+                    rememberSessionSend(result?.message, session: managerSession)
+                }
                 sendAttempts[place.threadId] = nil
             }
         } catch {
@@ -366,5 +384,63 @@ final class ChatModel {
         if self.place == place, changing == decision, decision != nil { changing = nil }
         if self.place == place { await load(allowMissingDecisionThread: decision != nil) }
         return true
+    }
+}
+
+/// The words and grouping shown in Manager chat, independently of layout and appearance.
+enum ChatMessageCopy {
+    static func showsDelivery(_ state: String, for id: Cockpit.MessageId, newestOwn: Cockpit.MessageId?) -> Bool {
+        state != "arrived" || id == newestOwn
+    }
+
+    static func words(_ text: String, fileName: String?) -> String? {
+        guard let fileName else { return text }
+        if text == fileName { return nil }
+        let separator = fileName + " — "
+        let caption = text.hasPrefix(separator) ? String(text.dropFirst(separator.count)) : text
+        return caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : caption
+    }
+
+    struct NoteSection {
+        let heading: String
+        var lines: [String]
+    }
+
+    static func noteSections(_ notes: [Cockpit.ManagerChatNote]) -> [NoteSection] {
+        var sections: [NoteSection] = []
+        var previousSender: String?
+        var previousMinute: Clock.Wall?
+        var index = 0
+        while index < notes.count {
+            let note = notes[index]
+            index += 1
+            var words = note.text
+            if note.kind == "activity" {
+                var tools = [note.text]
+                var counts = [note.text: 1]
+                while index < notes.count, notes[index].kind == "activity", notes[index].sender == note.sender {
+                    let tool = notes[index].text
+                    if counts[tool] == nil { tools.append(tool) }
+                    counts[tool, default: 0] += 1
+                    index += 1
+                }
+                let names = tools.map { tool in
+                    let count = counts[tool, default: 1]
+                    return count == 1 ? tool : "\(tool) \(count) times"
+                }
+                words = "Used " + names.joined(separator: ", ")
+            }
+
+            let minute = Clock.wall(note.at)
+            if previousSender == note.sender, previousMinute == minute, !sections.isEmpty {
+                sections[sections.count - 1].lines.append(words)
+            } else {
+                let heading = Clock.hourMinute(note.at).map { "\(note.sender) · \($0)" } ?? note.sender
+                sections.append(NoteSection(heading: heading, lines: [words]))
+            }
+            previousSender = note.sender
+            previousMinute = minute
+        }
+        return sections
     }
 }
