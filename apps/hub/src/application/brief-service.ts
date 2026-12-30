@@ -78,6 +78,9 @@ export class BriefService {
   #managerName: string;
   #managerWorkerId: () => string | null;
   #hasLedger: boolean;
+  // Filing a draft and asking the question are separate events. The permanent audit records the
+  // claimed id and version in the forwarding transaction, including when a withdrawn ref is reused.
+  #forwarded = new Map<string, { version: number; at: number }>();
 
   constructor(p: {
     store: Store; escalations: EscalationService; managerName: string;
@@ -89,6 +92,13 @@ export class BriefService {
     this.#managerName = p.managerName;
     this.#managerWorkerId = p.managerWorkerId ?? (() => null);
     this.#hasLedger = p.hasLedger ?? false;
+    if (this.#hasLedger) {
+      for (const event of this.#store.auditOf("BriefForwarded", -1)) {
+        if (event.type === "BriefForwarded" && BRIEF_REF.test(event.id)) {
+          this.#forwarded.set(event.id, { version: event.version, at: event.at });
+        }
+      }
+    }
   }
 
   // Open and recently closed briefs. A withdrawn task with an open ref yields to the list item in the escalation
@@ -118,8 +128,11 @@ export class BriefService {
     const closed = row.state === "withdrawn" || row.state === "settled"
       ? { state: row.state, resolution: row.resolution, at: row.closedAt ?? row.filedAt }
       : null;
+    // A restatement files a new version with its own opening time.
+    const forwarded = this.#forwarded.get(row.id);
+    const at = forwarded?.version === row.version ? forwarded.at : row.filedAt;
     return {
-      id: row.id, ref: row.ref, brief: row.brief, version: row.version, at: row.filedAt, asker,
+      id: row.id, ref: row.ref, brief: row.brief, version: row.version, at, asker,
       draftedBy: row.draftedBy, closed,
     };
   }
@@ -195,7 +208,7 @@ export class BriefService {
     });
     if (result.ok === "filed") {
       this.#refresh();
-      warnings.push(...this.#refWarnings(brief.ref));
+      warnings.push(...this.#refWarnings(brief.ref, previous ? "restating" : "filing", state));
     }
     return result;
   }
@@ -273,8 +286,9 @@ export class BriefService {
       this.#audit("BriefForwarded", { ...row, ...opened }, who, now, again);
       return opened;
     });
+    if (ref !== null) this.#forwarded.set(ref, { version: claimed.version, at: now });
     this.#refresh();
-    return { ok: true, id: claimed.id, version: claimed.version, status: "open", warnings: this.#refWarnings(ref) };
+    return { ok: true, id: claimed.id, version: claimed.version, status: "open", warnings: this.#refWarnings(ref, "forwarding", "open") };
   }
 
   #close(actor: BoardActor, id: string, state: "withdrawn" | "settled", why: string | null, type: BriefAudit["type"], openOnly: boolean): BriefAction {
@@ -399,11 +413,18 @@ export class BriefService {
     this.#store.record([event]);
   }
 
-  #refWarnings(ref: string | null): Warning[] {
+  #refWarnings(ref: string | null, action: "filing" | "forwarding" | "restating", state: BriefState): Warning[] {
     if (ref === null || !this.#escalations.missingFromList(ref)) return [];
+    const draft = state === "draft";
+    const timing = draft
+      ? "The draft can wait for the manager to forward it. The request closes ten minutes after forwarding"
+      : `The request closes ten minutes after ${action}`;
+    const advice = action === "restating"
+      ? `To file without a reference, withdraw the ${draft ? "draft" : "request"} and file it again without the ref line.`
+      : "To file without a reference, leave out the ref line.";
     return [{
       level: "warning", code: "ref_missing", where: "ref",
-      text: `${ref} is missing from the manager's list. The request closes after ten minutes unless the manager adds the item. To file without a reference, leave out the ref line.`,
+      text: `${ref} is missing from the manager's list. ${timing} unless the manager adds the item. ${advice}`,
     }];
   }
 

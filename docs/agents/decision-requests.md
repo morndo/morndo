@@ -52,8 +52,10 @@ How to write well within the rules:
 
 ## The template
 
-If the manager's list lacks the item named by `ref`, the hub marks the request settled after ten minutes
-unless the manager adds the item by then.
+If the item named by `ref` is missing from the manager's list, the hub marks the request settled ten minutes
+after it opens unless the manager adds the item by then. A draft opens when the manager forwards it.
+Restating an open request starts a fresh ten minutes. To remove a reference, withdraw the request or draft
+and file it again without the `ref` line.
 
 `morndo-decide template` prints it.
 
