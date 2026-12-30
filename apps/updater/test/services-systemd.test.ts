@@ -172,10 +172,40 @@ describe("SystemdServices (§4.6, §5, §6.2 step 6)", () => {
     expect(m.sys.calls).toEqual([{ file: "systemctl", args: ["--user", "daemon-reload"] }]);
   });
 
+  it("renderUnits restarts an enabled update timer after reload even when it has elapsed", async () => {
+    const timer = "morndo-update.timer";
+    const m = machine({
+      installed: [timer],
+      releaseUnits: { [timer]: "[Timer]\nOnCalendar=*:0/15\n" },
+      reply: args => args[1] === "is-enabled" ? { stdout: "enabled\n" } : {},
+    });
+    await m.manager.renderUnits("0.2.0", { services: ["node"] });
+    expect(m.sys.calls).toEqual([
+      { file: "systemctl", args: ["--user", "daemon-reload"] },
+      { file: "systemctl", args: ["--user", "is-enabled", timer] },
+      { file: "systemctl", args: ["--user", "restart", timer] },
+    ]);
+  });
+
+  it("renderUnits leaves a disabled update timer off", async () => {
+    const timer = "morndo-update.timer";
+    const m = machine({
+      installed: [timer],
+      releaseUnits: { [timer]: "[Timer]\nOnCalendar=*:0/15\n" },
+      reply: args => args[1] === "is-enabled" ? { code: 1, stdout: "disabled\n" } : {},
+    });
+    await m.manager.renderUnits("0.2.0");
+    expect(m.sys.calls.map(call => call.args)).toEqual([
+      ["--user", "daemon-reload"],
+      ["--user", "is-enabled", timer],
+    ]);
+  });
+
   it("renderUnits adopts the setup before the updater once, keeping each old unit, and its drop-ins stay", async () => {
     // As a machine set up by hand before the updater: the services' units run the checkout's own entry points or the
     // launchers, unmarked; a drop-in sits beside one; another tool's morndo-* unit is not one of our names.
     const m = machine({
+      reply: args => args[1] === "is-enabled" ? { stdout: "enabled\n" } : {},
       releaseUnits: {
         "morndo-hub.service": "[Unit]\nDescription=hub 0.2.0\n",
         "morndo-node.service": "[Unit]\nDescription=node 0.2.0\n",
