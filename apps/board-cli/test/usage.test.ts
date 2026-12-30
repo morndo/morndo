@@ -8,10 +8,10 @@ const localTime = (at: number) => new Date(at).toLocaleString(undefined, {
 });
 
 const current = {
-  known: true, measuredAt, stale: false,
-  windows: [{ title: "5-hour", leftPercent: 20, renewsAt, level: "warning" }],
+  known: true, seat: "1234567890abcdef",
+  windows: [{ id: "1111111111111111", title: "5-hour", leftPercent: 20, renewsAt, level: "warning", measuredAt, stale: false }],
 };
-const weeklyUnknown = { title: "Weekly", leftPercent: null, renewsAt: null, level: null };
+const weeklyUnknown = { id: "2222222222222222", title: "Weekly", leftPercent: null, renewsAt: null, level: null, measuredAt: null, stale: false };
 
 async function usage(response: Response, flags: string[] = []) {
   const out: string[] = [], err: string[] = [], paths: string[] = [];
@@ -43,18 +43,31 @@ describe("morndo-board usage", () => {
   });
 
   it("explains unknown usage and exits successfully", async () => {
-    expect(await usage(Response.json({ known: false, reason: "no_account", measuredAt: null, stale: false, windows: [] })))
+    expect(await usage(Response.json({ known: false, reason: "no_account", windows: [] })))
       .toEqual(["Usage is unknown for this lane."]);
   });
 
   it("puts the reading time next to a stale amount", async () => {
-    expect(await usage(Response.json({ ...current, stale: true })))
-      .toEqual([`5-hour 20% left (renews ${localTime(renewsAt)}). Last reading ${localTime(measuredAt)} is stale.`]);
+    expect(await usage(Response.json({ ...current, windows: [{ ...current.windows[0], stale: true }] })))
+      .toEqual([`5-hour 20% left, last read ${localTime(measuredAt)} (renews ${localTime(renewsAt)}).`]);
   });
 
   it("gives the time a blocked account is due back", async () => {
-    expect(await usage(Response.json({ ...current, backAt: renewsAt })))
-      .toEqual([`5-hour 20% left (renews ${localTime(renewsAt)}).`, `Usage is blocked until ${localTime(renewsAt)}.`]);
+    const backAt = Date.now() + 3_600_000;
+    expect(await usage(Response.json({ ...current, backAt })))
+      .toEqual([`5-hour 20% left (renews ${localTime(renewsAt)}).`, `Usage is blocked until ${localTime(backAt)}.`]);
+  });
+
+  it("names the stale window and its older measurement without calling the short window stale", async () => {
+    const weeklyAt = measuredAt - 3_600_000;
+    const weekly = { ...current.windows[0], id: "2222222222222222", title: "Weekly", leftPercent: 40, measuredAt: weeklyAt, stale: true, renewsAt: null };
+    expect(await usage(Response.json({ ...current, windows: [...current.windows, weekly] })))
+      .toEqual([`5-hour 20% left (renews ${localTime(renewsAt)}). Weekly 40% left, last read ${localTime(weeklyAt)}.`]);
+  });
+
+  it("prints the unknown back time words if the time passed after the hub answered", async () => {
+    expect(await usage(Response.json({ ...current, backAt: 1 })))
+      .toEqual([`5-hour 20% left (renews ${localTime(renewsAt)}).`, "Usage is blocked. The back time is unknown."]);
   });
 
   it("prints exactly one JSON document under --json", async () => {

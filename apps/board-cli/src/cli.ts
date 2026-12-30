@@ -371,7 +371,9 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
         try {
           const parsed = LaneUsage.safeParse(await call("GET", USAGE_PATH));
           if (!parsed.success) throw new Unreachable("The hub answered with an unknown usage format.");
-          for (const line of asJson ? [JSON.stringify(parsed.data)] : usageLines(parsed.data)) io.out(line);
+          const usage = parsed.data;
+          if (usage.known && usage.backAt != null && usage.backAt <= Date.now()) usage.backAt = null;
+          for (const line of asJson ? [JSON.stringify(usage)] : usageLines(usage)) io.out(line);
         } catch (e) {
           if (!(e instanceof Refused) || e.status !== 404) throw e;
           io.out(e.message);

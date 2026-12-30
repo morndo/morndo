@@ -76,6 +76,8 @@ export type UsageSourceBody = {
   orderedAt?: number;
 };
 export type UsageSourceRow = { account: string; source: string; node: string; body: UsageSourceBody };
+// Status-line reports can leave earlier windows in place. Keep their measurement times alongside the stored account.
+export type StoredUsageAccount = AccountUsage & { statusTimes?: Partial<Record<"fiveHour" | "sevenDay" | "spend" | "limits", number>> };
 export type UsageWatchKind = "plan" | "threshold" | "cycle";
 export type UsageWatchRow = { account: string; kind: UsageWatchKind; key: string; body: unknown };
 
@@ -1106,10 +1108,10 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
   }
 
   // Usage (ADR-0016): the latest state of each account, whole, so the dashboard is as it was after a restart.
-  usageAccounts(): AccountUsage[] {
-    return (this.db.prepare("SELECT body FROM usage_accounts ORDER BY account").all() as Row[]).map(r => JSON.parse(r.body as string) as AccountUsage);
+  usageAccounts(): StoredUsageAccount[] {
+    return (this.db.prepare("SELECT body FROM usage_accounts ORDER BY account").all() as Row[]).map(r => JSON.parse(r.body as string) as StoredUsageAccount);
   }
-  saveUsageAccount(a: AccountUsage) {
+  saveUsageAccount(a: StoredUsageAccount) {
     this.db.prepare("INSERT INTO usage_accounts (account, body, reported_at) VALUES (?, ?, ?) ON CONFLICT(account) DO UPDATE SET body = excluded.body, reported_at = excluded.reported_at")
       .run(a.account, JSON.stringify(a), a.reportedAt);
   }

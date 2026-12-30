@@ -9,8 +9,8 @@ import { argvWantsVersion, exitAfterOutput, buildLabel, quietBrokenPipe, agentSe
 import { parseArgs, run, runsOffline } from "./cli.ts";
 import { USAGE_HOOK_MS, usageHook } from "./usage-hook.ts";
 
-quietBrokenPipe();
 if (argvWantsVersion(process.argv)) {
+  quietBrokenPipe();
   process.stdout.write(`${buildLabel()}\n`);
   process.exit(0);
 }
@@ -26,17 +26,22 @@ const args = process.argv.slice(2);
 const { positional, flags } = parseArgs(args, ["hook", "json"]);
 let code = 0;
 if (positional[0] === "usage" && flags.hook === true && flags.help !== true) {
+  process.stdout.on("error", () => {});
   const controller = new AbortController();
   // The hard deadline also covers stdin and settings, including a stalled tmux lookup.
   const timer = setTimeout(() => { controller.abort(); process.exit(0); }, Math.max(1, USAGE_HOOK_MS - performance.now()));
   try {
     const expired = () => performance.now() >= USAGE_HOOK_MS;
-    const line = await usageHook(process.env, () => readInput("-"), controller.signal, expired);
-    if (line && !expired()) process.stdout.write(`${line}\n`);
+    await usageHook(process.env, () => readInput("-"), controller.signal, expired, line =>
+      new Promise<void>((resolve, reject) => {
+        process.stdout.write(`${line}\n`, error => error ? reject(error) : resolve());
+      }));
   } catch {
     // Hook errors are silent so Claude Code can always proceed with the prompt.
   } finally { clearTimeout(timer); }
+  process.exit(0);
 } else {
+  quietBrokenPipe();
   // help and prompt print text without settings; the other commands read the hub address and token.
   const settings = agentSettingsIo(process.env);
   const env = runsOffline(args) ? process.env : await withAgentSettings(process.env, settings, { skip: ["node"] });

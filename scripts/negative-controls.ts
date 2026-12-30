@@ -5754,7 +5754,7 @@ export const CONTROLS: Control[] = [
   { id: "t805-sweep-unchanged-gate", task: "T-805", file: "apps/hub/src/application/board-inbox.ts",
     find: `    if (this.#sentAt !== null && list === this.#lastList && now - this.#sentAt < this.#repeatMs) return { sent: false, items: count };\n`, replace: ``,
     run: ["apps/hub/test/merged-sweep.test.ts"], expect: "to deeply equal { sent: false, items: 1 }" },
-  // ---- Lane usage (ADR-0016): the lane record is authoritative and an old cycle cannot supply a number.
+  // ---- Lane usage (ADR-0016): respect the lane record and keep each window's own measurement time.
   { id: "lane-usage-header-overrides-record", task: "agent-usage", file: "apps/hub/src/application/usage-service.ts",
     find: `const hookAccount = laneRecords.length === 0 && matching.length === 0 && node !== "" && header`,
     replace: `const hookAccount = matching.length === 0 && node !== "" && header`,
@@ -5763,6 +5763,14 @@ export const CONTROLS: Control[] = [
     find: `const keep = <W extends UsageWindow>(w: W | null, now: number): W | null => (w && (w.resetsAt === null || w.resetsAt > now) ? w : null);`,
     replace: `const keep = <W extends UsageWindow>(w: W | null, _now: number): W | null => w;`,
     run: ["apps/hub/test/usage-mine.test.ts"], expect: "a passed renewal must hide the old percentage" },
+  { id: "lane-usage-account-wide-measurement", task: "agent-usage", file: "apps/hub/src/application/usage-service.ts",
+    find: `const { shown, limits } = this.#mergedWindows(base, rows, now, raw?.statusTimes);`,
+    replace: `const { shown, limits } = this.#mergedWindows(base, rows, now);`,
+    run: ["apps/hub/test/usage-mine.test.ts"], expect: "reports the renewed short window as fresh and the retained weekly window as stale" },
+  { id: "lane-usage-record-before-output", task: "agent-usage", file: "apps/board-cli/src/usage-hook.ts",
+    find: `    if (parts.length) await print(parts.join(" "));\n    if (!expired()) renameSync(temp, path);`,
+    replace: `    if (!expired()) renameSync(temp, path);\n    if (parts.length) await print(parts.join(" "));`,
+    run: ["apps/board-cli/test/usage-hook.test.ts"], expect: "can tell the warning again if the process exits just before writing stdout" },
 ];
 
 // ---- the runner

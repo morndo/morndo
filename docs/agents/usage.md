@@ -48,17 +48,23 @@ itself in its conversation. Home only shows what the accounts reported.
 ## Check your lane's usage
 
 Run `morndo-board usage` to see the percentage left in each window and when it renews in local time. A window
-with no measurement for the current cycle reads `unknown`. Older readings are marked stale. If the account is
-out, the command gives the hub's back time when it has one. `morndo-board usage --json` returns the lane usage
-document with times in epoch milliseconds. With an older hub, the command prints `This hub does not support lane usage yet.`
+with no measurement for the current cycle reads `unknown`. A stale window includes its own last-read time.
+If the account is out, the command gives its future back time when known. Once it passes, the command says
+`Usage is blocked. The back time is unknown.` With an older hub, the command prints
+`This hub does not support lane usage yet.`
 
 The command uses the [board settings](board.md#setup) and reads `GET /api/agent/usage/mine` with a live agent
 token and `X-Morndo-Lane`. The hub uses the lane record, a matching fresh session if supplied, or the node's
 only account. When there is no record or matching session, it can also use `X-Morndo-Account` (sent from
-`MORNDO_ACCOUNT`) for an account already known to run on that node. Conflicting lane records return
-`known: false`, with `reason: "ambiguous"`. If the hub cannot identify an account it returns `reason: "no_account"`.
-The standard windows are `5-hour`, `Weekly`, and `Spend`. Other windows use numbered titles such as `Limit 1`
-so provider labels stay private.
+`MORNDO_ACCOUNT`) for an account already known to run on that node. Conflicting lane records or the same lane name
+on two nodes return `known: false` with `reason: "ambiguous"`. If the hub cannot identify an account it returns
+`reason: "no_account"`.
+
+`morndo-board usage --json` returns the lane usage document with times in epoch milliseconds. Each window has its own
+`measuredAt` and `stale`. The hub creates the window `id` and account `seat` with separately scoped HMACs using the
+caller's agent token. They stay stable for that token, account, and window as applicable. The standard windows are
+`5-hour`, `Weekly`, and `Spend`. Other titles follow the same cadence rules as Home. Equal titles receive numbers in
+the command and hook text, while JSON retains the generated titles.
 
 ### Claude Code hook settings
 
@@ -80,18 +86,22 @@ settings. Replace the example paths with your own CLI path and use the same lane
 
 Both events send JSON on stdin. The command uses `session_id` for its state and sends it as `X-Morndo-Session`
 for the hub's session lookup. A warning is one plain stdout line starting with `Usage: `, followed by each
-window that reached 25% or 10% left since this session's last warning. For example, `Usage: 5-hour 25% left
+window that reached 25% or 10% left since this session's last warning for that seat and window. For example, `Usage: 5-hour 25% left
 (renews Jan 15, 10:00 AM).` A confirmed renewal uses `Usage renewed: `, followed by the renewed windows.
 A window is shown as `<title> <percent>% left (renews <local time>).` If the reset time is unknown, the
-parenthetical is omitted. When both kinds of update occur together, the warning and renewal text share one line.
+parenthetical is omitted. Stale usage includes the window's last-read time. A fresh reading that goes back to OK
+with an unknown renewal time re-arms the warning. A confirmed renewal requires a fresh reading and known reset
+times in both readings. When both kinds of update occur together, the
+warning and renewal text share one line.
 
 On exit 0, Claude Code adds that plain text to the model's context for both events. Exit 2 can reject a prompt.
-On error or at its two-second deadline, `usage --hook` exits 0 silently. The settings timeout is a three-second
+At its two-second deadline or on error, `usage --hook` exits 0 without a diagnostic. The settings timeout is a three-second
 backstop that includes CLI startup. Morndo ships the command as an opt-in hook. See the
 [Claude Code Hooks reference](https://code.claude.com/docs/en/hooks).
 
-The hook stores its last warnings in private files (mode 0600) under `${XDG_STATE_HOME:-$HOME/.local/state}/morndo/usage-hook`.
-It prunes session state older than 30 days.
+The hook stores its last warnings per session and seat in private files (mode 0600) under
+`${XDG_STATE_HOME:-$HOME/.local/state}/morndo/usage-hook`. It records a warning after stdout delivers the line,
+so an interrupted state write may repeat a notice on the next prompt. It prunes session state older than 30 days.
 
 ## A lane's failure and its account
 

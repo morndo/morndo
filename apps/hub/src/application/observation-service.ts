@@ -195,6 +195,11 @@ export class ObservationService {
   // (the manager's answers) refuse it; a send by its worker id still goes (Task 14).
   conflicted(id: string): boolean { return this.#conflicted.has(id); }
 
+  laneNamed(name: string) {
+    const [lane, duplicate] = this.#roster.entries().filter(w => w.name === name);
+    return { lane, ambiguous: duplicate !== undefined || (lane !== undefined && this.conflicted(lane.id)) };
+  }
+
   // stop() during a poll also ends the loop: that poll, which now awaits its nodes, schedules no next one.
   start(pollMs: number) {
     this.#stopped = false;
