@@ -50,13 +50,18 @@ final class ManagerChatTests: XCTestCase {
         // The hub receipt stays with the words in the session conversation.
         var shown = false
         for _ in 0..<40 {
-            shown = app.all(prefix: "lane.item.").contains { $0.label.contains(said) }
+            shown = app.all(prefix: "lane.item.").contains { $0.label == said }
             if shown { break }
             try await Task.sleep(for: .milliseconds(250))
         }
         XCTAssertTrue(shown, "the sent words “\(said)” are visible in the Manager's thread")
         waitText(app.el("chat.delivery"), contains: "Arrived")
-        XCTAssertEqual(app.all(prefix: "lane.item.").filter { $0.label.contains(said) }.count, 1, "shown once")
+        // The scripted Manager quotes the send in its reply. Count the owner's exact row separately.
+        let reply = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label == %@", "lane.item.", "echo: \(said)"
+        )).firstMatch
+        waitExists(reply)
+        XCTAssertEqual(app.all(prefix: "lane.item.").filter { $0.label == said }.count, 1, "shown once")
         var count = 0
         for _ in 0..<40 {
             count = try await Self.spoken(hub, said)
@@ -74,7 +79,9 @@ final class ManagerChatTests: XCTestCase {
         let gtm = try await Pool.fresh("gtm")
         let app = launchApp(gtm: gtm)
         openManagerChat(app)
-        let disclosure = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "chat.notes.", "3 notes between agents")).firstMatch
+        let first = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "chat.notes.", "2 notes between agents")).firstMatch
+        waitExists(first)
+        let disclosure = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "chat.notes.", "1 note between agents")).firstMatch
         let detail = app.descendants(matching: .any).matching(NSPredicate(
             format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "chat.note.", "I left the checklist with Orchard."
         )).firstMatch

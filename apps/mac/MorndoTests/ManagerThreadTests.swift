@@ -239,13 +239,14 @@ struct ManagerThreadTests {
         let first = try send("orchard-send", tag: "orchard-receipt")
         let second = try send("spruce-send", tag: "spruce-receipt")
         let relayData = Data("""
-            {"kind":"user","by":"owner","itemId":"spruce-echo","text":"Check the gate.","managerReceiptTag":"spruce-receipt"}
+            {"kind":"user","by":"cockpit-standin","itemId":"spruce-echo","text":"Check the gate.","managerReceiptTag":"spruce-receipt"}
             """.utf8)
         let relay = try #require(LaneTranscript.Entry(try JSONDecoder().decode(SessionAPI.Item.self, from: relayData)))
         let other = LaneTranscript.Entry(id: "other-input", kind: .user, text: "Check the gate.", by: "owner")
         let earlyRelay = LaneModel.withManagerSends([other, relay], messages: [first, second], me: "owner")
         #expect(earlyRelay.map(\.id) == ["other-input", "spruce-send", "orchard-send"])
-        #expect(earlyRelay[1].managerMessage == nil)
+        #expect(earlyRelay[1].by == "owner")
+        #expect(earlyRelay[1].managerMessage?.delivery?.state == "waiting")
         let confirmedSecond = try send("spruce-send", tag: "spruce-receipt", echo: "spruce-echo")
         let confirmedFirst = try send("orchard-send", tag: "orchard-receipt", echo: "orchard-echo")
         let threadFirst = LaneModel.withManagerSends([other, relay], messages: [confirmedFirst, confirmedSecond], me: "owner")
@@ -386,5 +387,19 @@ struct ManagerThreadTests {
 
         #expect(chat.messages.map(\.id.rawValue) == (inManager ? ["still-there", "orchard-echo"] : ["still-there"]))
         #expect(chat.nextCursor == nil)
+    }
+
+    @Test func aLocalManagerSendIsNewerThanItsSessionsOpeningPromptEvenWithClockSkew() throws {
+        var row = try message("orchard-send", "Check the gate.")
+        row["delivery"] = ["state": "arrived", "at": "2026-01-01T09:41:00.000Z",
+                           "reason": NSNull(), "echoId": NSNull()]
+        let send = try JSONDecoder().decode(Cockpit.Message.self, from: JSONSerialization.data(withJSONObject: row))
+        let sessionStart = try #require(send.at.date).addingTimeInterval(60)
+        let opening = LaneTranscript.Entry(id: "orchard-opening", kind: .user, text: "Watch the orchard.", by: "owner")
+        let entries = LaneModel.withManagerSends([opening], messages: [send], me: "owner",
+                                                locallySent: [send.id], sessionStart: sessionStart, time: { _ in sessionStart })
+        let conversation = LaneConversation(entries, folder: nil, agent: .agent("Orchard"),
+                                            person: { _ in .person("You", viewer: true) })
+        #expect(conversation.newestOwnMessage == send.id.rawValue)
     }
 }
