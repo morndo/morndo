@@ -165,6 +165,13 @@ for (const mode of ["--design", "--plain"]) {
       expect(response.status).toBe(200);
       const refreshed = await get<ThreadView>("/threads/manager");
       expect(refreshed.messages.some(row => row.text === "Check the fold")).toBe(true);
+      const refused = await fetch(origin + "/api/cockpit/actions", {
+        method: "POST",
+        headers: { "content-type": "application/json", "Idempotency-Key": "fold-command" },
+        body: JSON.stringify({ type: "message.send", threadId: "manager", text: "/sample" }),
+      });
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toMatchObject({ detail: "Commands that start with / work only in the Manager's own window." });
     });
   });
 }
