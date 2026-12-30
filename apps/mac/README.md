@@ -358,7 +358,8 @@ The script builds two arm64 Release apps, signs them ad hoc and prints a start c
 `com.morndo.Morndo.rehearsal`. Its standard defaults therefore give it its own window state and both hub
 addresses (`App/Store.swift`, `Model/AppModel.swift`). The copy drops the defaults-suite override and URL handler.
 `Hub/Auth.swift` supplies separate token and pin services. `App/MorndoApp.swift` derives pending sign-outs from
-the token service. The loopback networking exception lives in the copied plist.
+the token service. `Model/HubChatFiles.swift` gives the copy its own temporary chat downloads so startup and
+quit can clear them safely. The loopback networking exception lives in the copied plist.
 
 Before accepting the good update, try the two failures. Copy `www/changed.xml` over `www/appcast.xml` and start
 N with the printed command. Use **Check for Updates**. It must reject the one-byte feed edit. Repeat with
@@ -390,12 +391,15 @@ work=$(mktemp -d)
 "$release" publish "$work"
 ```
 
+Preview and publish both fetch main from origin and check that it contains the packed commit.
 Review `notes.md`, the target commit, build and download address. To publish, run
 `"$release" publish "$work" --yes`. The zip goes into the immutable release before it goes public.
 After the public download matches the packed SHA-256, the script pushes a single-file commit to
 `mac-feed`. If interrupted, repeat publish with the same folder and flag. Keep the packed bytes for retries.
-If another publisher advanced the feed, pack again against its new history. Each build number must exceed
-every earlier item. New versions use tags like `mac-build-10000` and explicitly set `--latest=false`.
+If another publisher advanced the feed, run pack again in the same folder. It regenerates the signed feed and
+reuses the exact ZIP when the archive and app still match `archive.sha256`. Changing a file, mode or symlink in
+the app requires a new archive. A public release fixes the archive bytes for its build number.
+Each build number must exceed every earlier item. New versions use tags like `mac-build-10000` and explicitly set `--latest=false`.
 
 The server paths select their releases independently.
 

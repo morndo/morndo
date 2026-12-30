@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import http.server
+import os
 from pathlib import Path
 import plistlib
 import re
@@ -33,6 +34,13 @@ def isolate():
         require(source.count(line) == 1, "review rehearsal Keychain isolation")
         source = source.replace(line, f'static let appService = "{bundle}{suffix}"')
     auth.write_text(source)
+    # Startup and quit both clear this shared temporary directory.
+    chat = Path("Morndo/Model/HubChatFiles.swift")
+    files = chat.read_text()
+    folder = '.appendingPathComponent("com.morndo.Morndo.chat-downloads", isDirectory: true)'
+    require(files.count(folder) == 1, "review rehearsal chat download isolation")
+    isolated = f'.appendingPathComponent("{bundle}.chat-downloads", isDirectory: true)'
+    chat.write_text(files.replace(folder, isolated))
     # A caller can pass --defaults-suite even to a Release build.
     launch = Path("Morndo/App/LaunchOptions.swift")
     options = launch.read_text()
@@ -98,7 +106,8 @@ def make_feed(app, url, signature):
     ET.SubElement(channel, sparkle + "bundleIdentifier").text = identifier
     item = ET.SubElement(channel, "item")
     ET.SubElement(item, "title").text = info["CFBundleShortVersionString"]
-    ET.SubElement(item, "description").text = Path("notes.md").read_text()
+    description = ET.SubElement(item, "description", {sparkle + "format": "markdown"})
+    description.text = Path("notes.md").read_text()
     for field, prop in [("version", "CFBundleVersion"), ("shortVersionString", "CFBundleShortVersionString"),
                         ("minimumSystemVersion", "LSMinimumSystemVersion")]:
         ET.SubElement(item, sparkle + field).text = info[prop]
@@ -137,6 +146,20 @@ def notes(changelog, version):
     raise SystemExit("missing release notes")
 
 
+def bundle_hash(app):
+    # Include the directories and Sparkle symlinks without following them.
+    root = Path(app)
+    digest = hashlib.sha256()
+    for path in [root, *sorted(root.rglob("*"))]:
+        digest.update(os.fsencode(path.relative_to(root)) + b"\0")
+        digest.update(path.lstat().st_mode.to_bytes(4, "big"))
+        if path.is_symlink():
+            digest.update(os.fsencode(os.readlink(path)) + b"\0")
+        elif path.is_file():
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    print(digest.hexdigest())
+
+
 def seal():
     digest = hashlib.sha256()
     for name in sealed:
@@ -163,5 +186,5 @@ if __name__ == "__main__":
     elif command == "check-wrong":
         check(*args, wrong=True)
     else:
-        {"isolate": isolate, "key": key, "higher": higher, "feed": make_feed,
+        {"bundle": bundle_hash, "isolate": isolate, "key": key, "higher": higher, "feed": make_feed,
          "check": check, "notes": notes, "serve": serve}[command](*args)

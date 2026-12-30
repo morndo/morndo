@@ -101,6 +101,8 @@ sign_app() {
         [[ ${DEVELOPER_ID:-} == "Developer ID Application: "* ]] || die "set DEVELOPER_ID"
         opts=(-f -s "$DEVELOPER_ID" -o runtime --timestamp)
     fi
+    # The private build umask must not follow the app into /Applications.
+    chmod -R u+rwX,go+rX,go-w "$app"
     for part in "${parts[@]}"; do
         if [[ $part == */Downloader.xpc ]]; then
             codesign "${opts[@]}" --preserve-metadata=entitlements "$part"
@@ -182,7 +184,15 @@ pack() {
     read_feed
     cp current base
     if [[ -s base ]]; then helper higher previous.xml "$build"; fi
-    zip_app Morndo.zip
+    # The archive may already be public and immutable after a failed feed push.
+    local bundle zip=""
+    bundle=$(helper bundle "$app")
+    if [[ -f Morndo.zip ]]; then zip=$(shasum -a 256 Morndo.zip); fi
+    if [[ -z $zip || ! -f archive.sha256 || $(cat archive.sha256) != "$bundle $zip" ]]; then
+        zip_app Morndo.zip
+        zip=$(shasum -a 256 Morndo.zip)
+        printf '%s %s\n' "$bundle" "$zip" > archive.sha256
+    fi
     make_list Morndo.zip "$url"
     helper check "$app" "$url"
     helper seal
@@ -190,7 +200,11 @@ pack() {
 
 publish() {
     helper sealed
-    echo "Morndo for Mac $version at $(cat commit), $tag --latest=false"
+    local target
+    target=$(cat commit)
+    git -C "$root" fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+    git -C "$root" merge-base --is-ancestor "$target" origin/main || die "commit outside origin/main"
+    echo "Morndo for Mac $version at $target, $tag --latest=false"
     echo "Verify $url then push appcast.xml to $feed"
     [[ $1 == --yes ]] || return 0
     export GH_REPO=$repo
@@ -200,8 +214,7 @@ publish() {
         return
     fi
     cmp -s current base || die "mac-feed changed, pack again"
-    local title="Morndo for Mac $version" target state
-    target=$(cat commit)
+    local title="Morndo for Mac $version" state
     # gh creates a draft first for immutable assets. Resume even if upload stopped.
     if ! state=$(gh release view "$tag" --json isDraft,targetCommitish,name \
         --jq 'if .isDraft then [.targetCommitish,.name] | @tsv else "published" end' 2>/dev/null); then
