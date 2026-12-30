@@ -66,6 +66,10 @@ final class AppUpdates {
         install?()
     }
 
+    func shouldPostponeRelaunch(resume: @escaping () -> Void) -> Bool {
+        false
+    }
+
     func stageInstallation(_ install: @escaping () -> Void) {
         self.install = install
         guard polling == nil else { return }

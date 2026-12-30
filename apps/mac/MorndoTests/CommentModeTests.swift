@@ -473,6 +473,10 @@ struct CommentModelTests {
         let deal = try #require(comments.threads.first { CommentAnchors.key(of: $0.target) == "item.deal.Brightmoor Retail" })
         comments.openThread(deal.id)
         #expect(comments.canReply)
+        comments.draft = "Ask for the sample figures"
+        comments.closeBox()
+        comments.openThread(deal.id)
+        try #require(comments.draft == "Ask for the sample figures")
         await comments.resolve()
         #expect(hub.sent.last?["type"] as? String == "comment.resolve")
         #expect(comments.box == nil, "the thread closes")
@@ -481,6 +485,8 @@ struct CommentModelTests {
         #expect(hub.sent.last?["type"] as? String == "comment.reopen")
         #expect(hub.sent.last?["commentId"] as? String == deal.id.rawValue)
         #expect(comments.undo == nil)
+        comments.openThread(deal.id)
+        #expect(comments.draft == "Ask for the sample figures")
     }
 
     @Test func aResolvedThreadTakesNoReplyUntilItIsReopened() async throws {

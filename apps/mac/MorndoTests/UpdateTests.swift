@@ -123,13 +123,13 @@ struct UpdateTests {
             comments.open(spot)
             #expect(comments.draft == "Add a note about the sample harvest")
             comments.draft = ""
-            #expect(idleState(app).busyReasons.contains(.unsentInput) == (index == 0))
             comments.closeBox()
+            #expect(idleState(app).busyReasons.contains(.unsentInput) == (index == 0))
         }
         #expect(idleState(app).shouldInstall)
     }
 
-    @Test func aRestoredLaneDraftStopsBlockingOnceCleared() async throws {
+    @Test func aRestoredLaneDraftStopsBlockingOnceSent() async throws {
         let app = await makeApp()
         let page = Page.lane("lane-orchard-call")
         app.navigate(to: page)
@@ -143,8 +143,42 @@ struct UpdateTests {
         app.navigate(to: page)
         let restored = try #require(app.lane)
         #expect(restored.draft.text == "Review the orchard notes")
-        restored.draft.dismiss()
+        let sent = restored.draft.begin()
+        restored.draft.finish(sent, succeeded: true)
         #expect(idleState(app).shouldInstall)
+        app.navigate(to: .brief)
+        #expect(idleState(app).shouldInstall)
+    }
+
+    @Test(arguments: [true, false])
+    func aRestoredFailedLaneDraftSurvivesInterruptingTheSession(switchesModule: Bool) async throws {
+        let options = LaunchOptions.parse(["--hub-url", "https://hub.example.invalid",
+                                           "--hub-url-dev", "https://dev-hub.example.invalid"])
+        let hub = MockHub.gtm()
+        let app = AppModel(options: options, store: MemoryStore(), makeHub: { _ in hub }, display: .plain)
+        await app.start()
+        let page = Page.lane("lane-orchard-call")
+        app.navigate(to: page)
+        let lane = try #require(app.lane)
+        let words = "Review the orchard notes"
+        lane.draft.text = words
+        lane.draft.finish(lane.draft.begin(), succeeded: false)
+
+        app.navigate(to: .brief)
+        app.navigate(to: page)
+        try #require(app.lane?.draft.text == words)
+        if switchesModule {
+            await app.switchModule(to: .dev)
+            try #require(app.module == .dev)
+            await app.switchModule(to: .gtm)
+        } else {
+            await app.handle(.signedOut)
+            try #require(app.needsSignIn)
+            await app.start()
+        }
+        try #require(app.lane == nil)
+        app.navigate(to: page)
+        #expect(app.lane?.draft.text == words)
     }
 
     private func makeApp(_ hub: MockHub = .gtm()) async -> AppModel {
@@ -221,6 +255,57 @@ struct UpdateTests {
         approved = true
         updates.performMenuAction()
         #expect(confirms == 2)
+        #expect(installs == 1)
+    }
+
+    @Test func sparkleDelegatesRelaunchDecisionsToMorndo() {
+        let selector = NSSelectorFromString("updater:shouldPostponeRelaunchForUpdate:untilInvokingBlock:")
+        #expect(SparkleUpdates.instancesRespond(to: selector))
+    }
+
+    @Test(arguments: [true, false])
+    func cancellingAnUpdateWindowRestartLeavesItReady(forManualRestart: Bool) throws {
+        var asks = 0
+        var installs = 0
+        var busy: Set<UpdateBusyReason> = [.unsentInput]
+        var accepted = false
+        let updates = AppUpdates(updater: TestUpdater(), idleSeconds: { 1800 }, busyReasons: { busy }, confirmRestart: {
+            asks += 1
+            return accepted
+        })
+        defer { updates.clearInstallation() }
+        try #require(updates.shouldPostponeRelaunch { installs += 1 })
+        #expect(asks == 1)
+        #expect(updates.menuTitle == "Restart to Update")
+        #expect(updates.menuEnabled)
+        updates.checkForIdleInstallation()
+        #expect(installs == 0)
+
+        if forManualRestart {
+            accepted = true
+            updates.performMenuAction()
+            #expect(asks == 2)
+        } else {
+            busy = []
+            updates.checkForIdleInstallation()
+            #expect(asks == 1)
+        }
+        #expect(installs == 1)
+    }
+
+    @Test func stagingAnUpdateAvoidsAskingAgainAtSparklesRelaunchCallback() {
+        var asks = 0
+        var installs = 0
+        let updates = AppUpdates(updater: TestUpdater(), idleSeconds: { 0 }, busyReasons: { [.command] }, confirmRestart: {
+            asks += 1
+            return true
+        })
+        defer { updates.clearInstallation() }
+        updates.stageInstallation {
+            if !updates.shouldPostponeRelaunch(resume: { installs += 1 }) { installs += 1 }
+        }
+        updates.performMenuAction()
+        #expect(asks == 1)
         #expect(installs == 1)
     }
 
