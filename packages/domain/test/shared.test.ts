@@ -1,7 +1,7 @@
 // unreachable (ADR-0008, A3; design reference: Signal-Desktop's missingCaseError): the default of every switch over a
 // union, so a new member is a compile error, and a value the types ruled out still fails loudly at run time.
 import { describe, expect, it } from "vitest";
-import { unreachable } from "../src/shared.ts";
+import { stripInlineMarkdown, unreachable } from "../src/shared.ts";
 
 type Shape = { kind: "dot" } | { kind: "line"; length: number };
 const size = (s: Shape): number => {
@@ -35,5 +35,27 @@ describe("unreachable", () => {
       }
     };
     expect(partial({ kind: "dot" })).toBe(0);
+  });
+});
+
+describe("stripInlineMarkdown", () => {
+  it.each([
+    ["`__init__.py`", "__init__.py"],
+    ["`a*b*c`", "a*b*c"],
+    ["**`my_file_name`**", "my_file_name"],
+    ["[`__init__.py`](https://example.com/x)", "__init__.py"],
+    ["`__init__.py` and `a*b*c`", "__init__.py and a*b*c"],
+    ["`` __init__.py ` ``", " __init__.py ` "],
+    ["*Open* snake_case_name and [the log](https://example.com/log)", "Open snake_case_name and the log"],
+  ])("renders %s as %s", (source, plain) => {
+    expect(stripInlineMarkdown(source)).toBe(plain);
+  });
+
+  it("scans 640 characters of backticks and underscores promptly", () => {
+    const source = "`__`____".repeat(80);
+    const started = performance.now();
+    const plain = stripInlineMarkdown(source);
+    expect(performance.now() - started).toBeLessThan(100);
+    expect(plain).toBe("______".repeat(80));
   });
 });

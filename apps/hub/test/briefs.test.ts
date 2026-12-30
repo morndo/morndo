@@ -260,6 +260,28 @@ describe("filing a brief", () => {
     expect(hub.store.currentBriefs()).toEqual([]);
   });
 
+  it.each([null, ""])("refuses a JSON number checked without a source (%j)", async where => {
+    await boot();
+    const numbers = [{ label: "Trial size", value: "27", checkedBy: "Aster Vale", where }];
+    const api = agent(manager());
+    const refused = await api.call("POST", "/api/agent/decisions", { json: { ...briefJson(), numbers } });
+    expect(refused.status).toBe(422);
+    expect(await json(refused)).toMatchObject({
+      error: "brief_refused", problems: [{ level: "error", where: "numbers[0].where" }],
+    });
+    expect(hub.store.currentBriefs()).toEqual([]);
+  });
+
+  it("stores no source for an unchecked JSON number", async () => {
+    await boot();
+    const number = { label: "Trial size", value: "27", checkedBy: null, where: "Trial log" };
+    const api = agent(manager());
+    const filed = await api.call("POST", "/api/agent/decisions", { json: { ...briefJson(), numbers: [number] } });
+    expect(filed.status).toBe(201);
+    const id = (await json(filed)).id as string;
+    expect(hub.store.brief(id)?.brief).toMatchObject({ numbers: [{ ...number, where: null }] });
+  });
+
   it("a vague brief is 422 with the problem codes and nothing is stored", async () => {
     await boot();
     const vague = example().replace("recommend: b\n", "").replace(" | C · Buy a hosted add-on", "");
