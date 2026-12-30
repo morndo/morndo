@@ -63,16 +63,17 @@ it("limits the number of source rows before validating their contents", () => {
 
 it("keeps check outcomes through the display cut and the pane byte limit", () => {
   const checks = [
-    { ...check, result: `pass, ${"x".repeat(145)} failed: 0` },
-    { ...check, result: `did${" ".repeat(170)}not pass` },
-    { ...check, result: `passed locally, ${"sample ".repeat(30)} red in CI` },
-    { ...check, result: `FAIL, ${"sample ".repeat(30)} as expected` },
-    { ...check, result: `PASS, ${"sample ".repeat(30)} except size` },
+    { ...check, text: "Sample packaging", result: `pass, ${"x".repeat(145)} failed: 0` },
+    { ...check, text: "Sample export", result: `did${" ".repeat(170)}not pass` },
+    { ...check, text: "Sample tests", result: `137${" ".repeat(170)}passed, 0 skipped` },
+    { ...check, text: "Sample lint", result: `passed locally, ${"sample ".repeat(30)} red in CI` },
+    { ...check, text: "Sample build", result: `FAIL, ${"sample ".repeat(30)} as expected` },
+    { ...check, text: "Sample size", result: `PASS, ${"sample ".repeat(30)} except size` },
   ];
   const payloads = [[], Array.from({ length: 12 }, () => ({ ...step, note: "界".repeat(160) }))];
   for (const steps of payloads) {
     const run = projectPaneRun({ ...base, checks, steps });
-    expect.soft(run?.checks.map(c => classifyCheckResult(c.result))).toEqual(["passed", "failed"]);
+    expect.soft(run?.checks.map(c => classifyCheckResult(c.result))).toEqual(["passed", "failed", "passed"]);
     expect.soft(run?.checks[1]?.result).toMatch(/^failed\b/i);
   }
 });
@@ -88,4 +89,17 @@ it("handles an intention or qualifier at the end of 640 repeated-word characters
     expect.soft(outcome).toBeNull();
     expect.soft(elapsed).toBeLessThan(3);
   }
+});
+
+it("selects the newest row for a check before filtering by verdict", () => {
+  const checks = [
+    { ...check, text: "Tests", result: "pass" },
+    { ...check, text: "Lint", result: "pass" },
+    { ...check, text: "TESTS", result: "round 2" },
+    { ...check, text: " lint ", result: "failed", kind: "qa" },
+    { ...check, text: "  lint", result: "pass", kind: "probe" },
+  ];
+  expect(projectPaneRun({ ...base, checks })?.checks).toEqual([
+    { ...check, text: "lint", result: "failed", kind: "qa" },
+  ]);
 });
