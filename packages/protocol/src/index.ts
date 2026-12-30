@@ -22,6 +22,7 @@ export * from "./board.ts";
 export * from "./usage.ts";
 export * from "./connections.ts";
 export * from "./jobs.ts";
+export * from "./changes.ts";
 export * from "./releases.ts";
 export * from "./principal.ts";
 export * from "./updates.ts";

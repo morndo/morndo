@@ -260,3 +260,110 @@ it("retries an unreadable or moving file on the next scan and keeps a stable par
   await h.inventory.refresh();
   expect(calls.open.mock.calls.map(([path]) => path)).toEqual([malformed]);
 });
+
+it("reports recent changes from the same opens and uses every current check", async () => {
+  start();
+  const at = new Date(Date.now() + 5000);
+  const old = new Date(Date.now() - 15 * 86_400_000);
+  const pull = { number: 7, url: "https://github.com/sample-owner/sample-repo/pull/7", at: at.toISOString() };
+  const path = summary("pack-sample", {
+    pull, title: "Pack\nAPI_TOKEN=sample-value", qa: true,
+    checks: [
+      { kind: "check", text: "Sample build", result: "failed", at: at.toISOString() },
+      ...Array.from({ length: 5 }, (_, i) => ({ kind: "check", text: `Sample suite ${i}`, result: "passed", at: at.toISOString() })),
+    ],
+  });
+  utimesSync(path, at, at);
+  const unbound = summary("label-sample", {
+    lane: {}, pull: { ...pull, number: 8, url: "https://sample-user@github.com/sample-owner/sample-repo/pull/8" },
+    updatedAt: at.toISOString(), waiting: 2,
+  });
+  const stale = summary("stale-sample", { lane: {}, pull: { ...pull, number: 9, url: null } });
+  utimesSync(stale, old, old);
+  const broken = put(join(runs, "broken/summary.json"), "{");
+  const legacy = summary("legacy-sample", { lane: {} });
+  const snapshot = await h.inventory.refresh();
+  expect(snapshot).toMatchObject({
+    panes: [{ run: { slug: "pack-sample" } }],
+    changes: expect.arrayContaining([
+      expect.objectContaining({
+        repo: "sample-repo", slug: "pack-sample", number: 7, url: pull.url, openedAt: pull.at,
+        workerId: snapshot.panes[0]?.workerId, tests: "failed", title: "Pack API_TOKEN=[redacted]", qa: true,
+      }),
+      expect.objectContaining({ slug: "label-sample", number: 8, url: null, workerId: null, title: null, waiting: 2 }),
+    ]),
+  });
+  expect(snapshot).toHaveProperty("changes.length", 2);
+  expect(calls.open.mock.calls.map(([p]) => p).sort()).toEqual([path, unbound, broken, legacy].sort());
+});
+
+it("sorts recent changes by update time, limits the list and keeps large text within the wire budget", async () => {
+  start();
+  for (let i = 0; i < 63; i++) {
+    const at = new Date(Date.now() - (63 - i) * 1000).toISOString();
+    summary(`sample-${i}`, {
+      lane: {}, updatedAt: at, title: "🪁".repeat(240), pull: { number: i + 1, at, url: null },
+      finished: { at, head: "abcdef12", text: "🪁".repeat(240) },
+    });
+  }
+  const snapshot = await h.inventory.refresh();
+  expect(snapshot).toHaveProperty("changes.length", 60);
+  expect(snapshot.changes.map(change => change.number)).toEqual(Array.from({ length: 60 }, (_, i) => 63 - i));
+  for (const change of snapshot.changes) {
+    expect(Buffer.byteLength(JSON.stringify(change))).toBeLessThanOrEqual(1024);
+    expect(Array.from(change.finished?.text ?? "")).not.toHaveLength(0);
+    expect(Array.from(change.finished?.text ?? "").length).toBeLessThanOrEqual(160);
+  }
+});
+
+it("attributes every change of the exact session and keeps its newest pane run", async () => {
+  start();
+  const pid = Number(tmux.tmux("display-message", "-p", "-t", "%0", "#{pane_pid}"));
+  put(join(home.home, ".claude/sessions", `${pid}.json`), JSON.stringify({ tmux: "main:@0.%0", pid, sessionId: sid }));
+
+  const before = Date.now() - 60_000;
+  for (const number of [1, 2, 3, 4]) {
+    const at = new Date(number === 4 ? Date.now() + 4000 : before + number * 1000);
+    const lane = number === 4 ? { sessionId: otherSid, pane: "%0" } : { sessionId: sid, pane: "%7" };
+    const path = summary(`sample-change-${number}`, { lane, updatedAt: at.toISOString(), pull: { number, at: at.toISOString(), url: null } });
+    utimesSync(path, at, at);
+  }
+
+  const fresh = new Date(Date.now() + 5000);
+  const at = fresh.toISOString();
+  const fallback = summary("sample-pane-only", { updatedAt: at, pull: { number: 5, at, url: null } });
+  utimesSync(fallback, fresh, fresh);
+
+  const otherRepo = join(dirname(repo), "sample-reports");
+  mkdirSync(join(otherRepo, ".git"), { recursive: true });
+  tmux.tmux("new-window", "-d", "-t", "=main:", "-n", "sample-reports", "-c", otherRepo, shell);
+  const earlier = new Date(before).toISOString();
+  summary("sample-earlier-checkout", {
+    repo: "sample-reports", lane: { sessionId: sid, pane: "%7" }, updatedAt: earlier,
+    pull: { number: 6, at: earlier, url: null },
+  }, join(otherRepo, ".keryx/runs"));
+
+  const { panes, changes } = await h.inventory.refresh();
+  expect(panes).toMatchObject([{ sessionId: sid, run: { slug: "sample-change-3" } }, { window: "sample-reports" }]);
+  expect(panes[1]).not.toHaveProperty("run");
+  const workerId = panes[0]!.workerId;
+  expect(changes.map(change => [change.number, change.workerId])).toEqual([[5, workerId], [4, null], [3, workerId], [2, workerId], [1, workerId], [6, workerId]]);
+});
+
+it("checks file and update times for each pane-only change and shows the newest eligible run", async () => {
+  start();
+  const old = Date.now() - 60_000;
+  const fresh = Date.now() + 5000;
+  for (const [number, mtime, updated] of [
+    [1, fresh, fresh], [2, fresh, fresh + 1000], [3, fresh, old], [4, old, fresh + 2000],
+  ] as const) {
+    const at = new Date(updated).toISOString();
+    const path = summary(`sample-fallback-${number}`, { updatedAt: at, pull: { number, at, url: null } });
+    utimesSync(path, new Date(mtime), new Date(mtime));
+  }
+
+  const { panes, changes } = await h.inventory.refresh();
+  expect(panes).toMatchObject([{ run: { slug: "sample-fallback-2" } }]);
+  const workerId = panes[0]!.workerId;
+  expect(changes.map(change => [change.number, change.workerId])).toEqual([[4, null], [2, workerId], [1, workerId], [3, null]]);
+});

@@ -20,6 +20,7 @@ import { eveningCut, type BriefFacts } from "../application/cockpit-views/brief.
 import type { workViews } from "../application/cockpit-views/work.ts";
 import { OWNER_ID } from "../application/cockpit-views/actors.ts";
 import { apiKeyRules } from "../application/api-keys.ts";
+import { emptyPullsView, type PullsReadView } from "../application/cockpit-views/pulls.ts";
 import { draftsView } from "../application/cockpit-views/lists.ts";
 import { settingsView } from "../application/cockpit-views/settings.ts";
 import { log } from "./log.ts";
@@ -38,6 +39,7 @@ export type CockpitHttp = {
   members: () => MembersView;
   accounts: () => AccountsView;
   usage: () => UsageView;
+  pulls: () => PullsReadView;
   /** Who may read what (S9): the table's verdict for each view, from the caller's own grants. */
   rights: CockpitRights;
   /** A topic's sharing settings, for the owner. */
@@ -174,7 +176,7 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
 }
 
 // The views only the owner reads. A member is refused before the view is built.
-const OWNER_VIEWS: ReadonlySet<string> = new Set(["members", "manager", "skills", "accounts", "usage", "pulls", "api-keys"]);
+const OWNER_VIEWS: ReadonlySet<string> = new Set(["members", "manager", "skills", "accounts", "usage", "api-keys"]);
 
 function one(
   req: IncomingMessage, res: ServerResponse, http: CockpitHttp, method: string, head: string, place: string, zone: string,
@@ -215,6 +217,10 @@ function one(
   if (head === "manager") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the Manager.");
     return send(res, http.headers, 200, http.manager());
+  }
+  if (head === "pulls") {
+    if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for pulls.");
+    return send(res, http.headers, 200, reader.kind === "owner" ? http.pulls() : emptyPullsView);
   }
   if (head === "drafts") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for drafts.");

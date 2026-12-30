@@ -592,7 +592,7 @@ switch (cmd) {
     const http = startHttp({
       deferBriefSchedule: true,
       config, identity, access, observation, steering, escalations, remote, store, files, inbox, reading, presence,
-      push: { publicKey: vapid.publicKey, notifications }, engines, connections, board: { service: board, agents, proof }, usage, jobs, queue, alerts,
+      push: { publicKey: vapid.publicKey, notifications }, engines, connections, board: { service: board, agents, proof }, usage, jobs, queue, alerts, ...(fleet ? { changes: fleet.ports.changes } : {}),
       transcription, briefs, memory: memory ? { service: memory, agents } : null, signin, updates: { holdPath: holdFile(process.env.HOME || homedir()) }, updatesService,
     });
     shutdown.onStop(async () => { await http.idle(); await http.close(); });

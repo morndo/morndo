@@ -680,3 +680,38 @@ describe("`morndo-node run` and test hooks", () => {
     expect(await exited).toBe(0);
   });
 });
+
+it("sends changes once per list and reconnect, only after a fleet names the capability", async () => {
+  const repo = join(home.home, "sample-repo");
+  const run = join(repo, ".keryx/runs/pack-sample");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  mkdirSync(run, { recursive: true });
+  const at = new Date().toISOString();
+  writeFileSync(join(run, "summary.json"), JSON.stringify({
+    v: 1, slug: "pack-sample", repo: "sample-repo", lane: {}, updatedAt: at,
+    size: null, steps: [], checks: [], review: null, qa: false, report: null, finished: null, waiting: 0,
+    pull: { number: 7, url: null, at },
+  }));
+  t.tmux("new-session", "-d", "-s", "main", "-n", "sample-build", "-c", repo, "sleep 600");
+  const { agent } = await runAgent(config);
+  stops.push(() => agent.stop());
+  await fleet.waitFor(m => m.t === "ev.inventory");
+  expect(of("ev.changes")).toEqual([]);
+  expect(fleet.live()).toBe(true);
+
+  fleet.script.welcome = { connEpoch: 5, ackSeq: 0, streamKnown: true, caps: ["changes"] };
+  fleet.terminateAgent();
+  expect(await fleet.waitFor(m => m.t === "ev.changes", 8000)).toMatchObject({ changes: [{ number: 7 }] });
+  t.tmux("new-window", "-d", "-t", "=main:", "-n", "sample-other", "-c", repo, "sleep 600");
+  await fleet.waitFor(m => m.t === "ev.inventory" && Array.isArray(m.panes) && m.panes.length === 2);
+  fleet.send({ t: "req", id: "sample-barrier", op: "inventory.get", args: {}, timeoutMs: 5000 });
+  await fleet.waitFor(m => m.t === "res" && m.id === "sample-barrier");
+  expect(of("ev.changes")).toHaveLength(1);
+
+  const cut = fleet.received.length;
+  fleet.terminateAgent();
+  expect(await fleet.waitFor(m => m.t === "ev.changes", 8000, cut)).toMatchObject({ changes: [{ number: 7 }] });
+  t.tmux("kill-window", "-t", "=main:sample-build");
+  t.tmux("kill-window", "-t", "=main:sample-other");
+  expect(await fleet.waitFor(m => m.t === "ev.changes" && Array.isArray(m.changes) && m.changes.length === 0)).toBeDefined();
+});

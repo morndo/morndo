@@ -7,7 +7,7 @@ import { EventLoops, utcOffsetMin } from "../src/events.ts";
 import type { Inventory, Snapshot } from "../src/ops/inventory.ts";
 import { createLogger } from "../src/log.ts";
 
-const snapshot: Snapshot = { invVersion: 7, stamp: null, panes: [{ workerId: "pc.aaaaaaaa.0", window: "api", cwd: "/w", status: "waiting", pid: 1 }], lanes: [], rows: [] };
+const snapshot: Snapshot = { invVersion: 7, stamp: null, panes: [{ workerId: "pc.aaaaaaaa.0", window: "api", cwd: "/w", status: "waiting", pid: 1 }], lanes: [], rows: [], changes: [] };
 
 describe("the inventory loop", () => {
   it("sends the inventory at once, while acting on it (a lane that just turned waiting) still runs", async () => {

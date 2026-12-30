@@ -418,8 +418,8 @@ export const CONTROLS: Control[] = [
     run: ["apps/fleet/test/status.test.ts"], expect: "waiting" },
   // ---- Task 14: the fleet client, the fleet adapters and the repeat path (05-hub-fleet.md).
   { id: "t14-client-no-alert-event", task: "14", file: "packages/fleet-client/src/fleet-client.ts",
-    find: "const EVENTS = new Set<string>([\"inventory\", \"health\", \"status\", \"conflict\", \"alert\", \"delivery\", \"lane\", \"job\", \"run\", \"rollout\", \"usage\"]);",
-    replace: "const EVENTS = new Set<string>([\"inventory\", \"health\", \"status\", \"conflict\", \"delivery\", \"lane\", \"job\", \"run\", \"rollout\", \"usage\"]);",
+    find: "const EVENTS = new Set<string>([\"inventory\", \"health\", \"status\", \"conflict\", \"alert\", \"delivery\", \"lane\", \"job\", \"changes\", \"run\", \"rollout\", \"usage\"]);",
+    replace: "const EVENTS = new Set<string>([\"inventory\", \"health\", \"status\", \"conflict\", \"delivery\", \"lane\", \"job\", \"changes\", \"run\", \"rollout\", \"usage\"]);",
     run: ["packages/fleet-client/test/fleet-client.test.ts"], expect: "not within 5000 ms" },
   { id: "t14-client-einval-reached", task: "14", file: "packages/fleet-client/src/fleet-client.ts",
     find: ", \"EINVAL\", \"ENAMETOOLONG\"]);",

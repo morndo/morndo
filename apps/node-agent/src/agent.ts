@@ -26,7 +26,7 @@
 //   it; the events go into the spool on "/lane" and to the fleet with the hooks (lane-state.ts).
 import { randomUUID } from "node:crypto";
 import { fleetRecord } from "@morndo/domain";
-import { CAP_LONG_TEXT, CAP_PARTS, CAP_ROLLOUT, CAP_SESSIONS, CAP_UPDATE, ERROR_EXECUTED, LIMITS, type AgentMessage, type Delivery, type Health, type OpError } from "@morndo/protocol";
+import { CAP_CHANGES, CAP_LONG_TEXT, CAP_PARTS, CAP_ROLLOUT, CAP_SESSIONS, CAP_UPDATE, ERROR_EXECUTED, LIMITS, type AgentMessage, type Delivery, type Health, type OpError } from "@morndo/protocol";
 import { sessionsPermitted } from "./sessions/daemon.ts";
 import { healthProbe, tmuxAdapter } from "@morndo/node-ops";
 import { Flight, HoldWatch, holdFile, productVersion } from "@morndo/service-kit";
@@ -358,7 +358,7 @@ export async function startAgent(o: AgentOptions): Promise<RunningAgent> {
       const welcome = ++welcomes;
       fleetView.heard(w, ops.now());
       sender.online(w);
-      events.online();
+      events.online(w.caps?.includes(CAP_CHANGES) === true);
       // The deliveries open or final in the last hour, and the jobs still inside 7 days (at the time they were
       // observed, not at reconnect): read now, sent once a sync covers them, each only if still as read, and only while
       // this welcome is the latest (conn/replay.ts).

@@ -21,7 +21,7 @@
 import { randomBytes } from "node:crypto";
 import type { WebSocket } from "ws";
 import {
-  AgentMessage, CLOSE, FLEET_PROTO, LIMITS, fleetSigPayload, nodeSigPayload, parseBody,
+  AgentMessage, CAP_CHANGES, CAP_PARTS, CLOSE, FLEET_PROTO, LIMITS, fleetSigPayload, nodeSigPayload, parseBody,
   type FleetMessage,
 } from "@morndo/protocol";
 import type { Connections, Peer } from "../application/connections.ts";
@@ -183,7 +183,7 @@ export function runSession(ws: WebSocket, d: SessionDeps): void {
           send({
             v: 1, t: "welcome", connEpoch: epoch, ackSeq: mark.seq, streamKnown: mark.known, ...(seen === null ? {} : { storeSeqSeen: seen }),
             controlPlane: { version: d.build.version, commit: d.build.commit }, rollout: d.rollouts.latest(),
-            ...(offer === null ? {} : { offer }), caps: ["parts"],
+            ...(offer === null ? {} : { offer }), caps: [CAP_PARTS, CAP_CHANGES],
           });
           sessionLanes.welcome(hello.node);
           try { d.jobs.retry(hello.node); } catch (e) { d.log.error(`node ${hello.node}: retrying job notices failed`, e); }
@@ -212,6 +212,10 @@ export function runSession(ws: WebSocket, d: SessionDeps): void {
         if (state.kind !== "live") return close(1008, "unexpected event");
         if (!d.limiter.take(state.node)) return rateLimited(state.node);
         return d.connections.inventory(state.node, m.panes, m.invVersion, m.sessions);
+      case "ev.changes":
+        if (state.kind !== "live") return close(1008, "unexpected event");
+        if (!d.limiter.take(state.node)) return rateLimited(state.node);
+        return d.connections.changes(state.node, m.changes);
       case "ev.health":
         if (state.kind !== "live") return close(1008, "unexpected event");
         if (!d.limiter.take(state.node)) return rateLimited(state.node);

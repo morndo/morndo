@@ -30,6 +30,8 @@ export class EventLoops {
   #o: EventLoopOptions;
   #online = false;
   #sentVersion = -1;
+  #changesOk = false;
+  #sentChanges: string | null = null;
   #sessionsKey = "";
   #timers = new Set<NodeJS.Timeout>();
   #stopped = false;
@@ -42,9 +44,11 @@ export class EventLoops {
   }
 
   // After a welcome: the full inventory and a health event, whatever was sent before.
-  online(): void {
+  online(changesOk = false): void {
     this.#online = true;
     this.#sentVersion = -1;
+    this.#changesOk = changesOk;
+    this.#sentChanges = null;
     void this.#inventory();
     void this.#health();
   }
@@ -73,6 +77,10 @@ export class EventLoops {
     let s: Snapshot;
     try { s = await this.#o.inventory.refresh(); }
     catch (e) { this.#o.log.warn("reading the inventory failed", e); return; }
+    if (this.#online && this.#changesOk) {
+      const key = JSON.stringify(s.changes);
+      if (key !== this.#sentChanges && this.#o.send({ v: 1, t: "ev.changes", changes: s.changes })) this.#sentChanges = key;
+    }
     const acting = (async () => {
       try { await this.#o.onInventory?.(s); }
       catch (e) { this.#o.log.warn("acting on the inventory failed", e); }
