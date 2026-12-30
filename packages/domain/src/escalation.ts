@@ -304,8 +304,8 @@ export class Escalations {
 
     if (!e.decision && s.answered && s.answered.at >= e.askedAt) {
       e.decision = { choice: { kind: "option", key: s.answered.key, label: s.answered.label }, at: s.answered.at, via: "elsewhere", endpointId: null, sessionId: null };
-      // On first sight the tap is enough to show the ask as answered, even when the list cannot be read.
-      if (!known && s.source.kind === "unreadable") e.status = "answered";
+      // The pane can answer an open ask while the list cannot be read.
+      if (e.status === "open" && s.source.kind === "unreadable") e.status = "answered";
     }
 
     if (s.source.kind === "settled") {
