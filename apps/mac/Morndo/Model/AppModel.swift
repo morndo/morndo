@@ -70,7 +70,7 @@ final class AppModel {
 
         let token = UUID()
         let id: Cockpit.LaneId
-        let title: String
+        var title: String?
         let source: LaneCloseSource
         let page: Page
         var action: Action = .close
@@ -78,11 +78,12 @@ final class AppModel {
 
         var question: String? {
             guard let status, status != .ended else { return nil }
-            switch (action, status == .working) {
-            case (.close, true): return "\(title) is still working. Close it? The agent stops."
-            case (.close, false): return "Close \(title)? The agent stops."
-            case (.stop, true): return "\(title) is still working. Stop it?"
-            case (.stop, false): return "Stop \(title)?"
+            let name = title ?? "this lane"
+            switch (action, status == .working && title != nil) {
+            case (.close, true): return "\(name) is still working. Close it? The agent stops."
+            case (.close, false): return "Close \(name)? The agent stops."
+            case (.stop, true): return "\(name) is still working. Stop it?"
+            case (.stop, false): return "Stop \(name)?"
             }
         }
     }
@@ -843,7 +844,7 @@ final class AppModel {
             async let members: Void = self.loadMembers()
             await self.lane?.load()
             if let request = self.pendingLaneClose, request.status != nil, self.lane?.id != request.id {
-                _ = await self.validateLaneClose(request)
+                _ = await self.recheckLaneClose(request)
             }
             await sidebar
             // The roster may have moved the Manager between its window and its session.
@@ -1143,7 +1144,9 @@ final class AppModel {
         lane?.close()
         if case .lane(let id) = next {
             let opened = LaneModel(hub: hub, id: id, onUnavailable: { [weak self] in self?.laneUnavailable($0) },
-                                   onSessionEnded: { [weak self] in self?.cancelLaneClose(for: $0.id) },
+                                   onCloseStateChanged: { [weak self] lane, status in
+                                       self?.updateLaneClose(status, for: lane.id, title: lane.title)
+                                   },
                                    onStopRequested: { [weak self] in self?.requestLaneStop($0) },
                                    people: { [weak self] in self?.people ?? PersonNames() })
             if let kept = keptDrafts[id] { opened.draft = kept }
@@ -1218,9 +1221,10 @@ final class AppModel {
     private func requestLaneClose(_ lane: LaneModel, source: LaneCloseSource) async {
         let current = session
         let origin = page
-        if lane.view == nil { await lane.load() }
+        if lane.view == nil { await lane.load(waitForCurrent: true) }
         guard current == session, page == origin, self.lane === lane else { return }
-        let request = LaneCloseRequest(id: lane.id, title: lane.title, source: source, page: page, status: lane.closeState)
+        let title = lane.view == nil ? nil : lane.title
+        let request = LaneCloseRequest(id: lane.id, title: title, source: source, page: page, status: lane.closeState)
         guard beginLaneClose(request) else { return }
         if !lane.closeNeedsConfirmation {
             cancelLaneClose()
@@ -1236,7 +1240,9 @@ final class AppModel {
         // A list row's state describes the work. Look up the session before deciding whether to skip the question.
         let request = LaneCloseRequest(id: id, title: LaneTitle.short(title), source: source, page: page)
         guard beginLaneClose(request) else { return }
-        let status = await readLaneCloseState(id, fallback: state)
+        let status: LaneModel.CloseState?
+        do { status = try await readLaneForClose(id).map(LaneModel.CloseState.init) }
+        catch { status = LaneModel.CloseState(session: nil, lane: state) }
         guard pendingLaneClose?.token == request.token else { return }
         switch status {
         case .ended:
@@ -1261,7 +1267,10 @@ final class AppModel {
     }
 
     func confirmLaneClose() async {
-        guard let request = pendingLaneClose, request.question != nil, await validateLaneClose(request) else { return }
+        guard let shown = pendingLaneClose, shown.question != nil, await recheckLaneClose(shown),
+              let request = pendingLaneClose, request.token == shown.token else { return }
+        // A session that starts working needs a fresh confirmation.
+        guard shown.status == .working || request.status != .working else { return }
         cancelLaneClose()
         switch request.action {
         case .close: await performLaneClose(request)
@@ -1276,30 +1285,36 @@ final class AppModel {
         while pendingLaneClose?.token == request.token {
             do { try await Task.sleep(for: .seconds(4)) }
             catch { return }
-            guard pendingLaneClose?.token == request.token, await validateLaneClose(request) else { return }
+            guard pendingLaneClose?.token == request.token, await recheckLaneClose(request) else { return }
         }
     }
 
-    private func validateLaneClose(_ request: LaneCloseRequest) async -> Bool {
-        let status = await readLaneCloseState(request.id)
+    private func recheckLaneClose(_ request: LaneCloseRequest) async -> Bool {
+        let view: Cockpit.LaneView?
+        do { view = try await readLaneForClose(request.id) }
+        catch { return !Task.isCancelled && pendingLaneClose?.token == request.token }
         guard !Task.isCancelled, pendingLaneClose?.token == request.token else { return false }
+        updateLaneClose(view.map(LaneModel.CloseState.init), for: request.id, title: view.map { LaneTitle.short($0.title) })
+        return pendingLaneClose != nil
+    }
+
+    private func updateLaneClose(_ status: LaneModel.CloseState?, for id: Cockpit.LaneId, title: @autoclosure () -> String?) {
+        guard let request = pendingLaneClose, request.id == id, request.question != nil else { return }
         guard let status, status != .ended else {
             cancelLaneClose()
-            return false
+            return
         }
-        return true
+        if request.title == nil, let title = title() { pendingLaneClose?.title = title }
+        if status != request.status { pendingLaneClose?.status = status }
     }
 
-    /// Nil means the lane is gone or no longer accessible. Other read failures leave the session's state unknown.
-    private func readLaneCloseState(_ id: Cockpit.LaneId, fallback: Cockpit.LaneState? = nil) async -> LaneModel.CloseState? {
+    /// Nil means the lane is gone or no longer accessible. A failed read leaves the last known state in place.
+    private func readLaneForClose(_ id: Cockpit.LaneId) async throws -> Cockpit.LaneView? {
         do {
             let data = try await hub.getLane(id)
-            let view = try JSONDecoder().decode(Cockpit.LaneView.self, from: data)
-            return LaneModel.CloseState(session: view.session?.state, lane: view.state)
+            return try JSONDecoder().decode(Cockpit.LaneView.self, from: data)
         } catch HubFailure.http(let status, _) where status == 403 || status == 404 {
             return nil
-        } catch {
-            return LaneModel.CloseState(session: nil, lane: fallback)
         }
     }
 
@@ -1337,7 +1352,7 @@ final class AppModel {
             laneCloseKeys[id] = nil
             if request.source == .palette, page == request.page { closePalette() }
             leaveClosedLane(id)
-            show(toast: "Closed \(request.title)")
+            show(toast: "Closed \(request.title ?? "lane")")
             await refresh([.sidebar, .brief, .manager, .topic])
         } catch {
             guard current == session else { return }
