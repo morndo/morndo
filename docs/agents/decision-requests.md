@@ -63,7 +63,7 @@ recommend: <the key of the option you recommend>
 blocking: <true or false; optional>
 project: <optional>
 task: <a board task such as T-12; optional>
-ref: <your own id for this ask; optional>
+ref: <ny- and your own id, such as ny-742; optional>
 ---
 
 # <Verb> option <KEY>: <what it does>
@@ -253,7 +253,7 @@ done: <button words, optional, defaults to Done>
 blocking: <true or false, optional>
 project: <optional>
 task: <a board task such as T-12, optional>
-ref: <your own id for this ask, optional>
+ref: <ny- and your own id, such as ny-742, optional>
 ---
 
 # <What to do, starting with a verb>
