@@ -121,31 +121,6 @@ struct PhoneManagerPage: View {
             }
         }
         .scrollTargetLayout()
-        // Keep the measured height stable as the last row moves across the
-        // bottom threshold. Removing the choices would move it back again.
-        if chat.thread != nil && chat.draft.isEmpty {
-            suggestions
-                .opacity(manager.followNewest ? 1 : 0)
-                .allowsHitTesting(manager.followNewest)
-                .accessibilityHidden(!manager.followNewest)
-        }
-    }
-
-    private var suggestions: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 7) { choices.fixedSize() }
-            VStack(alignment: .leading, spacing: 7) { choices }
-        }
-    }
-
-    @ViewBuilder private var choices: some View {
-        ForEach(["What waits for me?", "What is stuck?"], id: \.self) { words in
-            Button { manager.suggest(words) } label: {
-                Text(words).phoneSans(15).foregroundStyle(PhoneColor.secondary)
-                    .padding(.horizontal, 16).frame(minHeight: 44)
-                    .overlay(Capsule().strokeBorder(PhoneColor.line2))
-            }.buttonStyle(.plain)
-        }
     }
 }
 

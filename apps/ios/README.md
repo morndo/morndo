@@ -4,6 +4,9 @@ The iOS 26 target builds the Mac app's models, hub client, fonts and
 icons by path. The iPhone brief and decision views live in `Morndo/`.
 Builds and tests run on the simulator with signing disabled.
 
+The Manager ignores the model choice, so the phone omits that menu.
+The “+” needs an upload step the phone client does not yet support.
+
 With XcodeGen, Node and the iOS 26.3 iPhone 17 Pro simulator installed,
 run from the repository root.
 

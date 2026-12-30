@@ -74,11 +74,11 @@ final class PhoneWorkspace {
         return rows
     }
 
-    init(hub: any Hub) {
+    init(hub: any Hub, draftFile: PhoneDraftFile? = nil) {
         self.hub = hub
         brief = BriefModel(hub: hub)
         sidebar = SidebarModel(hub: hub)
-        manager = PhoneManager(hub: hub)
+        manager = PhoneManager(hub: hub, draftFile: draftFile)
         usage = UsageModel(hub: hub)
     }
 

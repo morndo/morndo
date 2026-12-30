@@ -2,6 +2,7 @@ import SwiftUI
 
 struct PhoneComposer: View {
     let manager: PhoneManager
+    let onManager: Bool
     var focused: FocusState<Bool>.Binding
     let capture: Int?
     let sent: () -> Void
@@ -9,14 +10,41 @@ struct PhoneComposer: View {
     private var active: Bool { chat.canSend && !chat.sending }
 
     var body: some View {
-        @Bindable var chat = manager.chat
-        VStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 10) {
+            // These buttons are siblings of the composer, outside the page's
+            // tap-to-dismiss gesture. Keep their height stable while scrolling.
+            if onManager && chat.thread != nil && chat.draft.isEmpty {
+                suggestions
+                    .opacity(manager.followNewest ? 1 : 0)
+                    .allowsHitTesting(manager.followNewest)
+                    .accessibilityHidden(!manager.followNewest)
+            }
+            field
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, focused.wrappedValue ? 8 : 0)
+        .onChange(of: manager.focusRequest) { focused.wrappedValue = true }
+        .task(id: capture) {
+            if capture == 35 {
+                try? await Task.sleep(for: .milliseconds(350))
+                if !Task.isCancelled { focused.wrappedValue = true }
+            }
+        }
+        .phoneCaptureReady(capture == 35 && focused.wrappedValue && chat.thread != nil ? capture : nil)
+    }
+
+    private var field: some View {
+        @Bindable var writer = manager
+        return VStack(spacing: 6) {
+            if let warning = manager.draftWarning {
+                Text(warning).phoneSans(14).foregroundStyle(PhoneColor.warn).phoneWrap()
+            }
             if let failure = chat.actionFailure {
                 Text(failure).phoneSans(14).foregroundStyle(PhoneColor.warn)
                     .phoneWrap().accessibilityAddTraits(.isStaticText)
             }
             HStack(alignment: .bottom, spacing: 6) {
-                TextField("Ask or tell Morndo anything", text: $chat.draft, axis: .vertical)
+                TextField("Ask or tell Morndo anything", text: $writer.draft, axis: .vertical)
                     .phoneSans(17)
                     .lineLimit(1...5)
                     .focused(focused)
@@ -51,15 +79,22 @@ struct PhoneComposer: View {
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(PhoneColor.rim))
             .shadow(color: .black.opacity(0.45), radius: 18, y: 10)
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, focused.wrappedValue ? 8 : 0)
-        .onChange(of: manager.focusRequest) { focused.wrappedValue = true }
-        .task(id: capture) {
-            if capture == 35 {
-                try? await Task.sleep(for: .milliseconds(350))
-                if !Task.isCancelled { focused.wrappedValue = true }
-            }
+    }
+
+    private var suggestions: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 7) { choices.fixedSize() }
+            VStack(alignment: .leading, spacing: 7) { choices }
         }
-        .phoneCaptureReady(capture == 35 && focused.wrappedValue && chat.thread != nil ? capture : nil)
+    }
+
+    @ViewBuilder private var choices: some View {
+        ForEach(["What waits for me?", "What is stuck?"], id: \.self) { words in
+            Button { manager.suggest(words) } label: {
+                Text(words).phoneSans(15).foregroundStyle(PhoneColor.secondary)
+                    .padding(.horizontal, 16).frame(minHeight: 44)
+                    .overlay(Capsule().strokeBorder(PhoneColor.line2))
+            }.buttonStyle(.plain)
+        }
     }
 }

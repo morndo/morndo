@@ -18,6 +18,7 @@ struct PhoneTabs {
     var path: [Cockpit.DecisionId] = []
     private(set) var topRequest = 0
     var barVisible: Bool { path.isEmpty }
+    var showsManager: Bool { selected == .manager && path.isEmpty }
 
     mutating func select(_ tab: Tab) {
         if selected == tab { topRequest += 1 }
@@ -67,7 +68,7 @@ struct PhoneHome: View {
                     if tabs.barVisible {
                         VStack(spacing: 10) {
                             if workspace.manager.canWrite && (tabs.selected == .brief || tabs.selected == .manager) {
-                                PhoneComposer(manager: workspace.manager, focused: $writing, capture: session.captureScreen) {
+                                PhoneComposer(manager: workspace.manager, onManager: tabs.showsManager, focused: $writing, capture: session.captureScreen) {
                                     tabs.selected = .manager
                                 }
                             }
@@ -95,6 +96,10 @@ struct PhoneHome: View {
         .tint(PhoneColor.white)
         .transaction { transaction in
             if reduceMotion { transaction.animation = nil }
+        }
+        .onChange(of: tabs.showsManager, initial: true) {
+            let visible = tabs.showsManager
+            Task { await workspace.manager.setVisible(visible) }
         }
         .onChange(of: workspace.manager.canWrite) {
             if !workspace.manager.canWrite { writing = false }

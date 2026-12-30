@@ -30,6 +30,7 @@ final class ChatModel {
     /// The cursor of the oldest retained page, independent of the order the rows are drawn in.
     private(set) var nextCursor: String?
     private(set) var paging = false
+    private(set) var failedReceipt: Cockpit.Message?
     private(set) var sentMessage: Cockpit.MessageId?
     private struct SessionSend {
         let session: String
@@ -59,7 +60,10 @@ final class ChatModel {
 
     private let offersEngines: Bool
 
-    init(hub: any Hub, offersEngines: Bool = true) {
+    private let reloadAfterSend: Bool
+
+    init(hub: any Hub, offersEngines: Bool = true, reloadAfterSend: Bool = true) {
+        self.reloadAfterSend = reloadAfterSend
         self.offersEngines = offersEngines
         self.hub = hub
     }
@@ -324,7 +328,7 @@ final class ChatModel {
         } catch {
             if self.place == place { actionFailure = (error as? HubFailure)?.words() ?? "The hub cannot be reached." }
         }
-        if self.place == place { await load() }
+        if reloadAfterSend, self.place == place { await load() }
         return accepted
     }
 
@@ -407,6 +411,7 @@ final class ChatModel {
         defer { sending = false }
         actionFailure = nil
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        failedReceipt = nil
         let wentOut = draft
         let key = self.key
         let decision = changing
@@ -425,9 +430,10 @@ final class ChatModel {
                 sendAttempts[place.threadId] = nil
                 // A failed receipt is still a successful HTTP response. The phone
                 // keeps its single draft available for a retry from either tab.
-                if keepFailedDraft, result?.message?.delivery?.state == "failed" {
+                if keepFailedDraft, let row = result?.message, row.delivery?.state == "failed" {
+                    failedReceipt = row
                     actionFailure = "The message could not be sent."
-                    if self.place == place { await load() }
+                    if reloadAfterSend, self.place == place { await load() }
                     return false
                 }
             }
@@ -435,7 +441,7 @@ final class ChatModel {
             if self.place == place {
                 actionFailure = (error as? HubFailure).map { decision == nil ? $0.words() : $0.words(record: "decision") }
                     ?? "The hub cannot be reached."
-                await load()
+                if reloadAfterSend { await load() }
             }
             return false
         }
@@ -447,7 +453,7 @@ final class ChatModel {
             drafts[key] = String(now.dropFirst(wentOut.count)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         if self.place == place, changing == decision, decision != nil { changing = nil }
-        if self.place == place { await load(allowMissingDecisionThread: decision != nil) }
+        if reloadAfterSend, self.place == place { await load(allowMissingDecisionThread: decision != nil) }
         return true
     }
 }

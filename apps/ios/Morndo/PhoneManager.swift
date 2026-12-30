@@ -4,6 +4,11 @@ import SwiftUI
 final class PhoneManager {
     let chat: ChatModel
     private let hub: any Hub
+    private var draftFile: PhoneDraftFile?
+    private(set) var draftWarning: String?
+    private var visible = false
+    private var stale: FeedRouter.Views = [.manager, .thread]
+    private var reading = false
     // A retry names its original receipt, including when pressed on the Brief.
     private var failedDraft: Cockpit.Message?
     private var reference: Cockpit.ManagerRef?
@@ -32,9 +37,36 @@ final class PhoneManager {
         }
     }
 
-    init(hub: any Hub) {
+    init(hub: any Hub, draftFile: PhoneDraftFile? = nil) {
+        self.draftFile = draftFile
         self.hub = hub
-        chat = ChatModel(hub: hub, offersEngines: false)
+        chat = ChatModel(hub: hub, offersEngines: false, reloadAfterSend: false)
+    }
+
+    var draft: String {
+        get { chat.draft }
+        set {
+            chat.draft = newValue
+            saveDraft()
+        }
+    }
+
+    private func saveDraft() {
+        guard let draftFile else { return }
+        do {
+            try draftFile.save(chat.draft)
+            draftWarning = nil
+        } catch {
+            draftWarning = "This draft could not be saved on this phone."
+        }
+    }
+
+    func signOut() {
+        try? draftFile?.remove()
+        draftFile = nil
+        chat.draft = ""
+        failedDraft = nil
+        adopt(nil)
     }
 
     func adopt(_ next: Cockpit.ManagerRef?) {
@@ -45,21 +77,45 @@ final class PhoneManager {
         failure = nil
         if canWrite {
             chat.open(.manager)
+            stale = [.manager, .thread]
+            if let draftFile, chat.draft.isEmpty {
+                do {
+                    chat.draft = try draftFile.read()
+                } catch {
+                    draftWarning = "The saved draft could not be opened."
+                }
+            }
             atBottom = true
         }
     }
 
+    func setVisible(_ value: Bool) async {
+        visible = value
+        if visible { await refresh([]) }
+    }
+
+    // Consume a dirty bit only when its read starts. A feed event that
+    // arrives during the read then requests one further pass.
     func refresh(_ views: FeedRouter.Views) async {
-        guard canWrite else { return }
-        if views.contains(.manager) {
-            do {
-                view = try await hub.read(Cockpit.ManagerView.self, "/manager")
-                failure = nil
-            } catch {
-                failure = "Could not read the Manager’s page."
+        stale.formUnion(views.intersection([.manager, .thread]))
+        guard visible, canWrite, !reading else { return }
+        reading = true
+        defer { reading = false }
+        while visible && canWrite && !stale.isEmpty {
+            if stale.contains(.manager) {
+                stale.remove(.manager)
+                do {
+                    view = try await hub.read(Cockpit.ManagerView.self, "/manager")
+                    failure = nil
+                } catch {
+                    failure = "Could not read the Manager’s page."
+                }
+            }
+            if visible && canWrite && stale.contains(.thread) {
+                stale.remove(.thread)
+                await chat.load()
             }
         }
-        if canWrite && views.contains(.thread) { await chat.load() }
     }
 
     static func readsChat(_ body: Cockpit.FeedEventBody) -> Bool {
@@ -72,7 +128,7 @@ final class PhoneManager {
 
     func suggest(_ words: String) {
         guard canWrite, chat.draft.isEmpty else { return }
-        chat.draft = words
+        draft = words
         focusRequest += 1
     }
 
@@ -82,14 +138,16 @@ final class PhoneManager {
             return await retry(failedDraft)
         }
         let accepted = await chat.sendReporting(keepFailedDraft: true)
-        if !accepted, let id = chat.sentMessage {
-            failedDraft = chat.messages.first { $0.id == id && $0.delivery?.state == "failed" }
-        }
+        // The Brief has no loaded transcript. The command receipt itself
+        // identifies the row, even when the next read is still pending.
+        if let receipt = chat.failedReceipt { failedDraft = receipt }
         if accepted {
+            saveDraft()
             failedDraft = nil
             atBottom = true
             sentRequest += 1
         }
+        if accepted || chat.failedReceipt != nil { await refresh(.thread) }
         return accepted
     }
 
@@ -97,13 +155,18 @@ final class PhoneManager {
     func retry(_ row: Cockpit.Message) async -> Bool {
         guard canWrite, !chat.sending else { return false }
         let before = chat.draft
-        guard await chat.retryReporting(row) else { return false }
+        let accepted = await chat.retryReporting(row)
+        guard accepted else {
+            await refresh(.thread)
+            return false
+        }
         if failedDraft?.id == row.id {
             if chat.draft == before && before.trimmingCharacters(in: .whitespacesAndNewlines) == row.text {
-                chat.draft = ""
+                draft = ""
             }
             failedDraft = nil
         }
+        await refresh(.thread)
         return true
     }
 

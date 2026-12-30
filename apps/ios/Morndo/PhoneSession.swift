@@ -88,6 +88,7 @@ final class PhoneSession {
         let hub = SignedInHub(base: base, events: HubAuthEvents(
             signedOut: { [weak self] in
                 guard let self, self.generation == connected else { return }
+                self.workspace?.manager.signOut()
                 self.auth.ended(origin)
                 self.disconnect()
             },
@@ -97,11 +98,13 @@ final class PhoneSession {
             },
             identityChanged: { [weak self] pinned, presented in
                 guard let self, self.generation == connected else { return }
+                self.workspace?.manager.signOut()
                 self.auth.stopForIdentity(origin, pinned: pinned, presented: presented)
                 self.disconnect()
             }
         ))
-        let workspace = PhoneWorkspace(hub: hub)
+        let file = captureScreen == nil ? PhoneDraftFile(origin: origin.value) : nil
+        let workspace = PhoneWorkspace(hub: hub, draftFile: file)
         self.workspace = workspace
         await workspace.sceneChanged(phase)
         await auth.keepPin(from: base, origin: origin)
