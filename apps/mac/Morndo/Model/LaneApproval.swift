@@ -55,6 +55,10 @@ struct LaneQuestionDraft {
     private(set) var selections: [Int: Set<Int>] = [:]
     var other: [Int: String] = [:]
 
+    var hasUnsentInput: Bool {
+        selections.values.contains { !$0.isEmpty } || other.values.contains { !$0.isEmpty }
+    }
+
     mutating func toggle(_ choice: Int, at question: Int, multiple: Bool) {
         if multiple {
             if selections[question, default: []].remove(choice) == nil {

@@ -4,12 +4,8 @@ import Observation
 enum UpdateBusyReason: CaseIterable, Hashable {
     case unsentInput
     case sheet
-    case question
-    case upload
-    case recording
     case signIn
     case command
-    case unavailable
 }
 
 struct UpdateIdleState {

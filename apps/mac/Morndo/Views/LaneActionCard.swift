@@ -41,6 +41,7 @@ struct LaneActionCard: View {
         .font(Fonts.sans(Tokens.FontSize.fsUi))
         .frame(maxWidth: .infinity, alignment: .leading)
         .landmark("lane.card.\(action.actionId)", label: label)
+        .blocksIdleUpdate(editingResponse || questions.hasUnsentInput)
         .task(id: action) { await lane.fetch(action) }
     }
 

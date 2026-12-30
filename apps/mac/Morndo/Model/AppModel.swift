@@ -143,6 +143,7 @@ final class AppModel {
     private var linkRetry: Task<Void, Never>?
     private var linkExpiry: Task<Void, Never>?
     let updatePrompts = UpdatePrompts()
+    private let commandActivity = ActionKeys()
     private let linkNow: () -> Date
     private let linkRetryDelays: [Duration]
     /// The waits between the tries to tell a hub of a sign-out it has not heard; the last repeats.
@@ -216,30 +217,16 @@ final class AppModel {
         var reasons: Set<UpdateBusyReason> = []
         if chat.hasUnsentInput || !directionDraft.isEmpty || !comments.draft.isEmpty
             || decision?.questions.draft.isEmpty == false || (paletteOpen && !palette.query.isEmpty)
+            || lane?.hasUnsentInput == true || managerLane?.hasUnsentInput == true
             || keptDrafts.values.contains(where: { !$0.text.isEmpty }) {
             reasons.insert(.unsentInput)
         }
-        if addressSheetOpen || laneCloseConfirmation != nil || linkSheet != nil || cliSignIn != nil {
+        if addressSheetOpen || laneCloseConfirmation != nil || cliSignIn != nil || workspaceMenuOpen
+            || comments.box != nil || updatePrompts.isPresenting {
             reasons.insert(.sheet)
         }
-        if updatePrompts.isPresenting || directionSignIn != nil { reasons.insert(.question) }
-        if let decision {
-            switch decision.view?.state {
-            case .open: reasons.insert(.question)
-            case nil, .unknown: reasons.insert(.unavailable)
-            case .answered, .approved, .declined, .expired: break
-            }
-        }
-        if auth.hasActiveSignIn || cliSignIn != nil { reasons.insert(.signIn) }
-        if ActionKeys.hasCommandsInFlight || filingDirection || chat.sending || comments.sending
-            || palette.running || !closingLanes.isEmpty || themeSends > 0 || chatDockSends > 0 {
-            reasons.insert(.command)
-        }
-        if url(for: module) != nil, !needsSignIn, connection != .connected || sidebar.view == nil {
-            reasons.insert(.unavailable)
-        }
-        if let lane { reasons.formUnion(lane.updateBusyReasons) }
-        if let managerLane { reasons.formUnion(managerLane.updateBusyReasons) }
+        if auth.hasActiveSignIn { reasons.insert(.signIn) }
+        if commandActivity.hasCommandsInFlight { reasons.insert(.command) }
         return reasons
     }
 
@@ -703,7 +690,8 @@ final class AppModel {
             },
             identityChanged: { [weak self] pinned, presented in
                 self?.hubIdentityChanged(origin, session: session, pinned: pinned, presented: presented)
-            }
+            },
+            commandActivity: commandActivity
         )
     }
 

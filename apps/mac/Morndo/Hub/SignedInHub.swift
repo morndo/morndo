@@ -15,6 +15,7 @@ struct HubAuthEvents: Sendable {
     /// The hub did not prove the identity key this Mac pinned (S8a, H52): the pinned fingerprint and what it showed. The
     /// window stops, keeps the token and sends nothing more.
     var identityChanged: @MainActor @Sendable (_ pinned: String, _ presented: String) -> Void = { _, _ in }
+    var commandActivity = ActionKeys()
 }
 
 final class SignedInHub: Hub, @unchecked Sendable {
@@ -33,8 +34,8 @@ final class SignedInHub: Hub, @unchecked Sendable {
     func getLane(_ id: Cockpit.LaneId) async throws -> Data { try await watched { try await self.base.getLane(id) } }
 
     func act(_ command: Data, key: String) async throws -> Data {
-        ActionKeys.beginCommand()
-        defer { ActionKeys.endCommand() }
+        events.commandActivity.beginCommand()
+        defer { events.commandActivity.endCommand() }
         do {
             return try await watched { try await self.base.act(command, key: key) }
         } catch let failure as HubFailure where failure.needsStepUp {
@@ -128,8 +129,8 @@ struct SignedInLaneRelay: LaneRelay {
 
     private func withStepUp(_ method: String, byPerson: Bool, _ work: () async throws -> Data) async throws -> Data {
         let acting = byPerson && Self.personMade.contains(method)
-        if acting { ActionKeys.beginCommand() }
-        defer { if acting { ActionKeys.endCommand() } }
+        if acting { events.commandActivity.beginCommand() }
+        defer { if acting { events.commandActivity.endCommand() } }
         do {
             return try await watched(work)
         } catch SessionRelayError.StepUpRequired where acting {

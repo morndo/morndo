@@ -132,7 +132,7 @@ final class PaletteModel {
     private var canCloseLane = false
     /// Each topic's agents, as its page lists them (`TopicView.crew`); a topic the hub did not answer for has none.
     private var agents: [Cockpit.TopicId: [String]] = [:]
-    private(set) var running = false
+    private var running = false
 
     init(hub: any Hub, module: AppModel.Module = .gtm) {
         self.hub = hub
