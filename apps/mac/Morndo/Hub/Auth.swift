@@ -83,11 +83,12 @@ struct KeychainFailure: Error, Equatable {
 /// (`errSecMissingEntitlement` on an add); it then keeps the same item in the login keychain, which never synchronizes,
 /// where `kSecAttrAccessible` does not apply and the item's access list, not an access group, decides which app reads it.
 struct KeychainTokenStore: TokenStore {
-    /// The app's own service. The tests name their own.
+    /// The app's own service. The tests name their own. `scripts/release.py isolate` finds the Mac's two literals by
+    /// their exact lines, so a rehearsal never opens the real items.
     #if os(macOS)
     static let appService = "com.morndo.Morndo"
     #else
-    static let appService = "com.morndo.Morndo.ios"
+    static var appService: String { "com.morndo.Morndo.ios" }
     #endif
 
     let service: String
@@ -267,7 +268,11 @@ protocol PinStore: Sendable {
 /// and a lost token: only its own delete removes it, and the app never calls that for any of those.
 struct KeychainPinStore: PinStore {
     /// The app's own pin service. The tests name their own.
-    static let appService = KeychainTokenStore.appService + ".pin"
+    #if os(macOS)
+    static let appService = "com.morndo.Morndo.pin"
+    #else
+    static var appService: String { "com.morndo.Morndo.ios.pin" }
+    #endif
 
     let service: String
     private let backend: any KeychainBackend
