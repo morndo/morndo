@@ -310,6 +310,48 @@ test("a lease in flight cannot restart the schedule", async () => {
   await relay.tick();
   expect(peer.calls.filter((c) => c === "lease")).toHaveLength(1);
 });
+test("status distinguishes absent, eligible and already charged reports", async () => {
+  const { relay, peer, open } = await setup();
+  const asker = relay.rotate();
+  const status = () => hub.post("/api/agent/relay/status", { talk }, { authorization: "Bearer " + asker });
+  peer.page.rows = [];
+  peer.page.highest = 0;
+  await relay.tick();
+  const absent = await status();
+  expect(absent.status).toBe(200);
+  expect(await absent.json()).toEqual({ state: "none", report: false, called: false });
+  peer.page.rows = [row];
+  peer.page.highest = 1;
+  await relay.tick();
+  expect(await (await status()).json()).toEqual({ state: "none", report: true, called: false });
+  expect(relay.may(talk, "call")).toBe(true);
+  expect(open().status(talk)).toEqual({ state: "none", report: true, called: true });
+});
+
+test("a call before the first report read spends nothing", async () => {
+  const { relay, peer } = await setup();
+  peer.page.rows = [];
+  peer.page.highest = 0;
+  await relay.tick();
+  expect(relay.may(talk, "call")).toBe(false);
+  expect(hub.store.db.prepare("SELECT count(*) FROM relay_calls").pluck().get()).toBe(0);
+  peer.page.rows = [row];
+  peer.page.highest = 1;
+  await relay.tick();
+  expect(relay.may(talk, "call")).toBe(true);
+});
+
+test.each([
+  { body: {} }, { time: now + 1801, id: "2027-02-01/am/report" },
+])("unreadable or late reports cannot receive a call (%j)", async (change) => {
+  const { relay, peer, advance } = await setup();
+  advance(1801);
+  peer.page.rows = [{ ...row, ...change }];
+  await relay.tick();
+  expect(relay.may(talk, "call")).toBe(false);
+  expect(relay.status(talk)).toEqual({ state: "none", report: false, called: false });
+});
+
 test("each call is charged before returning, across service reconstruction", async () => {
   const { relay, open, peer, advance } = await setup();
   await relay.tick();
@@ -318,11 +360,15 @@ test("each call is charged before returning, across service reconstruction", asy
   await restarted.tick();
   expect(restarted.may(talk, "call")).toBe(false);
   advance(8 * 3600);
+  peer.page.rows.push({ ...row, id: "2027-02-01/pm/report", row: 2, mark: mark(2), time: now + 8 * 3600 });
+  peer.page.highest = 2;
   await relay.tick();
   expect(relay.may(talk.replace("am", "pm"), "call")).toBe(true);
   expect(hub.store.db.prepare("SELECT count(*) FROM relay_calls").pluck().get()).toBe(2);
   expect(relay.may(talk.replace("am", "pm"), "call")).toBe(false);
   advance(16 * 3600);
+  peer.page.rows.push({ ...row, id: "2027-02-02/am/report", row: 3, mark: mark(3), time: now + 24 * 3600 });
+  peer.page.highest = 3;
   await relay.tick();
   expect(relay.may("2027-02-02/am", "call")).toBe(true);
   expect(peer.calls).toContain("read");
@@ -661,7 +707,7 @@ test.each([
   expect(again.view().talks).toHaveLength(1);
   expect(again.view().talks[0]?.question).toBeUndefined();
   expect(again.view().talks[0]?.report?.body).toEqual(body);
-  expect(() => again.status(talk)).toThrow();
+  expect(again.status(talk)).toEqual({ state: "none", report: true, called: false });
   expect(again.may(talk, "fetch")).toBe(true);
   expect(afters).toContain(0);
   advance(8 * 3600);
