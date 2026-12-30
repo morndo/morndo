@@ -108,6 +108,7 @@ describe("the last Examples section", () => {
 
   it("explains where a stray figure belongs", () => {
     const pair = ["Today:", fenced("A"), "Figure: 2", "After:", fenced("B"), "Figure: 3"].join("\n");
+    expect(read(pair.replace("Figure: 3", "Figure: 3 | a | b")).problems[0]?.text).toContain("Figure: value | note");
     for (const body of ["Figure: 1\n" + pair, pair + "\nFigure: 4"]) {
       expect(read(body).problems[0]?.text).toMatch(/Figure:.*Today:.*After:/);
     }
