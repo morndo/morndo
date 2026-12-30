@@ -69,6 +69,11 @@ const states = [
   ],
   ["damaged", { ...base, talks: [{ talk, report: { time, unreadable: true } }] }, "Unreadable"],
   ["review", base, "Send"],
+  [
+    "money",
+    { ...base, talks: [{ ...waiting, pending: { ...pending, state: "dropped", reason: "asks_for_money" } }] },
+    "asks_for_money",
+  ],
   ["approved", { ...base, talks: [{ ...waiting, pending: { ...pending, state: "approved" } }] }, "Approved until"],
   ["fetched", { ...base, talks: [{ talk, report, question: full.question }] }, "Waiting for the answer"],
   ["rated", { ...base, talks: [{ ...full, useful: true }] }, "Not useful"],
@@ -99,6 +104,16 @@ for (const [id, state, needle] of states)
     try {
       await page.getByText(needle, { exact: false }).first().waitFor();
       expect(await page.locator("body").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      if (id === "review") {
+        const stamp = await page
+          .getByRole("region", { name: "Report from Grok", exact: true })
+          .locator("p")
+          .first()
+          .innerText();
+        expect(stamp).toMatch(/08:00 · Fetched .*08:00$/);
+        expect(stamp).not.toMatch(/\d\d:\d\d:\d\d/);
+      }
+      if (id === "money") expect(await page.getByRole("button", { name: "Send", exact: true }).count()).toBe(0);
       if (process.env.RELAY_CAPTURES)
         await page.screenshot({ path: join(process.env.RELAY_CAPTURES, id + ".png"), fullPage: true });
     } finally {

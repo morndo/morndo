@@ -408,3 +408,166 @@ test("wire rejects malformed, oversize and slow replies", async () => {
   });
   await expect(relayRequest("https://relay.example", fakeFetch)("read", {} as Envelope)).rejects.toThrow();
 });
+
+const payment = "Bitte die Rechnung bezahlen.";
+const denied = { state: "dropped", reason: "asks_for_money" };
+test("the asker gets a durable refusal before a money request can wait", async () => {
+  const { relay, open } = await setup();
+  await relay.tick();
+  const token = relay.rotate();
+  const agent = (op: string) =>
+    hub.post(
+      "/api/agent/relay/" + op,
+      { talk, question: { ...free, text: payment } },
+      { authorization: "Bearer " + token },
+    );
+  const submitted = await agent("submit");
+  expect(await submitted.json()).toEqual(denied);
+  expect(await (await agent("status")).json()).toEqual(denied);
+  expect(relay.view().talks[0]?.pending).toMatchObject(denied);
+  expect(open().status(talk)).toEqual(denied);
+  expect(() => relay.tap({ ...tap, hash: sha(payment), action: "send" })).toThrow();
+});
+test("a question saved by an earlier build is screened again at signature time", async () => {
+  const { relay, open, owner } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  const store = relayStore(hub.store.db);
+  store.change(now, (h) => {
+    const q = h.talks.get(talk)!.pending!;
+    q.form = { ...free, class: "free", text: payment };
+    q.hash = sha(payment);
+  });
+  const restarted = open();
+  await restarted.tick();
+  const send = await owner("tap", { ...tap, hash: sha(payment), action: "send" });
+  expect(send.status).toBe(409);
+  expect(await send.json()).toEqual({ error: "asks_for_money" });
+  expect(restarted.status(talk)).toEqual(denied);
+  expect(restarted.view().talks[0]?.pending).toMatchObject(denied);
+});
+test("a list question still signs for the correct post", async () => {
+  const { relay, peer } = await setup();
+  await relay.tick();
+  relay.submit(talk, list);
+  const p = relay.view().talks[0]!.pending!;
+  relay.tap({ ...tap, hash: p.hash, action: "send" });
+  const signed = parse("relay-approve/1", relay.status(talk).approval!, peer.work.publicKey);
+  expect(signed).toMatchObject({ post: "1", item: "1", text_sha256: sha(p.text) });
+});
+
+test("no independent row table to collide with a replacement cursor", async () => {
+  await setup();
+  expect(hub.store.db.prepare("SELECT name FROM sqlite_master WHERE name='relay_rows'").get()).toBeUndefined();
+});
+
+test.each(["open replacement", "closed replacement", "closed rollback"])(
+  "%s skips the restored database, then accepts a fresh talk",
+  async (scenario) => {
+    const { relay, peer, open, advance } = await setup();
+    const running = scenario.startsWith("open");
+    const restored = scenario.endsWith("rollback");
+    peer.page.highest = 500;
+    peer.page.rows.push({ ...row, event: "unknown", row: 500, mark: mark(5) });
+    peer.reply.mockResolvedValueOnce(peer.page);
+    await relay.tick();
+    if (!running) {
+      relay.stop("owner");
+      await relay.tick();
+    }
+    expect(relay.view().cursor).toBe(500);
+    peer.calls.length = 0;
+    const next = "2027-02-01/pm";
+    const skipped = { ...row, body: { ...body, summary: "Skip this restored copy" } };
+    skipped.hash = report(skipped.body).hash;
+    const questionBody = question(free, 1);
+    const stale = {
+      ...row,
+      id: talk + "/question",
+      kind: "question",
+      from: "asker",
+      body: questionBody.body,
+      hash: questionBody.hash,
+    };
+    const rows: unknown[] = restored ? [skipped, { ...stale, row: 2, mark: mark(2) }] : [];
+    peer.page.stop = 1;
+    peer.page.state = running ? "open" : "closed";
+    const afters: number[] = [];
+    const leases: number[] = [];
+    const push = (event: object) =>
+      rows.push({ ...event, row: rows.length + 1, time: now, mark: mark(rows.length + 1) });
+    peer.reply.mockImplementation(async (op, v) => {
+      if (op === "lease") {
+        leases.push(Number(v.seen));
+        if (Number(v.seen) === 500) {
+          peer.page.state = "closed";
+          return { error: "old_state" };
+        }
+        return { lease_end: Number(v.until) };
+      }
+      if (op === "stop") {
+        peer.page.stop = Number(v.stop);
+        peer.page.state = "closed";
+        push({ event: "stopped", stop: peer.page.stop });
+        return { changed: true, stop: peer.page.stop };
+      }
+      const after = Number(v.after);
+      afters.push(after);
+      return {
+        ...peer.page,
+        highest: rows.length,
+        after_mark: after > rows.length ? null : after ? mark(after) : zero,
+        rows: rows.slice(after, after + 1),
+      };
+    });
+    await relay.tick();
+    await relay.tick();
+    expect(relay.view()).toMatchObject({ old: true, cursor: 500 });
+    expect(leases).toEqual(running ? [500] : []);
+    expect(afters).not.toContain(0);
+    relay.stop("owner");
+    await relay.tick();
+    await relay.tick();
+    const fence = relay.view().stop;
+    const start = parse("relay-start/1", relay.start(fence), peer.stop.publicKey);
+    expect(start.stop).toBe(String(peer.page.stop));
+    peer.page.state = "open";
+    push({ event: "key" });
+    push(stale);
+    await relay.tick();
+    expect(relay.view()).toMatchObject({ recover: true, cursor: 500 });
+    await relay.tick();
+    expect(relay.view()).toMatchObject({ recover: true, cursor: 0, mark: zero });
+    const again = open();
+    for (let i = 0; i < rows.length; i++) {
+      expect(again.may(talk, "fetch")).toBe(false);
+      await again.tick();
+      expect(again.view().cursor).toBe(i + 1);
+    }
+    expect(leases.at(-1)).toBe(rows.length);
+    expect(again.view().talks).toHaveLength(1);
+    expect(again.view().talks[0]?.question).toBeUndefined();
+    expect(again.view().talks[0]?.report?.body).toEqual(body);
+    expect(() => again.status(talk)).toThrow();
+    expect(again.may(talk, "fetch")).toBe(true);
+    advance(8 * 3600);
+    const fresh = { ...row, id: next + "/report" };
+    push(fresh);
+    await again.tick();
+    expect(again.submit(next, free)).toEqual({ state: "waiting" });
+    again.tap({ ...tap, talk: next, stop: fence, action: "send" });
+    expect(again.status(next).approval).toBeDefined();
+    const a = answer({ text: "The last change was a label." });
+    push({ ...stale, id: next + "/question" });
+    push({ event: "fetched", id: next + "/question", by: "grok" });
+    push({ ...row, id: next + "/answer", kind: "answer", body: a.body, hash: a.hash });
+    for (let i = 0; i < 3; i++) await again.tick();
+    expect(again.view().talks[0]).toMatchObject({
+      talk: next,
+      report: { body },
+      question: { body: questionBody.body },
+      answer: { body: a.body },
+    });
+    expect(JSON.stringify(again.view())).not.toContain("Skip this restored copy");
+  },
+);
