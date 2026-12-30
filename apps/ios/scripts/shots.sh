@@ -28,7 +28,8 @@ xcrun simctl ui "$device" appearance dark
 xcrun simctl install "$device" "$derived/Build/Products/Debug-iphonesimulator/Morndo.app"
 container=$(xcrun simctl get_app_container "$device" "$bundle_id" data)
 
-for screen in 1 2 3 4; do
+# A new simulator shows a system notice over the first launch.
+for screen in 2 3 4 1; do
     xcrun simctl terminate "$device" "$bundle_id" 2>/dev/null || :
     marker="$container/tmp/phone-capture-$screen"
     rm -f "$marker"
