@@ -338,3 +338,73 @@ text or a command is still waiting for a reply.
 The feed URL and public key default to empty. Debug and test launches skip the
 updater and its menu item. Xcode's ad-hoc builds load Sparkle with plain signing.
 Published builds use Developer ID signing with the hardened runtime.
+
+### Rehearse locally
+
+Use an Apple silicon Mac with the build tools above, Python 3.9 or newer and OpenSSL 3 or newer on PATH.
+Run the script from a checkout at the commit to rehearse. Give it a dedicated, private work folder outside the checkout.
+Seed `SourcePackages` from a local Xcode build of this project with its checkouts, package state and Sparkle artifacts.
+Cargo needs the locked dependencies in its local cache. The rehearsal uses offline Cargo and skips Swift package updates.
+
+```sh
+release=apps/mac/scripts/release.sh
+work=$(mktemp -d)
+ditto "$cachedDerivedData/SourcePackages" "$work/SourcePackages"
+"$release" rehearse "$work"
+```
+
+The script builds two arm64 Release apps, signs them ad hoc and prints a start command. It serves only
+`$work/www` on 127.0.0.1. The copied app in `$work/source` has the bundle identifier
+`com.morndo.Morndo.rehearsal`. Its standard defaults therefore give it its own window state and both hub
+addresses (`App/Store.swift`, `Model/AppModel.swift`). The copy drops the defaults-suite override and URL handler.
+`Hub/Auth.swift` supplies separate token and pin services. `App/MorndoApp.swift` derives pending sign-outs from
+the token service. The loopback networking exception lives in the copied plist.
+
+Before accepting the good update, try the two failures. Copy `www/changed.xml` over `www/appcast.xml` and start
+N with the printed command. Use **Check for Updates**. It must reject the one-byte feed edit. Repeat with
+`www/wrong.xml`. The feed should verify and the download must fail verification before extraction.
+Restore `www/good.xml` as `www/appcast.xml`. Check again and choose **Restart to Update** when ready.
+Confirm the installed build rose by one. Sparkle replaces N in place, so keep a copy of N for another run.
+Stop the server with `kill "$(cat "$work/server.pid")"` and remove `$work/server.pid` before repeating.
+
+### Publish a Mac build
+
+Use a fresh work folder per release. Refresh `origin/main` before building. The clean commit must be on that
+branch. `build --allow-off-main` (flag after the folder) permits a branch build for practice. The source snapshot,
+Cargo output, Xcode project, packages, DerivedData, logs and release files live under the work folder.
+The script uses the version in the root `package.json` and the matching section in `CHANGELOG.md`.
+
+Set `SPARKLE_ACCOUNT` to the name of the existing Sparkle account in the login Keychain for build and pack,
+`DEVELOPER_ID` to the full Developer ID Application identity name for sign, and `NOTARY_PROFILE` to the name
+saved by `notarytool store-credentials` for notarize. Build looks up the public value with Sparkle's
+`generate_keys --account … -p`. Pack uses the matching `sign_update` from the resolved Sparkle package.
+Git and gh need access to the repository for the remote steps.
+
+```sh
+release=apps/mac/scripts/release.sh
+work=$(mktemp -d)
+"$release" build "$work"
+"$release" sign "$work"
+"$release" notarize "$work"
+"$release" pack "$work"
+"$release" publish "$work"
+```
+
+Review `notes.md`, the target commit, build and download address. To publish, run
+`"$release" publish "$work" --yes`. The zip goes into the immutable release before it goes public.
+After the public download matches the packed SHA-256, the script pushes a single-file commit to
+`mac-feed`. If interrupted, repeat publish with the same folder and flag. Keep the packed bytes for retries.
+If another publisher advanced the feed, pack again against its new history. Each build number must exceed
+every earlier item. New versions use tags like `mac-build-10000` and explicitly set `--latest=false`.
+
+The server paths select their releases independently.
+
+- `install.sh` downloads from `releases/download/v$MORNDO_RELEASE_VERSION`.
+- `apps/updater/src/cli.ts` and `adapters/feed-https.ts` read signed channel JSON from GitHub Pages.
+- `scripts/release/check-signing-feed.sh` downloads the manifest from `v$VERSION` and checks its URL.
+- `.github/workflows/release.yml` runs on pushes to main and takes its tag from the root Node release in
+  `release-please-config.json`. Its build and feed jobs use that output.
+
+Run `python3 apps/mac/scripts/release_test.py` for the offline tests. Signing follows
+[Sparkle's manual signing order](https://sparkle-project.org/documentation/sandboxing/).
+The feed uses [Sparkle's signed update format](https://sparkle-project.org/documentation/publishing/).
