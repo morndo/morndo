@@ -101,8 +101,7 @@ function watchNotifications(svc: EscalationService) {
       savePushSubscription: () => {}, deletePushSubscription: () => false, record: () => {},
     },
   });
-  const { items, ledger } = svc.board();
-  notifications.board(items, ledger.configured && !ledger.ok);
+  notifications.board(svc.board().items);
   const unsubscribe = svc.subscribe(board => notifications.board(board.items));
   return {
     send,
@@ -130,43 +129,69 @@ const sampleUnreadable = {
 };
 
 describe("button asks during a list outage", () => {
-  it.each([
-    { when: "arriving during an outage", restart: false, closed: false },
-    { when: "seen on restart without stored state", restart: true, closed: true },
-  ])("shows and notifies a button ask $when", async ({ restart, closed }) => {
+  it("shows and notifies a button ask arriving during an outage", async () => {
     writeFileSync(ledgerPath, JSON.stringify({ needsYou: [] }));
     manager = [];
-    if (restart) {
-      await start();
-      rmSync(ledgerPath);
-      reopenStore();
-      manager = [sampleAsk];
-    }
     const svc = await start();
     const notices = watchNotifications(svc);
     try {
-      if (!restart) {
-        writeFileSync(ledgerPath, "{ half-written");
-        svc.poll();
-        manager = [sampleAsk];
-        svc.poll();
-      }
+      writeFileSync(ledgerPath, "{ half-written");
+      svc.poll();
+      manager = [sampleAsk];
+      svc.poll();
       expect(svc.board().ledger.ok).toBe(false);
       expect.soft(item(svc, "ny-9")).toMatchObject(sampleUnreadable);
       await notices.flush();
       expect.soft(notices.send).toHaveBeenCalledTimes(1);
 
-      writeFileSync(ledgerPath, JSON.stringify(closed
-        ? { needsYouClosed: [{ ...sampleListItem, resolution: "Blue was chosen." }] }
-        : { needsYou: [sampleListItem] }));
+      writeFileSync(ledgerPath, JSON.stringify({ needsYou: [sampleListItem] }));
       svc.poll();
       expect(svc.board().ledger.ok).toBe(true);
-      expect(item(svc, "ny-9")).toMatchObject({
-        title: sampleListItem.question, status: closed ? "settled" : "open", source: closed ? "settled" : "open",
-        ...(closed ? { resolution: "Blue was chosen." } : {}),
-      });
+      expect(item(svc, "ny-9")).toMatchObject({ title: sampleListItem.question, status: "open", source: "open" });
       await notices.flush();
       expect(notices.send).toHaveBeenCalledTimes(1);
+    } finally {
+      notices.stop();
+    }
+  });
+
+  it.each([
+    { history: "without a tap", tapped: false },
+    { history: "with a tap", tapped: true },
+  ])("restores a button ask $history silently on restart during an outage", async ({ tapped }) => {
+    const sampleTap: Message = {
+      id: "p9", at: T0 + 1000, author: { kind: "principal", name: "You" }, kind: "text", text: "[tap ny-9] blue (Blue)",
+    };
+    const list = JSON.stringify({ needsYou: [sampleListItem] });
+    writeFileSync(ledgerPath, list);
+    manager = tapped ? [sampleAsk, sampleTap] : [sampleAsk];
+    clock = T0 + 60_000;
+    await start();
+    expect(store.decisions()).toEqual([]);
+    rmSync(ledgerPath);
+    reopenStore();
+
+    const svc = await start();
+    const notices = watchNotifications(svc);
+    try {
+      expect(svc.board().ledger.ok).toBe(false);
+      expect.soft(item(svc, "ny-9")).toMatchObject(tapped ? {
+        id: "ny-9", source: "unreadable", status: "answered",
+        decision: { choice: { key: "blue", label: "Blue" }, at: sampleTap.at, via: "elsewhere" },
+      } : sampleUnreadable);
+      await notices.flush();
+      expect.soft(notices.send).not.toHaveBeenCalled();
+
+      writeFileSync(ledgerPath, tapped
+        ? JSON.stringify({ needsYouClosed: [{ ...sampleListItem, resolution: "Blue was chosen." }] })
+        : list);
+      svc.poll();
+      expect(svc.board().ledger.ok).toBe(true);
+      expect(item(svc, "ny-9")).toMatchObject(tapped
+        ? { title: sampleListItem.question, status: "settled", source: "settled", resolution: "Blue was chosen." }
+        : { title: sampleListItem.question, status: "open", source: "open" });
+      await notices.flush();
+      expect(notices.send).not.toHaveBeenCalled();
     } finally {
       notices.stop();
     }
@@ -716,7 +741,7 @@ The shop gives the slot away.
         expect.soft(item(svc, sampleListItem.id)).toMatchObject(sampleUnreadable);
         notices = watchNotifications(svc);
         await notices.flush();
-        expect.soft(notices.send).toHaveBeenCalledTimes(1);
+        expect.soft(notices.send).not.toHaveBeenCalled();
       } else {
         svc.poll();
         expect(svc.board().items).toEqual(before.map(({ canUndo: _canUndo, ...ask }) => ({
@@ -735,7 +760,7 @@ The shop gives the slot away.
       if (notices) {
         expect(item(svc, sampleListItem.id)).toMatchObject({ title: sampleListItem.question, source: "open", status: "open" });
         await notices.flush();
-        expect(notices.send).toHaveBeenCalledTimes(1);
+        expect(notices.send).not.toHaveBeenCalled();
         notices.stop();
         notices = undefined;
       }

@@ -76,11 +76,10 @@ export class NotificationService {
   }
   subscribed(endpointId: string) { return this.#store.pushSubscriptions().some(s => s.endpointId === endpointId); }
 
-  // The board, whole, each time it changes. The first board seeds what already waits. When the first list read
-  // failed, button asks shown as unreadable start waiting like new Decisions.
-  board(items: readonly { id: string; status: string; need: string; source?: string }[], ledgerUnreadable = false) {
-    const waiting = items.filter(i => i.status === "open" && i.need === "decision");
-    const now = new Set(waiting.map(i => i.id));
+  // The board, whole, each time it changes. A Decision id not seen before starts waiting; the first board only tells
+  // what already waits (a restart raises nothing).
+  board(items: readonly { id: string; status: string; need: string }[]) {
+    const now = new Set(items.filter(i => i.status === "open" && i.need === "decision").map(i => i.id));
     const previous = this.#waiting;
     this.#waiting = now;
     for (const id of [...this.#since.keys()]) {          // one that stopped waiting loses its stretch and its timer
@@ -88,10 +87,8 @@ export class NotificationService {
       this.#since.delete(id);
       this.#unsettle(id);
     }
-    const fresh = previous === null
-      ? waiting.filter(i => ledgerUnreadable && i.source === "unreadable").map(i => i.id)
-      : [...now].filter(id => !previous.has(id));
-    if (previous === null) for (const id of now) this.#since.set(id, this.#now());
+    const fresh = previous === null ? [] : [...now].filter(id => !previous.has(id));
+    if (previous === null) for (const id of now) this.#since.set(id, this.#now());   // waiting at start: never raises
     for (const id of fresh) {
       const at = this.#now();
       this.#since.set(id, at);

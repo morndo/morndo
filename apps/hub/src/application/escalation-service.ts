@@ -712,7 +712,7 @@ export class EscalationService {
         };
         if (filed.closed) source = { kind: "settled", resolution: filed.closed.resolution, at: filed.closed.at };
       }
-      out.push({ ask: shown, source, answered: listUnreadable || filedTask ? null : this.#ownTapOf(shown, taps.get(id) ?? null) });
+      out.push({ ask: shown, source, answered: filedTask ? null : this.#ownTapOf(shown, taps.get(id) ?? null) });
     }
     return out;
   }

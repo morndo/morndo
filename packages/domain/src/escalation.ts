@@ -304,6 +304,8 @@ export class Escalations {
 
     if (!e.decision && s.answered && s.answered.at >= e.askedAt) {
       e.decision = { choice: { kind: "option", key: s.answered.key, label: s.answered.label }, at: s.answered.at, via: "elsewhere", endpointId: null, sessionId: null };
+      // On first sight the tap is enough to show the ask as answered, even when the list cannot be read.
+      if (!known && s.source.kind === "unreadable") e.status = "answered";
     }
 
     if (s.source.kind === "settled") {
@@ -311,7 +313,7 @@ export class Escalations {
       e.resolution = s.source.resolution;
       return;
     }
-    if (s.source.kind === "unreadable") return;          // keep the status we had
+    if (s.source.kind === "unreadable") return;          // the list cannot change its status
     if (s.source.kind === "missing" && e.tracking === "hub") {
       // E14: a missing sighting is not a withdrawal, but time still ends an ask that is open and undecided: it
       // expires at its due's TTL, as the sweep and refusal() already say, so the card never looks answerable past
