@@ -6,17 +6,14 @@
 // lane under.
 import { readFile } from "node:fs/promises";
 import { argvWantsVersion, exitAfterOutput, buildLabel, quietBrokenPipe, agentSettingsIo, withAgentSettings } from "@morndo/service-kit";
-import { run, runsOffline } from "./cli.ts";
+import { parseArgs, run, runsOffline } from "./cli.ts";
+import { USAGE_HOOK_MS, usageHook } from "./usage-hook.ts";
 
 quietBrokenPipe();
 if (argvWantsVersion(process.argv)) {
   process.stdout.write(`${buildLabel()}\n`);
   process.exit(0);
 }
-
-// help and prompt print text and need no settings; the other commands read the hub address and the token (not the node).
-const settings = agentSettingsIo(process.env);
-const env = runsOffline(process.argv.slice(2)) ? process.env : await withAgentSettings(process.env, settings, { skip: ["node"] });
 
 async function readInput(path: string): Promise<string> {
   if (path !== "-") return readFile(path, "utf8");
@@ -25,10 +22,29 @@ async function readInput(path: string): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-const code = await run(process.argv.slice(2), env, {
-  fetch, lane: settings.lane, readFile: readInput,
-  out: line => process.stdout.write(`${line}\n`),
-  err: line => process.stderr.write(`${line}\n`),
-});
+const args = process.argv.slice(2);
+const { positional, flags } = parseArgs(args, ["hook", "json"]);
+let code = 0;
+if (positional[0] === "usage" && flags.hook === true && flags.help !== true) {
+  const controller = new AbortController();
+  // The hard deadline also covers stdin and settings, including a stalled tmux lookup.
+  const timer = setTimeout(() => { controller.abort(); process.exit(0); }, Math.max(1, USAGE_HOOK_MS - performance.now()));
+  try {
+    const expired = () => performance.now() >= USAGE_HOOK_MS;
+    const line = await usageHook(process.env, () => readInput("-"), controller.signal, expired);
+    if (line && !expired()) process.stdout.write(`${line}\n`);
+  } catch {
+    // Hook errors are silent so Claude Code can always proceed with the prompt.
+  } finally { clearTimeout(timer); }
+} else {
+  // help and prompt print text without settings; the other commands read the hub address and token.
+  const settings = agentSettingsIo(process.env);
+  const env = runsOffline(args) ? process.env : await withAgentSettings(process.env, settings, { skip: ["node"] });
+  code = await run(args, env, {
+    fetch, lane: settings.lane, readFile: readInput,
+    out: line => process.stdout.write(`${line}\n`),
+    err: line => process.stderr.write(`${line}\n`),
+  });
+}
 // Leave once the output is out (a pipe drains first, none is waited for after it); see service-kit's exit-after-output.ts.
 await exitAfterOutput(code);

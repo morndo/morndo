@@ -78,7 +78,7 @@ import { BRIEF_TEMPLATE } from "./brief-template.ts";
 import { bridgeDesktop } from "./rfb.ts";
 import { servingHeaders, type Files } from "./files.ts";
 import type { Inbox } from "./uploads.ts";
-import { MAX_UPLOAD_BYTES, unreachable, workerId } from "@morndo/domain";
+import { LANE_NAME, MAX_UPLOAD_BYTES, unreachable, workerId } from "@morndo/domain";
 import {
   AnswerBody, AppPairVerifyBody, AppStepUpBody, AppStepUpVerifyBody, AppTokenBody, BoardActionBody, BoardCreateBody, CancelBody, ClientFeedFrames, ClientTerminalFrames, EnginesSaveBody, IdentityProveBody,
   LinkDecisionBody, LIMITS as PROTO_LIMITS, MemoryInvalidateBody, MemoryRememberBody, NarrowCommand, PairCheckBody, PairOptionsBody, PasskeyVerifyBody, PolicyBody, PriorityCommand, PushSubscriptionBody,
@@ -904,6 +904,16 @@ export function startHttp(p: {
       return json(res, 200, { ok: true });
     }
     if (path.startsWith("/api/agent/decisions")) return agentDecisions(req, res, path, method, who.actor);
+    if (path === "/api/agent/usage/mine" && method === "GET") {
+      // This read uses the lane header for both roles. Board actions use the manager's fixed actor name.
+      const lane = req.headers["x-morndo-lane"]?.toString().trim();
+      if (!lane) return json(res, 400, { error: "lane_needed" });
+      if (!LANE_NAME.test(lane)) return json(res, 400, { error: "bad_name" });
+      if (!p.usage) return json(res, 404, { error: "usage_off" });
+      const account = req.headers["x-morndo-account"];
+      const session = req.headers["x-morndo-session"];
+      return json(res, 200, p.usage.mine(lane, typeof account === "string" ? account : null, typeof session === "string" ? session : null));
+    }
     // A job grant (ADR-0017 §6). The body names the lane, the class and a directory hash. It has no command.
     if (path === "/api/agent/jobs/grant" && method === "POST") {
       const body = await readJson(req);

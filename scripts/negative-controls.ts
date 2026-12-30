@@ -5754,6 +5754,15 @@ export const CONTROLS: Control[] = [
   { id: "t805-sweep-unchanged-gate", task: "T-805", file: "apps/hub/src/application/board-inbox.ts",
     find: `    if (this.#sentAt !== null && list === this.#lastList && now - this.#sentAt < this.#repeatMs) return { sent: false, items: count };\n`, replace: ``,
     run: ["apps/hub/test/merged-sweep.test.ts"], expect: "to deeply equal { sent: false, items: 1 }" },
+  // ---- Lane usage (ADR-0016): the lane record is authoritative and an old cycle cannot supply a number.
+  { id: "lane-usage-header-overrides-record", task: "agent-usage", file: "apps/hub/src/application/usage-service.ts",
+    find: `const hookAccount = laneRecords.length === 0 && matching.length === 0 && node !== "" && header`,
+    replace: `const hookAccount = matching.length === 0 && node !== "" && header`,
+    run: ["apps/hub/test/usage-mine.test.ts"], expect: "the lane record must win over the header" },
+  { id: "lane-usage-expired-window", task: "agent-usage", file: "packages/domain/src/usage.ts",
+    find: `const keep = <W extends UsageWindow>(w: W | null, now: number): W | null => (w && (w.resetsAt === null || w.resetsAt > now) ? w : null);`,
+    replace: `const keep = <W extends UsageWindow>(w: W | null, _now: number): W | null => w;`,
+    run: ["apps/hub/test/usage-mine.test.ts"], expect: "a passed renewal must hide the old percentage" },
 ];
 
 // ---- the runner

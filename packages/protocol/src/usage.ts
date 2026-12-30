@@ -12,6 +12,19 @@ const pctIn = () => orElse(z.nullable(z.number().check(z.gte(0), z.lte(101))), n
 const pctOut = () => z.number().check(z.gte(0), z.lte(100));
 const orElse = z.catch;
 
+// Agent read model. Times are epoch milliseconds and unknown windows have no percentage or level.
+const LaneUsageWindow = z.object({
+  title: text().check(z.regex(/^(?:5-hour|Weekly|Spend|Limit [1-9]\d*)$/)),
+  leftPercent: z.nullable(pctOut()), renewsAt: z.nullable(num()),
+  level: z.nullable(z.enum(["ok", "warning", "critical"])),
+});
+export const LaneUsage = z.object({
+  known: z.boolean(), reason: z.exactOptional(z.enum(["no_account", "ambiguous"])),
+  measuredAt: z.nullable(num()), stale: z.boolean(), windows: z.array(LaneUsageWindow),
+  backAt: z.exactOptional(z.nullable(num())),
+});
+export type LaneUsage = z.output<typeof LaneUsage>;
+
 // What a status line receives on stdin (code.claude.com/docs/en/statusline, read 2026-10-09), the parts the hub keeps:
 // the session, the model, the context used, and the rate-limit windows, each independently absent. `resets_at` is
 // epoch seconds there. Anything else is dropped (looseObject keeps unknown keys, the hub reads only these).

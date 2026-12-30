@@ -120,6 +120,8 @@ what is waiting. The principal reads it instead of asking you, so keep it true a
 - Talk through comments on the task (`morndo-board comment T-12 "…"`), short, one fact per line, so the record
   stands on its own. Never put secrets in a title, a description or a comment.
 - If the principal asks what is going on, answer from `morndo-board list`, in the board's words, with the keys.
+- Check your account's remaining usage with `morndo-board usage`. At 25% left or less, finish your current step before starting a big one.
+  At 10% left or less, write down where you stopped, say so, and start nothing new. Never change accounts on your own.
 <!-- /prompt:manager -->
 
 ## For a worker lane
@@ -160,6 +162,8 @@ your turns. The principal reads the board instead of asking you.
 - Keep the task's comments as your log: `morndo-board comment T-12 "<one fact>"` for a finding, a decision you
   made, a thing the manager must know, what you ran and its result. Short, one fact per line. Never a secret.
 - If you need to stop work on a task without finishing: `morndo-board todo T-12` and a comment on where it stands.
+- Check your account's remaining usage with `morndo-board usage`. At 25% left or less, finish your current step before starting a big one.
+  At 10% left or less, write down where you stopped, say so, and start nothing new. Never change accounts on your own.
 <!-- /prompt:worker -->
 
 ## Why it is written this way

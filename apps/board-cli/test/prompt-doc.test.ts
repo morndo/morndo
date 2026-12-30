@@ -46,3 +46,12 @@ describe("the prompt blocks in docs/agents/board.md", () => {
     expect(WORKER_PROMPT).toContain("morndo-board proof T-12 --add");
   });
 });
+
+it("both prompts tell lanes how to act at each usage threshold", () => {
+  for (const prompt of [MANAGER_PROMPT, WORKER_PROMPT]) {
+    expect(prompt).toContain("morndo-board usage");
+    expect(prompt).toMatch(/25% left[^.]*finish your current step before starting a big one/);
+    expect(prompt).toMatch(/10% left[^.]*write down where you stopped, say so, and start nothing new/);
+    expect(prompt).toContain("Never change accounts on your own.");
+  }
+});
