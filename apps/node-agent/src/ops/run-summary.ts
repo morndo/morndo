@@ -183,8 +183,12 @@ export class RunSummaries {
     const activeCwds = new Set(rows.map(row => row.cwd));
     const activeRepos = new Set<string>();
     const runs = new Map<string, PaneRun>();
-    const matched = new Map<Candidate, string>();
+    const sessionWorkers = new Map<string, string>();
+    const matchedPanes = new Map<Candidate, string>();
     for (const row of rows) {
+      const workerId = workers.get(row.pane);
+      const sessionId = sessions.get(row.pane)?.sessionId;
+      if (workerId && sessionId) sessionWorkers.set(sessionId, workerId);
       if (!row.cwd) continue;
       let checkout = this.#checkouts.get(row.cwd);
       if (!checkout || at - checkout.at >= SCAN_MS) {
@@ -199,23 +203,19 @@ export class RunSummaries {
         this.#repos.set(repo, view);
       }
       activeRepos.add(repo);
-      const workerId = workers.get(row.pane);
       if (!workerId) continue;
-      const sessionId = sessions.get(row.pane)?.sessionId;
       const exact = sessionId ? view.sessions.get(sessionId)?.find(entry => entry.mtime >= oldest) : undefined;
-      if (exact) {
-        runs.set(row.pane, exact.run);
-        matched.set(exact, workerId);
-        continue;
-      }
+      if (exact) runs.set(row.pane, exact.run);
       const fallbacks = view.panes.get(row.pane);
       if (!fallbacks?.length || row.panePid === null) continue;
+      if (exact && !fallbacks.some(entry => entry.change)) continue;
       // Use the latest possible start when the OS can only give a range.
       const start = await processStart(row.panePid).catch(() => null);
-      const fallback = start && fallbacks.find(entry => entry.mtime >= oldest && entry.mtime > start.latest && entry.updated > start.latest);
-      if (fallback) {
-        runs.set(row.pane, fallback.run);
-        matched.set(fallback, workerId);
+      if (!start) continue;
+      for (const entry of fallbacks) {
+        if (entry.mtime < oldest || entry.mtime <= start.latest || entry.updated <= start.latest) continue;
+        if (!runs.has(row.pane)) runs.set(row.pane, entry.run);
+        if (entry.change) matchedPanes.set(entry, workerId);
       }
     }
     for (const [cwd, checkout] of this.#checkouts) if (!activeCwds.has(cwd) && at - checkout.at >= SCAN_MS) this.#checkouts.delete(cwd);
@@ -232,7 +232,9 @@ export class RunSummaries {
       a.fields.repo.localeCompare(b.fields.repo) || a.fields.number - b.fields.number || a.fields.slug.localeCompare(b.fields.slug));
     const changes: Change[] = [];
     for (const { entry, fields } of recent) {
-      const change = boundedChange(fields, matched.get(entry) ?? null);
+      // An exact session keeps its identity when its pane changes checkouts.
+      const workerId = entry.sessionId === null ? matchedPanes.get(entry) : sessionWorkers.get(entry.sessionId);
+      const change = boundedChange(fields, workerId ?? null);
       if (change) changes.push(change);
       if (changes.length === MAX_CHANGES) break;
     }

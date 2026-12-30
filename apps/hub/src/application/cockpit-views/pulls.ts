@@ -23,11 +23,12 @@ function gate(name: string, state: PullGate["state"], detail: string | null = nu
 function reviewGate(review: Change["review"], serious: number, finished: boolean): PullGate {
   if (!review) return finished ? gate("Fresh review", "skipped", "No review noted") : gate("Fresh review", "todo");
   if (serious > 0) {
+    const points = `${serious} serious point${serious === 1 ? "" : "s"}`;
     return finished
-      ? gate("Fresh review", "unknown", `${serious} serious points in the last review, finished after it`, review.rounds)
-      : gate("Fresh review", "fail", `${serious} serious points found`, review.rounds);
+      ? gate("Fresh review", "unknown", `${points} in the last review, finished after it`, review.rounds)
+      : gate("Fresh review", "fail", `${points} found`, review.rounds);
   }
-  return gate("Fresh review", "pass", `${review.rounds} rounds`, review.rounds);
+  return gate("Fresh review", "pass", `${review.rounds} round${review.rounds === 1 ? "" : "s"}`, review.rounds);
 }
 
 function finishedVerdict(text: string): string {
