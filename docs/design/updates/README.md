@@ -237,6 +237,10 @@ Data stays where it is today: the hub's `~/.local/share/morndo`, the fleet's `~/
 | `morndo-update-recover.service`, at boot after the services, and from `morndo-update-recover.timer` every 5 minutes | `com.morndo.update-recover` (`RunAtLoad`, every 5 minutes) | `morndo update recover`, run from `good` (section 6.6). On Linux it runs only while `applying` exists (`ConditionPathExists=`); on macOS it is a quick no-op otherwise. |
 | `morndo-update-apply@<version>.service` | `com.morndo.update-apply` | one apply, started by the tick, by `morndo update`, or by the `update.apply` operation, so that no service it stops is its parent. |
 
+**One-time recovery on Linux.** If the update timer had already elapsed before this Version, it stays elapsed after the update.
+Run `systemctl --user list-timers --all morndo-update.timer`. If the timer shows no next run (`NEXT` is `-`),
+run `systemctl --user restart morndo-update.timer` once to start the new schedule.
+
 `loginctl enable-linger` keeps the user manager up after logout [U18], as ADR-0017 already requires for jobs.
 
 Every Morndo launchd job logs to `~/Library/Logs/Morndo/<service>.log` (`StandardOutPath` and `StandardErrorPath`, with `@HOME@` written in at render). The updater creates that folder at mode 0700.

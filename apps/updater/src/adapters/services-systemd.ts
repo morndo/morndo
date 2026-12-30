@@ -111,18 +111,18 @@ export class SystemdServices implements ServiceManager {
   async serving(): Promise<UpdateService[]> {
     const out: UpdateService[] = [];
     for (const s of this.services()) {
-      const enabled = await this.state("is-enabled", unit(s));
+      const enabled = await this.state("is-enabled", s);
       if (enabled === "not-found") continue;
       if (!OFF.has(enabled)) { out.push(s); continue; }
-      if (!STOPPED.has(await this.state("is-active", unit(s)))) out.push(s);
+      if (!STOPPED.has(await this.state("is-active", s))) out.push(s);
     }
     return out;
   }
 
   // systemctl(1): both verbs print the state and exit above zero for "disabled" or "inactive", so the word on
   // stdout is the answer. No word is no answer.
-  private async state(verb: "is-enabled" | "is-active", name: string): Promise<string> {
-    const args = ["--user", verb, name];
+  private async state(verb: "is-enabled" | "is-active", s: UpdateService): Promise<string> {
+    const args = ["--user", verb, unit(s)];
     const done = await this.run("systemctl", args);
     const word = done.stdout.trim();
     if (word === "") throw new Error(`systemctl ${args.join(" ")}: ${done.stderr.trim() !== "" ? done.stderr.trim() : `exit ${done.code}`}`);
@@ -164,18 +164,9 @@ export class SystemdServices implements ServiceManager {
     const shipped = this.shipped(from, role);
     if (shipped.length === 0) throw new Error(`${from}: a Version ships no units`);
     mkdirSync(this.units, { recursive: true });
-    const timer = "morndo-update.timer";
-    const installedTimer = shipped.includes(timer) && existsSync(join(this.units, timer));
     const kept = placeUnits(this.unitDir(), shipped.map(name => ({ name, text: `${UNIT_MARK}\n${readFileSync(join(from, name), "utf8")}` })),
       o?.replaceForeign === true);
     await this.checked(["--user", "daemon-reload"]);
-    // Reload reads the new schedule. An elapsed timer needs a restart to wait again.
-    if (installedTimer) {
-      const state = await this.state("is-enabled", timer);
-      if (state === "enabled" || state === "enabled-runtime") {
-        await this.checked(["--user", "restart", timer]);
-      }
-    }
     return kept;
   }
 
