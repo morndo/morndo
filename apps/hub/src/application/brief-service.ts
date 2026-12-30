@@ -4,7 +4,7 @@
 // token, never the text. A refusal is a log line of its codes, not an audit row.
 import {
   HUB_TTL_MS, KEEP_SETTLED_MS,
-  briefPictures, briefQuestionScore, decidedChoice, isTaskBrief, safeZone, zonedClock,
+  BRIEF_REF, briefPictures, briefQuestionScore, decidedChoice, isTaskBrief, safeZone, zonedClock,
   type Asker, type BoardActor, type BriefProblem, type FiledBrief,
 } from "@morndo/domain";
 import { lintRequestForFiling, parseBriefMarkdown } from "../adapters/brief-template.ts";
@@ -19,7 +19,6 @@ const MAX_OPEN = 20;
 const WHY_CAP = 300;
 const EARLIER_ANSWER_MS = 180 * 86_400_000;
 const SAME_QUESTION = 0.6;
-const REF = /^ny-[A-Za-z0-9_-]{1,29}$/;
 // C0 controls and DEL, except tab and newline. Checked by code point so the pattern is not a control-character regex.
 const hasControl = (text: string) => {
   for (let i = 0; i < text.length; i++) {
@@ -257,7 +256,7 @@ export class BriefService {
     const now = this.#now();
     if (row.brief.due <= now) return { ok: false, problem: "due_past" };
     const ref = row.brief.ref;
-    if (ref !== null && !REF.test(ref)) return { ok: false, problem: "bad_ref" };
+    if (ref !== null && !BRIEF_REF.test(ref)) return { ok: false, problem: "bad_ref" };
     if (ref !== null && !this.#hasLedger) return { ok: false, problem: "no_ledger" };
     if (ref !== null) {
       const taken = this.#store.brief(ref);
@@ -355,7 +354,7 @@ export class BriefService {
 
   // The checks filing and a dry run share. A dry run returns without creating a brief.
   #filingRefusal(brief: FiledBrief, state: BriefState, ref: string | null, previous: BriefRecord | null, who: Filer): FileResult | null {
-    if (brief.ref !== null && !REF.test(brief.ref)) return { ok: false, problem: "bad_ref" };
+    if (brief.ref !== null && !BRIEF_REF.test(brief.ref)) return { ok: false, problem: "bad_ref" };
     if (brief.ref !== null && !this.#hasLedger) return { ok: false, problem: "no_ledger" };
     if (previous && brief.ref !== previous.brief.ref) return { ok: false, problem: "bad_ref" };
     const taken = ref !== null && !previous ? this.#store.brief(ref) : null;
