@@ -9,6 +9,8 @@ settings:
     SUPPORTS_MACCATALYST: NO
     CODE_SIGNING_ALLOWED: NO
     LM_SKIP_METADATA_EXTRACTION: YES
+    # The core has no Intel slice for the simulator.
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
 packages:
   MorndoCore:
     path: ../mac/MorndoCore

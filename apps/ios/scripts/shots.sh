@@ -17,7 +17,7 @@ xcodegen
 export CARGO_BUILD_JOBS=2
 calm
 taskpolicy -b nice -n 19 /usr/bin/xcodebuild build -jobs 2 -project Morndo.xcodeproj -scheme Morndo \
-    -destination 'generic/platform=iOS Simulator' -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO
+    -destination 'generic/platform=iOS Simulator' -derivedDataPath "$derived" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO
 start_standin --design
 simulator
 calm
