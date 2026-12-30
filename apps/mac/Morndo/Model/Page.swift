@@ -8,6 +8,7 @@ enum Page: Hashable, Sendable {
     case decide
     case decision(Cockpit.DecisionId)
     case drafts
+    case pulls
     case skills
     case manager
     case settings
@@ -29,6 +30,7 @@ enum Page: Hashable, Sendable {
         case .topic where id != nil: self = .topic(Cockpit.TopicId(id!))
         case .lane where id != nil: self = .lane(Cockpit.LaneId(id!))
         case .drafts: self = .drafts
+        case .pull where id == nil: self = .pulls
         case .skills: self = .skills
         case .manager: self = .manager
         case .settings: self = .settings
@@ -49,6 +51,7 @@ enum Page: Hashable, Sendable {
         case .decide: return place("general", .decision)
         case .decision(let id): return place("decision:\(id)", .decision, id.rawValue)
         case .drafts: return place("general", .drafts)
+        case .pulls: return place("general", .pull)
         case .skills: return place("general", .skills)
         case .manager: return place("manager", .manager)
         case .settings: return place("general", .settings)
@@ -67,6 +70,7 @@ enum Page: Hashable, Sendable {
         case .decide: "Decide"
         case .decision: "Decision"
         case .drafts: "Drafts"
+        case .pulls: "Pull requests"
         case .skills: "Skills"
         case .manager: "Manager"
         case .settings: "Settings"
