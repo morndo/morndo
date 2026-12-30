@@ -15,9 +15,10 @@ export const displayName = (name: string) => (name === MANAGER ? "Manager" : nam
 // A message as one plain line: no markers, no STATUS lead, no markdown, the first line of words, at most `max` characters.
 export function plain(text: string, max = 120): string {
   const t = statusOf(stripButtonsLine(stripMarkers(withoutFileNotes(text)))).rest;
-  const line = t.split("\n").map(l => stripInlineMarkdown(l.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, ""))
-    .replace(/^[`*_]+/, "")
-    .trim()).find(l => l.length > 0) ?? "";
+  const line = t.split("\n").map(l => {
+    const content = l.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, "");
+    return stripInlineMarkdown(content, { trimLeadingMarkers: true }).trim();
+  }).find(l => l.length > 0) ?? "";
   return line.length > max ? `${cutText(line, max - 1).trimEnd()}…` : line;
 }
 
