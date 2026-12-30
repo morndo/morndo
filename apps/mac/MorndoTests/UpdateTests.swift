@@ -24,6 +24,58 @@ struct UpdateTests {
         }
     }
 
+    @Test func aRunningLaneAllowsIdleInstallationUntilThereIsALocalDraft() async throws {
+        let hub = MockHub.gtm()
+        hub.reply("/lanes/lane-orchard-call", "lane-session")
+        let app = await makeApp(hub)
+        app.navigate(to: .lane("lane-orchard-call"))
+        let lane = try #require(app.lane)
+        defer { lane.close() }
+        await lane.load()
+        lane.apply(.state(.init(state: .running)))
+        #expect(lane.state == .running)
+        #expect(idleState(app).shouldInstall)
+
+        lane.draft.text = "Review the orchard notes"
+        #expect(idleState(app).busyReasons.contains(.unsentInput))
+        #expect(!idleState(app).shouldInstall)
+    }
+
+    @Test func anUnansweredDecisionAllowsIdleInstallationUntilThereIsAReply() async throws {
+        let app = await makeApp()
+        app.navigate(to: .decision("d1"))
+        await app.loadCurrentPage()
+        let decision = try #require(app.decision)
+        try #require(decision.view?.state == .open)
+        #expect(idleState(app).shouldInstall)
+
+        decision.questions.draft = "Could you include the next quarter?"
+        #expect(idleState(app).busyReasons.contains(.unsentInput))
+        #expect(!idleState(app).shouldInstall)
+    }
+
+    @Test func anOfflineHubAllowsIdleInstallationUntilASheetOpens() async {
+        let app = await makeApp()
+        await app.handle(.state(.offline))
+        #expect(app.connection == .offline)
+        #expect(idleState(app).shouldInstall)
+
+        app.addressSheetOpen = true
+        #expect(idleState(app).busyReasons.contains(.sheet))
+        #expect(!idleState(app).shouldInstall)
+    }
+
+    private func makeApp(_ hub: MockHub = .gtm()) async -> AppModel {
+        let options = LaunchOptions.parse(["--hub-url", "https://hub.example.invalid"])
+        let app = AppModel(options: options, store: MemoryStore(), makeHub: { _ in hub }, display: .plain)
+        await app.start()
+        return app
+    }
+
+    private func idleState(_ app: AppModel) -> UpdateIdleState {
+        UpdateIdleState(idleSeconds: 1800, busyReasons: app.updateBusyReasons, updateReady: true)
+    }
+
     @Test func testLaunchRequiresBothSettingsAndAnOrdinaryReleaseLaunch() {
         let options = LaunchOptions.parse([])
         let configured = ["SUFeedURL": "https://updates.example.invalid/feed.xml", "SUPublicEDKey": "sample"]
@@ -96,6 +148,6 @@ private final class TestUpdater: UpdateChecking {
 
 @MainActor
 private final class TestActivity {
-    var busyReasons: Set<UpdateBusyReason> = [.question]
+    var busyReasons: Set<UpdateBusyReason> = [.sheet]
     var samples = 0
 }

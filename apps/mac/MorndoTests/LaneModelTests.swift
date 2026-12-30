@@ -159,7 +159,13 @@ struct LaneModelTests {
         let question = SessionAPI.Question(multiSelect: true, options: options, question: "Which colors?")
         let second = SessionAPI.Question(question: "What title?")
         var draft = LaneQuestionDraft()
+        #expect(!draft.hasUnsentInput)
+        draft.other[1] = "Sample"
+        #expect(draft.hasUnsentInput)
+        draft.other[1] = ""
+        #expect(!draft.hasUnsentInput)
         draft.toggle(1, at: 0, multiple: true)
+        #expect(draft.hasUnsentInput)
         draft.toggle(0, at: 0, multiple: true)
         #expect(draft.answers(for: [question, second]) == nil)
         draft.other[1] = "Sample"
