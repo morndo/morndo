@@ -4,6 +4,7 @@ use std::{
     io::{self, IsTerminal},
     path::PathBuf,
     process::ExitCode,
+    sync::Arc,
 };
 
 use clap::{Parser, Subcommand};
@@ -20,6 +21,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Local {
+    Serve,
     Key {
         agent: Agent,
     },
@@ -40,6 +42,26 @@ fn run(cli: Cli) -> Result<(), Error> {
         Hooks::default(),
     )?;
     match cli.command {
+        Local::Serve => {
+            tracing::subscriber::set_global_default(morndo_relay::edge::logging(io::stderr))
+                .map_err(|_| Error::Internal)?;
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?;
+            runtime.block_on(async move {
+                use tokio::signal::unix::{SignalKind, signal};
+                let mut terminate = signal(SignalKind::terminate())?;
+                let mut interrupt = signal(SignalKind::interrupt())?;
+                let listener = tokio::net::TcpListener::bind(settings.listen).await?;
+                morndo_relay::edge::serve(listener, Arc::new(relay), settings, async move {
+                    tokio::select! {
+                        _ = terminate.recv() => {},
+                        _ = interrupt.recv() => {},
+                    }
+                })
+                .await
+            })?;
+        }
         Local::Key { agent } => println!("{}", relay.rotate(agent)?),
         Local::StartAgain { document } => {
             let envelope: Envelope =

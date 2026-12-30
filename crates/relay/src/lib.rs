@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod documents;
+pub mod edge;
 mod forms;
 mod settings;
 mod storage;

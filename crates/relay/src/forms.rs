@@ -132,7 +132,11 @@ pub(crate) fn prepare(kind: Kind, body: Value) -> Result<Message, Error> {
             };
             Ok(Message {
                 canonical,
-                body: serde_json::to_string(&json!({"text":question.text,"post":question.post}))?,
+                body: serde_json::to_string(&if question.class == "list" {
+                    json!({"class":"list","table":1,"item":question.item,"post":question.post,"text":question.text})
+                } else {
+                    json!({"class":"free","post":question.post,"text":question.text})
+                })?,
                 posts: 0,
                 question: Some(question),
             })
