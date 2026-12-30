@@ -931,6 +931,18 @@ describe("comparison figures", () => {
     }
   });
 
+  it.each(["value", "note"])("rejects Unicode line breaks in the figure %s", field => {
+    for (const separator of ["\u2028", "\u2029", "\u0085"]) {
+      const broken = { ...figure, [field]: "one" + separator + "two" };
+      const input = draft({ ...words, figure: broken }, { ...picture, figure });
+      const result = lintBrief(input, NOW);
+      expect(result.brief).toBeNull();
+      expect(result.problems).toContainEqual(expect.objectContaining({
+        code: "control_char", where: "blocks[0].today.figure." + field,
+      }));
+    }
+  });
+
   it("checks each field and refuses sensitive figures on either kind of side", () => {
     for (const invalid of [null, {}, { value: " " }, { value: "x".repeat(33) }, { value: "x\ny" },
       { ...figure, note: "" }, { ...figure, note: "x".repeat(61) }, { ...figure, note: "x\ry" }, { ...figure, extra: 1 }]) {

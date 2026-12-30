@@ -3,6 +3,7 @@
 // (schema/decision-brief.json), so an engine that files by tool call sends what the hub reads.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Ajv2020 } from "ajv/dist/2020.js";
 import { describe, expect, it } from "vitest";
 import { DecisionDraftSchema, DecisionBriefSchema, DecisionItemSchema } from "../src/index.ts";
 import * as z from "../src/z.ts";
@@ -121,6 +122,39 @@ it("reads older cases and literal comparison sides on the wire", () => {
   const blocks = [{ kind: "comparison", today: { kind: "text", text: " Old " }, after: { kind: "text", text: " New " } }];
   expect(DecisionBriefSchema.parse({ ...brief, blocks })).toMatchObject({ blocks });
   expect(DecisionBriefSchema.parse(brief)).not.toHaveProperty("blocks");
+});
+
+describe("comparison figures", () => {
+  const today = { kind: "text", text: "Open", figure: { value: "30 visits", note: "Last week" } };
+  const picture = { kind: "picture", caption: "Status", alt: "One dot" };
+  const after = { ...picture, file: "dot.png", figure: { value: "42 visits" } };
+  const comparison = { kind: "comparison", today, after };
+  const draft = { ...brief, blocks: [comparison] };
+  const stored = { ...brief, blocks: [{ ...comparison, after: {
+    ...picture, id: "dot", width: 1, height: 1, figure: after.figure,
+  } }] };
+
+  it("keeps words and picture figures through filing, storage and the decision item", () => {
+    expect(DecisionDraftSchema.parse(draft)).toEqual(draft);
+    expect(DecisionBriefSchema.parse(stored)).toEqual(stored);
+    expect(read({ ...item, brief: stored }).brief).toEqual(stored);
+  });
+
+  it("allows figures only on comparison sides in the committed tool schema", () => {
+    const schema = JSON.parse(readFileSync(join(import.meta.dirname, "../schema/decision-brief.json"), "utf8"));
+    const accepts = new Ajv2020().compile(schema);
+    expect(accepts(draft)).toBe(true);
+    expect(accepts({ ...brief, blocks: [{ ...picture, file: "dot.png" }] })).toBe(true);
+    expect(accepts({ ...brief, blocks: [after] })).toBe(false);
+  });
+
+  it("refuses extra fields and out-of-range strings in a figure", () => {
+    for (const figure of [{ value: "" }, { value: "x".repeat(33) }, { value: "2", note: "" },
+      { value: "2", note: "x".repeat(61) }, { value: "2", extra: true }]) {
+      const blocks = [{ ...comparison, today: { ...today, figure } }];
+      expect(z.safeParse(DecisionDraftSchema, { ...brief, blocks }).success).toBe(false);
+    }
+  });
 });
 
 it("reads checked numbers on the wire and in the agent tool shape", () => {
