@@ -355,6 +355,7 @@ Please hold box 4 on shelf C until Friday.
 ```
 ````
 
+Only `## Examples` treats `Figure:` as a label. Inside a fence it stays literal.
 If the change has a number, give both sides a `Figure:`. Put it directly below the closing fence or the
 `Picture:` line. Write a value of 1–32 characters and optionally add `|` and a note of 1–60 characters.
 Keep each on one line. Write `\|` for a literal bar. The hub refuses figures that redaction would change.

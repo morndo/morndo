@@ -249,8 +249,6 @@ function frontMatter(text: string, draft: Record<string, unknown>, problems: Bri
   return lines.slice(end + 1).join("\n");
 }
 
-const figurePlacement = "put Figure: immediately below the words or picture of each Today: and After: side";
-
 // Markdown in the guide's template → the draft lintBrief checks. Problems here are the ones the draft cannot say
 // (a heading out of order, a column whose label isn't the option's). An unknown heading is a key on the draft.
 export function parseBriefMarkdown(text: string, timeZone = "UTC"): ParsedTemplate {
@@ -266,10 +264,6 @@ export function parseBriefMarkdown(text: string, timeZone = "UTC"): ParsedTempla
     // Examples is last. Its own reader handles every following line, even a heading inside a fence.
     if (current?.level === 2 && current.title === "Examples") {
       current.body += line + "\n";
-      continue;
-    }
-    if (/^Figure:/.test(line)) {
-      problems.push(problem("bad_block", "blocks", figurePlacement));
       continue;
     }
     const h = /^(#{1,6})\s+(.*)$/.exec(line);
@@ -379,6 +373,7 @@ function examplesOf(raw: string, problems: BriefProblem[]) {
   function skipBlank() {
     while (at < lines.length && !lines[at]!.trim()) at++;
   }
+  const figurePlacement = "put Figure: immediately below the words or picture of each Today: and After: side";
   function misplaced() { return /^Figure:/.test(lines[at] ?? ""); }
   function fenceOf(line: string) {
     return /^ {0,3}(`{3,})[ \t]*$/.exec(line)?.[1];
