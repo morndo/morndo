@@ -45,10 +45,15 @@ final class AppModel {
     let auth: SignInModel
 
     private(set) var module: Module = .gtm
-    private(set) var page: Page = .brief
+    private(set) var page: Page = .brief {
+        didSet { if page != oldValue { onQuestionAttentionChange?() } }
+    }
     private(set) var hub: any Hub = OfflineHub()
     private(set) var sidebar: SidebarModel
     private(set) var brief: BriefModel
+    private(set) var attentionDecisions: [Cockpit.BriefDecision]?
+    @ObservationIgnored var onQuestionAttentionChange: (() -> Void)?
+    @ObservationIgnored var onQuestionQueueInvalidated: ((Cockpit.DecisionId?) -> Void)?
     private(set) var queue: QueueModel
     private(set) var manager: ManagerModel
     /// The open topic's or project's page, while one is open (look round 09).
@@ -144,6 +149,7 @@ final class AppModel {
         let id = UUID()
         let place: LinkPlace
         let received: Date
+        let questionAddress: String?
         var started: ContinuousClock.Instant?
         var nextRetry = 0
         var checking = false
@@ -312,6 +318,13 @@ final class AppModel {
         }
         sidebar = SidebarModel(hub: next)
         brief = BriefModel(hub: next)
+        attentionDecisions = nil
+        onQuestionQueueInvalidated?(nil)
+        brief.onReadDecisions = { [weak self] rows in
+            guard let self, self.session == session else { return }
+            self.attentionDecisions = rows
+            self.onQuestionAttentionChange?()
+        }
         queue = QueueModel(hub: next)
         manager = ManagerModel(hub: next)
         drafts = DraftsModel(hub: next)
@@ -344,6 +357,7 @@ final class AppModel {
         directionDraft = ""
         directionEngine = .auto
         chatDockedHere = nil
+        onQuestionAttentionChange?()
     }
 
     func start() async {
@@ -743,6 +757,9 @@ final class AppModel {
     /// ignored from now on.
     private func stopHub() {
         session = UUID()
+        attentionDecisions = nil
+        onQuestionQueueInvalidated?(nil)
+        onQuestionAttentionChange?()
         resetLaneClose()
         dropCliSignIn()
         paletteOpen = false
@@ -822,6 +839,13 @@ final class AppModel {
     func handle(_ signal: FeedSignal) async {
         switch signal {
         case .frame(let frame):
+            if case .event(let event) = frame {
+                switch event.body {
+                case .decisionChanged(let change): onQuestionQueueInvalidated?(change.decisionId)
+                case .decisionExpired(let change): onQuestionQueueInvalidated?(change.decisionId)
+                default: break
+                }
+            }
             if case .event(let event) = frame, case .laneRemoved(let change) = event.body {
                 leaveClosedLane(change.laneId)
             }
@@ -855,6 +879,7 @@ final class AppModel {
     /// one more read when it ends.
     private func refresh(_ views: FeedRouter.Views) async {
         guard !views.isEmpty, !needsSignIn else { return }
+        if views == .all { onQuestionQueueInvalidated?(nil) }
         let session = self.session
         var tasks: [Task<Void, Never>] = []
         if views.contains(.sidebar) { tasks.append(request(.sidebar) {
@@ -863,6 +888,7 @@ final class AppModel {
             async let members: Void = self.loadMembers()
             await self.lane?.load()
             await sidebar
+            if self.session == session { self.onQuestionAttentionChange?() }
             // The roster may have moved the Manager between its window and its session.
             self.reconcileManagerLane()
             await self.managerLane?.load()
@@ -1023,9 +1049,14 @@ final class AppModel {
         await openPending()
     }
 
-    private func queueLink(_ place: LinkPlace) {
+    func openQuestionNotice(place: LinkPlace, address: String) async {
+        queueLink(place, questionAddress: address)
+        await openPending()
+    }
+
+    private func queueLink(_ place: LinkPlace, questionAddress: String? = nil) {
         dismissLinkNotice()
-        let request = LinkRequest(place: place, received: linkNow())
+        let request = LinkRequest(place: place, received: linkNow(), questionAddress: questionAddress)
         linkRequest = request
         let id = request.id
         linkExpiry = Task { [weak self] in
@@ -1045,8 +1076,8 @@ final class AppModel {
 
     private func openPending() async {
         guard let id = linkRequest?.id, var request = currentLink(id), !request.checking, hubAnswered else { return }
-        let place = request.place
-        let target = place.module ?? module
+        var place = request.place
+        var target = place.module ?? module
         guard let address = url(for: target) else {
             dismissLinkNotice()
             linkNotice = Self.cannotOpen
@@ -1059,6 +1090,20 @@ final class AppModel {
         let started = request.started ?? .now
         request.started = started
         linkRequest = request
+
+        if let expected = request.questionAddress {
+            guard address.absoluteString == expected else {
+                dismissLinkNotice()
+                linkNotice = Self.cannotOpen
+                return
+            }
+            if briefNoticeAddress != expected {
+                await activateModule(target)
+                guard currentLink(id) != nil else { return }
+            }
+            target = module
+            place.page = QuestionAttention.currentPage(for: place.page, rows: attentionDecisions ?? [])
+        }
 
         if let path = place.checkPath {
             // The other module's hub is a hub of its own origin's token: signed in there, its 401 is not the answer.

@@ -5,6 +5,7 @@ import SwiftUI
 struct MorndoApp: App {
     @State private var model: AppModel
     @State private var attention: LaneAttention
+    @State private var started = false
     private let options: LaunchOptions
     private let store: DefaultsStore
     private let updates: AppUpdates?
@@ -57,35 +58,24 @@ struct MorndoApp: App {
     }
 
     var body: some Scene {
-        Window("Morndo", id: "main") {
+        // A window group keeps the app running when its last window closes. The same value reopens the main window.
+        WindowGroup("Morndo", id: MainWindow.main.rawValue, for: MainWindow.self) { _ in
             if hosting {
                 Color.clear
             } else {
                 RootView(model: model)
                     .environment(model.updatePrompts)
                     .frame(minWidth: 860, minHeight: 560)
-                    .background(WindowConfigurator(size: options.windowSize, store: store, restore: !options.resetState))
+                    .background(WindowConfigurator(size: options.windowSize, store: store,
+                                                   restore: !options.resetState, attention: attention))
                     .preferredColorScheme(.dark)
                     .motionScope()
                     .onOpenURL { url in Task { await model.open(url: url) } }
                     .onChange(of: model.waitingLanes, initial: true) { _, _ in attention.update(model) }
                     .onChange(of: model.brief.view?.written, initial: true) { _, _ in attention.updateBrief(model) }
-                    .task {
-                        #if DEBUG
-                        if options.forgetKeychain {
-                            let origins = [options.hubURL, options.hubURLDev].compactMap { $0.flatMap(HubOrigin.init) }
-                            await DebugForget.run(service: Self.keychainService(options), origins: origins)
-                            return
-                        }
-                        #endif
-                        await model.start()
-                        #if DEBUG
-                        DebugSnapshots.recordPressIfRequested()
-                        DebugSnapshots.runIfRequested(model: model)
-                        #endif
-                    }
+                    .onAppear(perform: startOnce)
             }
-        }
+        } defaultValue: { .main }
         .windowStyle(.hiddenTitleBar)
         // Under the unit tests the host shows no window at all.
         .defaultLaunchBehavior(hosting ? .suppressed : .automatic)
@@ -126,7 +116,29 @@ struct MorndoApp: App {
             #endif
         }
     }
+
+    private func startOnce() {
+        guard !started else { return }
+        started = true
+        // The feed belongs to the running app, including while its window is closed.
+        Task {
+            #if DEBUG
+            if options.forgetKeychain {
+                let origins = [options.hubURL, options.hubURLDev].compactMap { $0.flatMap(HubOrigin.init) }
+                await DebugForget.run(service: Self.keychainService(options), origins: origins)
+                return
+            }
+            #endif
+            await model.start()
+            #if DEBUG
+            DebugSnapshots.recordPressIfRequested()
+            DebugSnapshots.runIfRequested(model: model)
+            #endif
+        }
+    }
 }
+
+private enum MainWindow: String, Codable, Hashable { case main }
 
 private struct UpdateMenuItem: View {
     let updates: AppUpdates
@@ -174,12 +186,18 @@ extension MorndoApp {
 /// Makes the window the design's: no title bar, the frame colour behind it, the size the launch asked for, and the place
 /// it was left (kept by the app's own store, so a launch argument can send it to a suite of its own).
 private struct WindowConfigurator: NSViewRepresentable {
+    @Environment(\.openWindow) private var openWindow
     let size: CGSize?
     let store: DefaultsStore
     let restore: Bool
+    let attention: LaneAttention
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
+        attention.showWindow = { [openWindow, weak view] in
+            view?.window?.deminiaturize(nil)
+            openWindow(id: MainWindow.main.rawValue, value: MainWindow.main)
+        }
         DispatchQueue.main.async { [weak view] in
             guard let window = view?.window else { return }
             window.titlebarAppearsTransparent = true
