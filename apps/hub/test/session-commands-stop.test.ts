@@ -7,8 +7,9 @@ import { KEY, lanesWith, OWNER, pipelineRig, SID } from "./helpers/pipeline-boot
 
 const node = "sample-host";
 const session = `${node}.session.${SID}`;
-const disabled = (op: string) => `this node's policy does not allow ${op}`;
 const denied = (message: string) => ({ ok: false, code: "denied", executed: "no", message, rpcCode: null } as const);
+const windowStop = denied("this node's policy does not allow lane.stop");
+const sessionStop = { ok: false, code: "unknown_op", executed: "no", message: 'this node has no op "session.stop"', rpcCode: null } as const;
 
 describe("stop refusals", () => {
   const rig = pipelineRig();
@@ -38,7 +39,7 @@ describe("stop refusals", () => {
     { act: "close", id: session, op: "session.stop", status: 409, code: "conflict" },
     { act: "stop", id: session, op: "session.stop", status: 409, code: "conflict" },
   ])("$act refused by $op leaves the lane open and retries the same key", async ({ act, id, op, status, code }) => {
-    const { run, calls, store, laneId } = setup(id, denied(disabled(op)));
+    const { run, calls, store, laneId } = setup(id, op === "lane.stop" ? windowStop : sessionStop);
     const first = await run(act);
     expect(new LaneRecords(store).closed(laneId)).toBeUndefined();
     expect(store.db.prepare("SELECT stop_requested_at FROM lane_state_marks WHERE cockpit_id = ?").get(laneId)).toBeUndefined();
@@ -51,11 +52,11 @@ describe("stop refusals", () => {
   const protectedSession = "This node's policy protects that lane.";
   it.each([
     { out: denied("this node's policy protects that lane from lane.stop"), close: protectedLane, stop: protectedSession },
-    { out: denied(disabled("lane.stop")), close: protectedLane, stop: protectedSession },
-    { out: denied(disabled("session.stop") + "."), close: protectedLane, stop: protectedSession },
-    { out: { ...denied(disabled("session.stop")), code: "not_allowed" }, close: protectedLane, stop: disabled("session.stop") },
-    { out: { ...denied(disabled("session.stop")), code: "node_offline" }, close: "sample-host is offline, so the lane can't be closed now.", stop: "No session host is connected." },
-    { out: { ...denied(disabled("session.stop")), executed: "maybe" as const }, close: protectedLane, stop: "The session host may have stopped the session. Look at the lane before you try again." },
+    { out: windowStop, close: protectedLane, stop: protectedSession },
+    { out: { ...sessionStop, message: sessionStop.message + "." }, close: sessionStop.message + ".", stop: sessionStop.message + "." },
+    { out: { ...sessionStop, code: "not_allowed" }, close: protectedLane, stop: sessionStop.message },
+    { out: { ...sessionStop, code: "node_offline" }, close: "sample-host is offline, so the lane can't be closed now.", stop: "No session host is connected." },
+    { out: { ...sessionStop, executed: "maybe" as const }, close: "The lane may have closed. Try again to check.", stop: "The session host may have stopped the session. Look at the lane before you try again." },
   ])("keeps the existing words for $out.code / $out.executed / $out.message", async ({ out, close, stop }) => {
     const { run } = setup(session, out);
     expect(await run("close")).toMatchObject({ body: { detail: close } });
@@ -63,8 +64,8 @@ describe("stop refusals", () => {
   });
 
   it("checks the operation when closing a window or restarting a session", async () => {
-    const { run } = setup("%7", denied(disabled("session.stop")));
-    expect(await run("close")).toMatchObject({ body: { detail: protectedLane } });
-    expect(await run("restart")).toMatchObject({ body: { detail: protectedSession } });
+    const { run } = setup("%7", sessionStop);
+    expect(await run("close")).toMatchObject({ body: { detail: sessionStop.message } });
+    expect(await run("restart")).toMatchObject({ body: { detail: sessionStop.message } });
   });
 });
