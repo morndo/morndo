@@ -98,7 +98,7 @@ export function checkBriefCopy(raw: string): Checked {
     if (!continuation) finishBullet();
     const plain = withoutCode(line);
     const control = Array.from(rawLine).some(controlCharacter);
-    if (control || plain.search(HTML) !== -1 || /!\[|\||^>|^[-*_]{3,}$/.test(plain) || /^(?:`{3,}|~{3,})/.test(line) || (indent && bullet)) {
+    if (control || plain.search(HTML) !== -1 || /<[!?]|!\[|\||^>|^[-*_]{3,}$/.test(plain) || /^(?:`{3,}|~{3,})/.test(line) || (indent && bullet)) {
       return fail(index, "use plain Markdown without HTML, pictures, tables, quotes, code fences or nested bullets.");
     }
     const links = [...plain.matchAll(LINK)];

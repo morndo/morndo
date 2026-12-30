@@ -59,7 +59,7 @@ it("takes an opening line without terminal punctuation", () => {
   expect(checkBriefCopy("Sample ready\n## Since the last brief\n- Printed it\n## Next\n- Check the cover")).toMatchObject({ ok: true });
 });
 
-it.each(["  - Nested", "  1. Nested", "  > Quoted", "- A <span> tag", "- A <!-- comment -->", "```sh"])(
+it.each(["  - Nested", "  1. Nested", "  > Quoted", "- A <span> tag", "- A <!-- comment -->", "- A <!--", "- A <!--\n  hidden\n  -->", "- A <?note\n  hidden ?>", "```sh"])(
   "still refuses unsupported Markdown %#",
   line => {
     expect(checkBriefCopy(`Sample ready.\n## Since the last brief\n- Printed it\n${line}\n## Next\n- Check the cover`))
