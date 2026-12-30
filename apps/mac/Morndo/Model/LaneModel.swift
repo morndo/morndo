@@ -19,6 +19,8 @@ final class LaneModel {
     let id: Cockpit.LaneId
     private let hub: any Hub
     private let onUnavailable: @MainActor (LaneModel) -> Void
+    private let onSessionEnded: @MainActor (LaneModel) -> Void
+    private let onStopRequested: @MainActor (LaneModel) async -> Void
     /// The workspace's people as the window knows them now, to name who answered or wrote.
     let people: @MainActor () -> PersonNames
     private var relay: (any LaneRelay)?
@@ -39,7 +41,9 @@ final class LaneModel {
     private var confirming = false
 
     private(set) var view: Cockpit.LaneView?
-    private(set) var state: SessionAPI.SessionState?
+    private(set) var state: SessionAPI.SessionState? {
+        didSet { if ending { onSessionEnded(self) } }
+    }
     private(set) var relayState: HubConnection = .reconnecting
     private(set) var hubOffline = false
     private(set) var attached = false
@@ -116,11 +120,15 @@ final class LaneModel {
     @ObservationIgnored var conversationKept: (inputs: ConversationInputs, conversation: LaneConversation)?
 
     init(hub: any Hub, id: Cockpit.LaneId, onUnavailable: @escaping @MainActor (LaneModel) -> Void = { _ in },
+         onSessionEnded: @escaping @MainActor (LaneModel) -> Void = { _ in },
+         onStopRequested: @escaping @MainActor (LaneModel) async -> Void = { _ in },
          people: @escaping @MainActor () -> PersonNames = { PersonNames() }) {
         self.hub = hub
         self.id = id
         self.people = people
         self.onUnavailable = onUnavailable
+        self.onSessionEnded = onSessionEnded
+        self.onStopRequested = onStopRequested
     }
 
     var isOffline: Bool { hubOffline || relayState == .offline || (relayOpened && relayState == .reconnecting) }
@@ -134,11 +142,24 @@ final class LaneModel {
     var ending: Bool { state == .exited || state == .failed }
     var canInterrupt: Bool { attached && !terminal && (state == .running || state == .waiting) }
 
-    var closeNeedsConfirmation: Bool {
-        if let state { return state == .running || state == .waiting }
-        if let session = view?.session { return session.state == .running || session.state == .waiting }
-        return view?.state == .ok || view?.state == .warn
+    enum CloseState { case working, ended, other }
+
+    var closeState: CloseState {
+        switch state {
+        case .running, .waiting: return .working
+        case .exited, .failed: return .ended
+        case nil:
+            switch view?.session?.state {
+            case .running, .waiting: return .working
+            case .exited, .failed: return .ended
+            case nil where view?.state == .ok || view?.state == .warn: return .working
+            default: return .other
+            }
+        default: return .other
+        }
     }
+
+    var closeNeedsConfirmation: Bool { closeState != .ended }
 
     var stateWord: String {
         guard let state, let view else { return view?.stateWord ?? "Connecting" }
@@ -177,6 +198,7 @@ final class LaneModel {
                 disconnect()
             }
             view = incoming
+            if closeState == .ended { onSessionEnded(self) }
             if let session = incoming.session?.sessionId {
                 if relay == nil { connect() }
                 if relayState == .connected { await subscribe(session) }
@@ -308,6 +330,7 @@ final class LaneModel {
             if reason == "forbidden" {
                 invalidateAccess()
             } else {
+                onSessionEnded(self)
                 clearSession()
                 resolved = []
                 failure = "The session could not be restored."
@@ -672,7 +695,24 @@ final class LaneModel {
     }
 
     func changeLife(_ act: String) async {
-        guard act == "stop" || act == "restart", attached, !isOffline, !lifecyclePending else { return }
+        guard !closed, attached, !isOffline, !lifecyclePending else { return }
+        switch act {
+        case "stop" where closeNeedsConfirmation: await onStopRequested(self)
+        case "restart": await sendLifeChange(act)
+        default: break
+        }
+    }
+
+    func stopAfterConfirmation() async {
+        guard !closed, closeNeedsConfirmation else { return }
+        guard attached, !isOffline, !lifecyclePending else {
+            failure = "Not stopped: this lane is not connected right now. Try again."
+            return
+        }
+        await sendLifeChange("stop")
+    }
+
+    private func sendLifeChange(_ act: String) async {
         lifecyclePending = true
         defer { lifecyclePending = false }
         do {

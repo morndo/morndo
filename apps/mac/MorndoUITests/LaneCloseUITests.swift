@@ -55,6 +55,23 @@ final class LaneCloseUITests: XCTestCase {
         XCTAssertEqual(close.title, "Close lane")   // a macOS menu item shows its text as its title
         close.click()
 
+        let confirm = app.el("lane.close.confirm")
+        waitExists(confirm)
+        waitExists(app.staticTexts["Close \(title)? The agent stops."].firstMatch)
+        XCTAssertEqual(confirm.label, "Close")
+        app.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(confirm.exists)
+        app.typeKey(.escape, modifierFlags: [])
+        waitGone(confirm)
+        XCTAssertTrue(row.exists)
+        XCTAssertTrue(sidebarRow.exists)
+
+        row.rightClick()
+        waitExists(close)
+        close.click()
+        waitExists(confirm)
+        confirm.click()
+
         waitExists(app.staticTexts["Closed \(title)"].firstMatch)
         waitGone(row)
         waitGone(sidebarRow)
