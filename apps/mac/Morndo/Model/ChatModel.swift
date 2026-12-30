@@ -9,9 +9,9 @@ final class ChatModel {
     private(set) var thread: Cockpit.ThreadView?
     private var expandedNotes: [Cockpit.ThreadId: Set<Cockpit.MessageId>] = [:]
     private var expandedNoteIds: [Cockpit.ThreadId: Set<String>] = [:]
-    private struct PageStart { let cursor: String? }
+    private struct TrimBoundary { let cursor: String? }
     private var kept: [Cockpit.Message] = []
-    private var pageStarts: [Cockpit.MessageId: PageStart] = [:]
+    private var trimBoundaries: [Cockpit.MessageId: TrimBoundary] = [:]
     private var historyEpoch = 0
     private var nearBottom = true
     private var notesByGroup: [Cockpit.MessageId: Set<String>] = [:]
@@ -20,6 +20,8 @@ final class ChatModel {
     #if DEBUG
     private(set) var mergeCount = 0
     #endif
+    /// The cursor of the oldest retained page, independent of the order the rows are drawn in.
+    private(set) var nextCursor: String?
     private(set) var paging = false
     private(set) var sentMessage: Cockpit.MessageId?
     private var localSessionSends: [Cockpit.MessageId: (session: String, message: Cockpit.Message)] = [:]
@@ -115,9 +117,10 @@ final class ChatModel {
             let loaded = try await hub.read(Cockpit.ThreadView.self, "/threads/\(place.threadId)")
             // The answer may arrive after the person moved on.
             if self.place == place {
-                if !touchesKept(loaded.messages) { resetHistory() }
+                let complete = loaded.nextCursor == nil
+                let replacesHistory = complete || !touchesKept(loaded.messages)
                 thread = loaded
-                keep(loaded, earlier: false)
+                keep(loaded, earlier: false, replacing: replacesHistory)
                 readFailure = nil
             }
         } catch {
@@ -138,8 +141,6 @@ final class ChatModel {
             }
         }
     }
-
-    var nextCursor: String? { kept.first.flatMap { pageStarts[$0.id]?.cursor } ?? (kept.isEmpty ? thread?.nextCursor : nil) }
 
     func loadEarlier() async {
         guard let place, let cursor = nextCursor, !paging else { return }
@@ -170,7 +171,8 @@ final class ChatModel {
     private func resetHistory() {
         historyEpoch += 1
         kept = []
-        pageStarts = [:]
+        trimBoundaries = [:]
+        nextCursor = nil
         messages = []
         notesByGroup = [:]
         openGroups = []
@@ -188,15 +190,23 @@ final class ChatModel {
         if trimKept() { rebuildRows() }
     }
 
-    private func keep(_ page: Cockpit.ThreadView, earlier: Bool) {
-        if let first = page.messages.first {
-            pageStarts[first.id] = PageStart(cursor: page.nextCursor)
-        } else if earlier, let first = kept.first {
-            pageStarts[first.id] = PageStart(cursor: page.nextCursor)
-        }
+    private func keep(_ page: Cockpit.ThreadView, earlier: Bool, replacing: Bool = false) {
         let before = kept
-        let first = earlier ? page.messages : kept
-        let last = earlier ? kept : page.messages
+        let previous = replacing ? [] : kept
+        if replacing {
+            historyEpoch += 1
+            trimBoundaries = [:]
+        }
+        if earlier || previous.isEmpty { nextCursor = page.nextCursor }
+
+        // A send still awaiting an echo can sort before the transcript rows of any page. Only those
+        // transcript rows can mark a safe cut when we drop the older pages.
+        if let first = page.messages.first(where: { $0.delivery == nil || $0.delivery?.state == "arrived" }) {
+            trimBoundaries[first.id] = TrimBoundary(cursor: page.nextCursor)
+        }
+
+        let first = earlier ? page.messages : previous
+        let last = earlier ? previous : page.messages
         let fresh = Set(last.map(\.id))
         let unordered = first.filter { !fresh.contains($0.id) } + last
         kept = unordered.enumerated().map { (index: $0, message: $1, date: $1.at.date) }.sorted { left, right in
@@ -210,10 +220,12 @@ final class ChatModel {
     /// Keep a full page boundary so its cursor always reaches the rows being trimmed.
     private func trimKept() -> Bool {
         guard nearBottom, kept.count > 500,
-              let start = kept.indices.dropFirst(kept.count - 500).first(where: { pageStarts[kept[$0].id] != nil }) else { return false }
+              let start = kept.indices.dropFirst(kept.count - 500).first(where: { trimBoundaries[kept[$0].id] != nil }),
+              let boundary = trimBoundaries[kept[start].id] else { return false }
+        nextCursor = boundary.cursor
         kept.removeFirst(start)
         let remaining = Set(kept.map(\.id))
-        pageStarts = pageStarts.filter { remaining.contains($0.key) }
+        trimBoundaries = trimBoundaries.filter { remaining.contains($0.key) }
         return true
     }
 
