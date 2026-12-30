@@ -44,10 +44,18 @@ describe("the decision-request guide matches the command", () => {
     expect(await run(["template", "--task"], {}, { fetch, lane: async () => null, read: async () => "", out: l => out.push(l), err: () => {} })).toBe(0);
     expect(`${out.join("\n")}\n`).toBe(TASK_TEMPLATE);
   });
-  it("the example lints without Numbers at 2026-10-01", () => {
+  it("the example lints with no errors and no warnings at 2026-10-01", () => {
     const parsed = parseBriefMarkdown(fence(doc, "An example"));
     expect(parsed.problems).toEqual([]);
-    expect(lintBrief(parsed.draft, NOW).problems).toEqual([expect.objectContaining({ level: "warning", where: "numbers" })]);
+    const lint = lintBrief(parsed.draft, NOW);
+    expect(lint.problems).toEqual([]);
+    const numbers = lint.brief!.numbers!;
+    expect(numbers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ checkedBy: expect.any(String), where: expect.any(String) }),
+      expect.objectContaining({ checkedBy: null, where: null }),
+    ]));
+    const ask = lint.brief!.ask;
+    for (const { value } of numbers) expect(ask.text + ask.alternative).toContain(`**${value}**`);
   });
   it("the card blank is the CLI's, and the card example is clean", async () => {
     expect(fence(doc, "The card template")).toBe(CARD_TEMPLATE);

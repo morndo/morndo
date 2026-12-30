@@ -180,7 +180,7 @@ describe("filing a brief", () => {
     expect(JSON.stringify(queue.body)).not.toContain("**check**");
   });
 
-  it("accepts the guide's markdown and the same brief as JSON, and a dry run stores nothing", async () => {
+  it("accepts the guide's markdown and older JSON, and a dry run stores nothing", async () => {
     await boot();
     const token = manager();
     const api = agent(token);
@@ -189,16 +189,17 @@ describe("filing a brief", () => {
     const body = await json(filed);
     expect(body.id).toBe("d-1");
     expect(body.version).toBe(1);
-    const warning = expect.objectContaining({ level: "warning", where: "numbers" });
-    expect(body.warnings).toEqual([warning]);
+    expect(body.warnings).toEqual([]);
     const again = await api.call("POST", "/api/agent/decisions?dry=1", { markdown: example() });
     expect(again.status).toBe(200);
-    expect(await json(again)).toMatchObject({ dry: true, warnings: [warning] });
+    expect(await json(again)).toMatchObject({ dry: true, warnings: [] });
     expect(hub.store.currentBriefs()).toHaveLength(1);
-    const asJson = await api.call("POST", "/api/agent/decisions", { json: briefJson() });
+    const older = briefJson();
+    delete older.numbers;
+    const asJson = await api.call("POST", "/api/agent/decisions", { json: older });
     expect(asJson.status).toBe(201);
     expect((await json(asJson)).id).toBe("d-2");
-    expect(hub.store.brief("d-2")?.brief).toEqual(briefJson());
+    expect(hub.store.brief("d-2")?.brief).toEqual(older);
     hub.escalations.poll();
     const cookie = await signedCookie(hub);
     const queue = await readCockpit(hub, "/api/cockpit/decisions", cookie);

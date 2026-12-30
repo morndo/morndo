@@ -43,13 +43,13 @@ async function cli(argv: string[], token: string | null, o: { lane?: string; fil
 }
 
 describe("lint and usage", () => {
-  it("the blank is refused, one problem a line, and the example can omit Numbers", async () => {
+  it("the blank is refused, one problem a line, and the example is clean", async () => {
     const blank = await cli(["lint", "blank.md"], null, { files: { "blank.md": (await cli(["template"], null)).out + "\n" } });
     expect(blank.code).toBe(1);
     expect(blank.err.split("\n").every(l => l.startsWith("error "))).toBe(true);
     expect(blank.out).toBe("");
     const clean = await cli(["lint", "-"], null);
-    expect(clean).toMatchObject({ code: 0, err: expect.stringMatching(/^warning .*numbers/i), out: "" });
+    expect(clean).toMatchObject({ code: 0, err: "", out: "" });
   });
   it("a missing command is usage, a dead hub is unreachable, and a bad token is refused", async () => {
     expect((await cli(["new"], manager)).code).toBe(2);
@@ -354,9 +354,16 @@ it("prints a task template and forwards a worker task with its default done word
   expect((await cli(["list"], manager)).out).not.toContain("d-1");
   expect((await cli(["forward", "d-1"], manager)).code).toBe(0);
   const shown = await cli(["show", "d-1"], manager);
-  expect(shown.out).toContain("done: Done");
-  expect(shown.out).toContain("Copy: Pickup note");
-  expect(shown.out).not.toMatch(/^---$/m);
+  const printed = source.trimEnd().replace("18:00:00Z", "18:00:00.000Z").replace("minutes: 3\n---\n", "minutes: 3\ndone: Done\n---\n\n");
+  expect(shown).toEqual({ code: 0, err: "", out: [
+    "d-1  v1  open  drafted by builder",
+    "Sample cover pickup",
+    "Call the print shop",
+    "",
+    printed,
+    "",
+    "Answer: no answer yet",
+  ].join("\n") });
   const lint = await cli(["lint", "task.md"], null, { files: { "task.md": ownerTask().replace("Call the shop.", "Send the password.") } });
   expect(lint.code).toBe(0);
   expect(lint.err).toContain("secret request");
@@ -456,20 +463,20 @@ it("refuses stored picture descriptors in task JSON as in decision JSON", async 
   }
 });
 
-it("warns about omitted Numbers on dry run and shows a filed table as display markdown", async () => {
+it("warns about omitted Numbers on dry run and still files", async () => {
+  const source = example().replace(/## Numbers\n[\s\S]*?(?=## Options compared)/, "");
+  const files = { "brief.md": source };
   const warning = "warning ask_no_numbers (numbers): the ask has a number in bold; use Numbers to say who checked it and where";
-  expect(await cli(["new", "-", "--dry"], manager)).toEqual({ code: 0, out: "Would file", err: warning });
+  expect(await cli(["new", "brief.md", "--dry"], manager, { files })).toEqual({ code: 0, out: "Would file", err: warning });
   expect(hub.store.currentBriefs()).toEqual([]);
-  expect(await cli(["new", "-"], manager)).toEqual({ code: 0, out: "d-1", err: warning });
-  const table = [
-    "## Numbers", "| Number | Value | Checked by | Where |",
-    "|---|---|---|---|", "| Trial size | 27 | Aster Vale | Trial log |", "", "",
-  ].join("\n");
-  const source = example().replace("## Options compared", table + "## Options compared");
-  const filed = await cli(["new", "brief.md"], manager, { files: { "brief.md": source } });
+  expect(await cli(["new", "brief.md"], manager, { files })).toEqual({ code: 0, out: "d-1", err: warning });
+});
+
+it("shows the example's Numbers table as display markdown", async () => {
+  const filed = await cli(["new", "-"], manager);
   expect(filed.code, filed.err).toBe(0);
   const shown = await cli(["show", filed.out], manager);
   expect(shown.code, shown.err).toBe(0);
-  expect(shown.out).toContain(table.trimEnd());
+  expect(shown.out).toContain("## Numbers\n| Number | Value | Checked by | Where |");
   expect(shown.out).not.toMatch(/^---$/m);
 });

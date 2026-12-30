@@ -21,7 +21,8 @@ const numbersHeader = "| Number | Value | Checked by | Where |";
 const numbersRule = "|---|---|---|---|";
 const sampleRow = "| Trial size | 27 | Aster Vale | Trial log |";
 const numbersSection = (...rows: string[]) => ["## Numbers", numbersHeader, numbersRule, ...rows, "", ""].join("\n");
-const withNumbers = (section: string) => example().replace("## Options compared", section + "## Options compared");
+const withoutNumbers = () => example().replace(/## Numbers\n[\s\S]*?(?=## Options compared)/, "");
+const withNumbers = (section: string) => withoutNumbers().replace("## Options compared", section + "## Options compared");
 
 
 describe("the brief template", () => {
@@ -54,11 +55,11 @@ describe("the brief template", () => {
     expect(result.brief?.blocks).toEqual(include ? [{ kind: "example", title: "Opening hours", text: "Print **2** signs by 2030-10-12." }] : undefined);
   });
 
-  it("reads the guide's example without Numbers", () => {
+  it("reads the guide's example with no errors and no warnings", () => {
     const parsed = parseBriefMarkdown(example());
     expect(parsed.problems).toEqual([]);
     const lint = lintBrief(parsed.draft, NOW);
-    expect(lint.problems).toEqual([expect.objectContaining({ level: "warning", where: "numbers" })]);
+    expect(lint.problems).toEqual([]);
     expect(lint.brief).toMatchObject({ topic: "Support inbox triage", recommend: "b", minutes: 4 });
   });
 
@@ -150,7 +151,7 @@ describe("the optional Numbers table", () => {
 
   it.each(["## The ask", "## Why now", "## Why the recommendation", "## Evidence"])(
     "refuses Numbers before %s", heading => {
-      const parsed = parseBriefMarkdown(example().replace(heading, numbersSection(sampleRow) + heading));
+      const parsed = parseBriefMarkdown(withoutNumbers().replace(heading, numbersSection(sampleRow) + heading));
       expect(parsed.problems).toEqual([{ level: "error", code: expect.any(String),
         where: "Numbers", text: expect.stringMatching(/Why now.*Options compared/) }]);
     });

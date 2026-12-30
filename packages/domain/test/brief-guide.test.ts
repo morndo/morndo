@@ -1,6 +1,6 @@
 // The guide's made-up example (docs/agents/decision-requests.md) must pass the lint: this reads the example out of the
 // page itself and lints it, so the page can never drift from what the hub accepts. The markdown-to-brief reading here
-// is the page's own fixed template (front matter, the fixed headings, labelled lines, one GFM table), read strictly for
+// is the page's own fixed template (front matter, the fixed headings, labelled lines, GFM tables), read strictly for
 // this test; the hub's template adapter (ADR-0023 §5.2) arrives with PR 2 and gets its own tests.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -56,7 +56,7 @@ function list(lines: readonly string[], from: string): string[] {
   return at < 0 ? [] : lines.slice(at + 1).filter(l => l.startsWith("- ")).map(l => l.slice(2).trim());
 }
 
-// The template's own table: one GFM table, its header row skipped, each body row a factor and its cells.
+// The template's tables, with the header skipped and the first cell separated from the rest.
 function table(lines: readonly string[]): { factor: string; cells: string[] }[] {
   return lines.filter(l => l.startsWith("|") && !/^\|\s*---/.test(l)).slice(1).map(row =>
     ({ factor: row.split("|")[1]?.trim() ?? "", cells: row.split("|").slice(2, -1).map(c => c.trim()) }));
@@ -72,6 +72,8 @@ function guideDraft(): Record<string, unknown> {
   const items = (lines: readonly string[]) => lines.filter(l => l.startsWith("- ")).map(l => l.slice(2).trim());
   const decision = items(section(markdown, "Decision"));
   const evidenceItems = items(section(markdown, "Evidence"));
+  const numbers = table(section(markdown, "Numbers")).map(({ factor, cells: [value, checkedBy, where] }) =>
+    ({ label: factor, value, checkedBy: checkedBy || null, where: where || null }));
   return {
     topic: front.topic, due: Date.UTC(Number(day[1]), Number(day[2]) - 1, Number(day[3]), 23, 59, 59, 999),
     minutes: Number(front.minutes), headline: /^# (.+)$/m.exec(markdown)?.[1] ?? "", recommend: front.recommend,
@@ -81,6 +83,7 @@ function guideDraft(): Record<string, unknown> {
       uncertainty: labelled(section(markdown, "The ask"), "Main uncertainty") ?? "",
     },
     whyNow: section(markdown, "Why now").join("\n"),
+    ...(numbers.length ? { numbers } : {}),
     options: decision.map(l => ({ key: /^\[([\w-]+)\]/.exec(l)?.[1] ?? "", label: /^\[[\w-]+\]\s+(.*)$/.exec(l)?.[1]?.trim() ?? "" })),
     comparison: {
       rows: table(section(markdown, "Options compared")),
@@ -110,9 +113,9 @@ function guideDraft(): Record<string, unknown> {
 }
 
 describe("the guide's example (docs/agents/decision-requests.md)", () => {
-  it("lints with only the optional Numbers warning", () => {
+  it("lints with no errors and no warnings", () => {
     const r = lintBrief(guideDraft(), NOW);
-    expect(r.problems).toEqual([expect.objectContaining({ level: "warning", where: "numbers" })]);
+    expect(r.problems).toEqual([]);
     expect(r.brief).not.toBe(null);
   });
   it("negative control: a section dropped from what the page says is refused", () => {
