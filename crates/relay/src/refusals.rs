@@ -73,37 +73,6 @@ pub(crate) fn reserve(tx: &Transaction<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn import_legacy(tx: &Transaction<'_>, now: i64) -> Result<(), Error> {
-    let hour = now.div_euclid(3600);
-    let mut query = tx.prepare(
-        "SELECT json_extract(data,'$.hour'), json_extract(data,'$.agent'),
-                json_extract(data,'$.reason'), json_extract(data,'$.count')
-         FROM audit WHERE refusal IS NOT NULL
-           AND json_extract(data,'$.hour') BETWEEN ?1 AND ?2 ORDER BY 1",
-    )?;
-    let mut rows = query.query(params![hour - (HOURS - 1), hour])?;
-    while let Some(row) = rows.next()? {
-        let at: i64 = row.get(0)?;
-        let who: String = row.get(1)?;
-        let reason: String = row.get(2)?;
-        let count: i64 = row.get(3)?;
-        let who = if who == "unauthenticated" {
-            "nobody"
-        } else {
-            &who
-        };
-        let reason = if who == "nobody" {
-            "unauthorized"
-        } else {
-            &reason
-        };
-        if reasons(who).contains(&reason) {
-            add(tx, at, who, reason, count)?;
-        }
-    }
-    Ok(())
-}
-
 fn add(tx: &Transaction<'_>, hour: i64, who: &str, reason: &str, count: i64) -> Result<(), Error> {
     tx.execute(
         "UPDATE refusals SET count=printf('%020d', CASE

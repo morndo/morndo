@@ -194,45 +194,10 @@ fn check_mode(path: &Path, mode: u32, directory: bool, missing: bool) -> Result<
     Ok(())
 }
 
-fn install_schema(tx: &Transaction<'_>, now: i64) -> Result<(), Error> {
+fn install_schema(tx: &Transaction<'_>) -> Result<(), Error> {
     tx.execute_batch(SCHEMA)?;
     tx.execute_batch(refusals::SCHEMA)?;
-    refusals::reserve(tx)?;
-    let legacy: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('audit') WHERE name='refusal')",
-        [],
-        |row| row.get(0),
-    )?;
-    if legacy {
-        let sequence: Option<i64> = tx
-            .query_row(
-                "SELECT seq FROM sqlite_sequence WHERE name='audit'
-             AND NOT EXISTS(SELECT 1 FROM audit WHERE refusal IS NOT NULL)",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        refusals::import_legacy(tx, now)?;
-        tx.execute_batch(
-            "ALTER TABLE state ADD COLUMN recovery_stop INTEGER NOT NULL DEFAULT 0;
-             DELETE FROM audit WHERE refusal IS NOT NULL;
-             DROP INDEX audit_time;
-             ALTER TABLE audit RENAME TO old_audit;
-             CREATE TABLE audit (
-                 row INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL,
-                 data TEXT NOT NULL, message TEXT
-             );
-             INSERT INTO audit SELECT row,time,data,message FROM old_audit;
-             CREATE INDEX audit_time ON audit(time);
-             DROP TABLE old_audit;",
-        )?;
-        let control: Option<i64> =
-            tx.query_row("SELECT control_row FROM state", [], |row| row.get(0))?;
-        if let Some(row) = control.into_iter().chain(sequence).max() {
-            advance_sequence(tx, row)?;
-        }
-    }
-    Ok(())
+    refusals::reserve(tx)
 }
 
 impl Relay {
@@ -281,7 +246,7 @@ impl Relay {
         connection.pragma_update(None, "secure_delete", "ON")?;
         connection.pragma_update(None, "journal_size_limit", 0)?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        install_schema(&tx, (hooks.now)())?;
+        install_schema(&tx)?;
         let page_size = tx.pragma_query_value(None, "page_size", |row| row.get::<_, i64>(0))?;
         tx.commit()?;
         let configured = i64::try_from(settings.database_bytes).unwrap_or(i64::MAX) / page_size;
