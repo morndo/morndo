@@ -93,8 +93,11 @@ function failed(out: Extract<OpOutcome, { ok: false }>, what: string): CommandOu
   return refused(409, "conflict", out.message);
 }
 
+// The fleet refuses an unadvertised session.stop. The node checks lane.stop against its own policy.
 function stopDisabled(out: Extract<OpOutcome, { ok: false }>, op: "lane.stop" | "session.stop"): boolean {
-  return out.executed === "no" && out.code === "denied" && out.message === `this node's policy does not allow ${op}`;
+  if (out.executed !== "no") return false;
+  if (op === "session.stop") return out.code === "unknown_op" && out.message === 'this node has no op "session.stop"';
+  return out.code === "denied" && out.message === "this node's policy does not allow lane.stop";
 }
 
 // The node says this of a login it will not start: the name is not one it accepts, or the login is gone.
