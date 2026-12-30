@@ -277,3 +277,82 @@ it("the history of a tmux lane reads under the lane's new id after its tmux serv
   expect(page.events.map(line => line.laneId)).toEqual([newId]);
   expect((await history(who, project)).events.map(line => line.laneId).filter(id => id !== null)).toEqual([newId]);
 });
+
+it("shows a tmux pane's run in the lane view and keeps a visible owner wait", async () => {
+  const name = "sample-runner";
+  const backend = memoryBackend({ "%1": { name, cwd: "/sample/repo", screen: "$ " } });
+  const node = localNode("sample-node", "0123abcd", backend);
+  const at = "2026-02-04T12:05:00Z";
+  const head = "1234567890abcdef1234567890abcdef12345678";
+  const run = {
+    slug: "sample-run", updatedAt: at, size: "small",
+    steps: [
+      { name: "Prepare", state: "done" as const, note: "" },
+      { name: "Build", state: "running" as const, note: "Packing the sample" },
+      { name: "Publish", state: "todo" as const, note: "" },
+      { name: "Export", state: "failed" as const, note: "No output" },
+    ],
+    checks: [
+      { kind: "check" as const, text: "Sample lint", result: "passed", at },
+      { kind: "qa" as const, text: "Sample page", result: "looked good", at },
+      { kind: "probe" as const, text: "Internal sample", result: "recorded", at },
+    ],
+    review: { head, at, p0: 0, p1: 1, p2: 2, p3: 0, rounds: 2 },
+    finished: null as { at: string; head: string; text: string } | null,
+    waiting: 0,
+  };
+  let includeRun = false;
+  let version = 1;
+  const inventory = async () => {
+    const { panes } = await node.inventory();
+    return { invVersion: version, panes: includeRun ? panes.map(p => ({ ...p, run })) : panes };
+  };
+  const rig = await fleetRig([{
+    ...node, inventory,
+    handle: async (op, args, key) => op === "inventory.get" ? { ok: true, result: await inventory() } : node.handle(op, args, key),
+  }]);
+  cleanup.push(() => rig.close());
+  const observation = observationFor(rig.ports, { quietAfterMs: 60_000 });
+  const who = await boot(observation);
+  await observation.poll();
+  const id = (await rosterLane(who, name)).id;
+  expect(await laneView(who, id)).toMatchObject({ session: null, steps: [], doneNote: "", standing: { headline: "", detail: "" } });
+
+  async function publish() {
+    version++;
+    await rig.fleet.setStatus("sample-node", "offline");
+    await rig.fleet.setStatus("sample-node", "online");
+    await observation.poll();
+    return laneView(who, id);
+  }
+
+  includeRun = true;
+  expect.soft(await publish()).toMatchObject({
+    session: null,
+    steps: [
+      { kind: "ok", text: "Prepare", who: "" },
+      { kind: "now", text: "Build", who: "" },
+      { kind: "todo", text: "Publish", who: "" },
+      { kind: "todo", text: "Export — failed: No output", who: "" },
+      { kind: "todo", text: "Fresh review: 2 rounds, 1 serious finding open", who: "" },
+      { kind: "ok", text: "Checked: Sample lint", who: "passed" },
+      { kind: "ok", text: "Checked: Sample page", who: "looked good" },
+    ],
+    doneNote: "",
+    standing: { headline: "Build", detail: "Packing the sample" },
+  });
+
+  run.review.p1 = 0;
+  run.finished = { at, head, text: "Sample packed." };
+  run.waiting = 1;
+  const finished = await publish();
+  expect.soft(finished).toMatchObject({
+    stateWord: "needs you", waitsFor: { id: "owner" },
+    doneNote: "Done. Sample packed. Reviewed at 1234567.",
+    standing: { headline: "Finished", detail: "Waiting for the owner." },
+  });
+  expect.soft(finished.steps[4]).toMatchObject({ kind: "ok", text: "Fresh review: 2 rounds, nothing serious open" });
+
+  run.finished.head = "abcdef1234567890abcdef1234567890abcdef12";
+  expect((await publish()).doneNote).toBe("Done. Sample packed.");
+});
