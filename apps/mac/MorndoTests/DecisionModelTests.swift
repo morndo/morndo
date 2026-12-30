@@ -200,7 +200,7 @@ import Testing
         }
         let model = DecisionModel(hub: hub, id: "d1")
         await model.load()
-        #expect(model.sections.prefix(3).elementsEqual([.context, .examples, .filed(0)]))
+        #expect(model.sections.prefix(4).elementsEqual([.context, .numbers, .examples, .filed(0)]))
         #expect(model.examples.count == 4)
         guard case .unknown = model.examples.first else { Issue.record("Lost the first example"); return }
         guard case .comparison(let pair) = model.examples.dropFirst(2).first else { Issue.record("Missing pair"); return }
