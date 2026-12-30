@@ -26,12 +26,12 @@ const price = {
     today: {
       kind: "picture", id: "phone-signup-today", ...phoneSignupSize,
       alt: "The sign-up form asks for account details before showing a price.",
-      caption: "52 of 100 leave\nLast 14 days",
+      caption: "The form asks first",
     },
     after: {
       kind: "picture", id: "phone-signup-after", ...phoneSignupSize,
       alt: "The new page shows a plan for €29 a month before sign-up.",
-      caption: "About 38 leave\nEstimate, small test",
+      caption: "The price comes first",
     },
   }],
   numbers: [

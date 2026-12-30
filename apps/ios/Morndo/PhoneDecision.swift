@@ -14,47 +14,47 @@ struct PhoneDecision: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            PhoneTopLine(title: model?.view?.shortTitle ?? "Decision", back: { dismiss() })
-            GeometryReader { geometry in
-                VStack(spacing: 0) {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            if let model, let view = model.view {
-                                document(model, view, viewport: geometry.size.height)
-                                    .phoneCaptureReady(pendingPictures == 0 && [3, 4].contains(captureScreen ?? 0)
-                                                       ? captureScreen : nil)
-                            } else if let failure = model?.failure {
-                                VStack(alignment: .leading, spacing: 12) {
-                                    Text(failure).phoneSans(16).phoneWrap()
-                                    Button {
-                                        Task { await model?.load() }
-                                    } label: { PhonePill(title: "Try again") }
-                                    .buttonStyle(.plain)
-                                }
-                                .padding(16)
-                            } else {
-                                ProgressView("Reading the decision").padding(16)
+        GeometryReader { geometry in
+            VStack(spacing: 0) {
+                PhoneTopLine(title: model?.view?.shortTitle ?? "Decision", back: { dismiss() })
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        if let model, let view = model.view {
+                            document(model, view)
+                                .phoneCaptureReady(pendingPictures == 0 && [3, 4].contains(captureScreen ?? 0)
+                                                   ? captureScreen : nil)
+                        } else if let failure = model?.failure {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text(failure).phoneSans(16).phoneWrap()
+                                Button {
+                                    Task { await model?.load() }
+                                } label: { PhonePill(title: "Try again") }
+                                .buttonStyle(.plain)
                             }
-                        }
-                        .contentMargins(.top, captureScreen == 4 ? 14 : 0, for: .scrollContent)
-                        .clipped()
-                        .overlay(alignment: .bottom) {
-                            if model?.view != nil {
-                                LinearGradient(colors: [.clear, PhoneColor.background], startPoint: .top, endPoint: .bottom)
-                                    .frame(height: PhoneSpacing.answerFade)
-                                    .allowsHitTesting(false)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                        .onChange(of: model?.view?.id) { _, loaded in
-                            if captureScreen == 4, loaded != nil { proxy.scrollTo("decision-lower", anchor: .top) }
+                            .padding(16)
+                        } else {
+                            ProgressView("Reading the decision").padding(16)
                         }
                     }
-                    if let model, let view = model.view {
-                        answerBar(model, view, limit: geometry.size.height * 0.6)
-                            .background(PhoneColor.background.ignoresSafeArea(edges: .bottom))
+                    .clipped()
+                    .overlay(alignment: .bottom) {
+                        if model?.view != nil {
+                            LinearGradient(colors: [.clear, PhoneColor.background], startPoint: .top, endPoint: .bottom)
+                                .frame(height: PhoneSpacing.answerFade)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
                     }
+                    .onChange(of: model?.view?.id) { _, loaded in
+                        if captureScreen == 4, loaded != nil { proxy.scrollTo("decision-lower", anchor: .top) }
+                    }
+                }
+                if let model, let view = model.view {
+                    let screenHeight = geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom
+                    PhoneAnswerBarViewport(screenHeight: screenHeight) {
+                        PhoneAnswerBar(model: model, view: view, refreshBrief: workspace.refresh)
+                    }
+                    .background(PhoneColor.background.ignoresSafeArea(edges: .bottom))
                 }
             }
         }
@@ -70,18 +70,7 @@ struct PhoneDecision: View {
         .refreshable { await model?.load() }
     }
 
-    private func answerBar(_ model: DecisionModel, _ view: Cockpit.DecisionView, limit: CGFloat) -> some View {
-        let bar = PhoneAnswerBar(model: model, view: view, refreshBrief: workspace.refresh)
-        return ViewThatFits(in: .vertical) {
-            bar.fixedSize(horizontal: false, vertical: true)
-            ScrollView { bar }.scrollBounceBehavior(.basedOnSize)
-        }
-        .frame(maxHeight: max(44, limit), alignment: .bottom)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 5)
-    }
-
-    private func document(_ model: DecisionModel, _ view: Cockpit.DecisionView, viewport: CGFloat) -> some View {
+    private func document(_ model: DecisionModel, _ view: Cockpit.DecisionView) -> some View {
         let sections = parts(model, view)
         return VStack(alignment: .leading, spacing: PhoneSpacing.decisionParts) {
             VStack(alignment: .leading, spacing: 12) {
@@ -110,7 +99,6 @@ struct PhoneDecision: View {
                         section(sections[index], model: model, view: view, number: index + 1)
                     }
                 }
-                .frame(minHeight: captureScreen == 4 ? max(0, viewport - 115) : 0, alignment: .top)
                 .id("decision-lower")
             }
         }
@@ -188,9 +176,7 @@ struct PhoneDecision: View {
                 }
             }
         case .shared(.numbers):
-            // The reference fixture names its figures "The test". Live briefs keep the
-            // generic heading because the numbers record has no title on the wire.
-            group(captureScreen == nil ? "Numbers" : "The test", number) { stats(view.numbers) }
+            group("Numbers", number) { stats(view.numbers) }
         case .shared(.scenarios):
             group("Opportunity and risk", number) {
                 PhoneColumns {

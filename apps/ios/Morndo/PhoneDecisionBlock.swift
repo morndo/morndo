@@ -74,7 +74,7 @@ enum PhoneDecisionBlock {
             switch value {
             case .text(let block):
                 Text(title).phoneSans(13).foregroundStyle(PhoneColor.muted).phoneWrap()
-                Text(block.text).phoneSerif(21, relativeTo: .body).textSelection(.enabled).phoneWrap()
+                passage(block.text, title: nil)
             case .picture(let item):
                 PhonePicture(item: item, hub: hub, decision: decision, side: title)
             case .unknown(let tag, let text):
@@ -157,16 +157,18 @@ private struct PhonePicture: View {
 
     @ViewBuilder private var caption: some View {
         if let side {
-            let lines = item.caption.split(separator: "\n", maxSplits: 1).map(String.init)
             VStack(alignment: .leading, spacing: 4) {
                 Text(side).phoneSans(13).foregroundStyle(PhoneColor.muted).phoneWrap()
-                if let title = lines.first { Text(title).phoneSerif(21, weight: 500, relativeTo: .body).phoneWrap() }
-                if lines.count > 1 {
-                    Text(lines[1]).phoneSans(13).foregroundStyle(PhoneColor.muted).phoneWrap()
-                }
+                captionText
             }
             .padding(.horizontal, 3)
-        } else if !item.caption.isEmpty {
+        } else {
+            captionText
+        }
+    }
+
+    @ViewBuilder private var captionText: some View {
+        if !item.caption.isEmpty {
             Text(item.caption).phoneSans(14).foregroundStyle(PhoneColor.prose).phoneWrap()
         }
     }

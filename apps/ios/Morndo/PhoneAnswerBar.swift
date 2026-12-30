@@ -1,6 +1,38 @@
 import SwiftUI
 import UIKit
 
+struct PhoneAnswerBarViewport<Content: View>: View {
+    let screenHeight: CGFloat
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let inset: CGFloat = 5
+        FitHeight(limit: max(0, screenHeight * 0.6 - 2 * inset)) {
+            ViewThatFits(in: .vertical) {
+                content.fixedSize(horizontal: false, vertical: true)
+                ScrollView { content }.scrollBounceBehavior(.basedOnSize)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, inset)
+    }
+
+    private struct FitHeight: Layout {
+        let limit: CGFloat
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            // Measure at the actual width with no height pressure. A short
+            // panel then leaves the rest of the available space to the list.
+            let ideal = subviews[0].sizeThatFits(.init(width: proposal.width, height: nil))
+            return CGSize(width: ideal.width, height: min(ideal.height, limit))
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: .init(bounds.size))
+        }
+    }
+}
+
 struct PhoneAnswerLayout: Layout {
     enum Arrangement { case row, stack }
 

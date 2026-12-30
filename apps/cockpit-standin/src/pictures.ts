@@ -1,4 +1,4 @@
-// Draw three small samples from rectangles. One RGB scanline starts with a zero (no filter).
+import { readFileSync } from "node:fs";
 import { crc32, deflateSync } from "node:zlib";
 import type { DecisionView } from "@morndo/cockpit-api";
 
@@ -24,6 +24,7 @@ function chunk(type: string, data: Buffer) {
 
 type Rect = (x: number, y: number, width: number, height: number, colour: number[]) => void;
 
+// An RGB PNG scanline starts with a zero (no filter).
 function raster(width: number, height: number, paint: (rect: Rect) => void) {
   const stride = 3 * width + 1;
   const pixels = Buffer.alloc(height * stride);
@@ -63,67 +64,9 @@ function draw(steps: number) {
 const one = draw(1), two = draw(2);
 export const phoneSignupSize = { width: 312, height: 344 };
 
-// Two fictional pages drawn from rectangles for the iPhone stand-in.
-const pageGlyphs: Record<string, number[]> = {
-  A: [14, 17, 17, 31, 17, 17, 17], C: [14, 17, 16, 16, 16, 17, 14],
-  E: [31, 16, 16, 30, 16, 16, 31], G: [14, 17, 16, 23, 17, 17, 14],
-  H: [17, 17, 17, 31, 17, 17, 17], I: [14, 4, 4, 4, 4, 4, 14],
-  L: [16, 16, 16, 16, 16, 16, 31], M: [17, 27, 21, 21, 17, 17, 17],
-  N: [17, 25, 21, 19, 17, 17, 17], O: [14, 17, 17, 17, 17, 17, 14],
-  P: [30, 17, 17, 30, 16, 16, 16], R: [30, 17, 17, 30, 20, 18, 17],
-  S: [15, 16, 16, 14, 1, 1, 30], T: [31, 4, 4, 4, 4, 4, 4],
-  U: [17, 17, 17, 17, 17, 17, 14], W: [17, 17, 17, 21, 21, 21, 10],
-  Y: [17, 17, 10, 4, 4, 4, 4], "€": [7, 8, 30, 8, 30, 8, 7],
-  "2": [14, 17, 1, 2, 4, 8, 31], "9": [14, 17, 17, 15, 1, 1, 14],
-};
-
-function lettering(rect: Rect, words: string, x: number, y: number, size: number, colour: number[]) {
-  for (const [index, letter] of Array.from(words).entries()) {
-    pageGlyphs[letter]?.forEach((bits, row) => {
-      for (let column = 0; column < 5; column++) {
-        if (bits & (16 >> column)) rect(x + (index * 6 + column) * size, y + row * size, size, size, colour);
-      }
-    });
-  }
-}
-
-function rounded(rect: Rect, x: number, y: number, w: number, h: number, radius: number, colour: number[]) {
-  for (let row = 0; row < h; row++) {
-    const corner = Math.max(0, radius - 1 - Math.min(row, h - row - 1));
-    const inset = radius - Math.floor(Math.sqrt(radius ** 2 - corner ** 2));
-    rect(x + inset, y + row, w - inset * 2, 1, colour);
-  }
-}
-
-function signupPage(after: boolean) {
-  return raster(phoneSignupSize.width, phoneSignupSize.height, rect => {
-    const paper = [43, 43, 43], text = [236, 236, 236], field = [84, 84, 84], button = [196, 196, 196];
-    rect(0, 0, 312, 344, paper);
-    rounded(rect, 22, 23, 16, 16, 8, button);
-    rounded(rect, 50, 29, 68, 6, 3, field);
-    rounded(rect, 258, 29, 32, 6, 3, field);
-    if (after) {
-      lettering(rect, "ONE PLAN", 22, 62, 4, text);
-      lettering(rect, "€29", 22, 103, 8, text);
-      lettering(rect, "A MONTH", 174, 143, 2, button);
-      for (const [index, length] of [247, 211, 229].entries()) rect(22, 197 + index * 24, length, 7, field);
-    } else {
-      lettering(rect, "CREATE YOUR", 22, 62, 4, text);
-      lettering(rect, "ACCOUNT", 22, 98, 4, text);
-      for (let row = 0; row < 3; row++) {
-        const y = 145 + row * 46;
-        rounded(rect, 22, y, 268, 29, 9, field);
-        rounded(rect, 24, y + 2, 264, 25, 7, paper);
-        rect(38, y + 11, row === 1 ? 128 : 92, 7, field);
-      }
-    }
-    const label = after ? "START NOW" : "SIGN UP";
-    rounded(rect, 22, 281, 268, 40, 20, button);
-    lettering(rect, label, 156 - label.length * 9, 291, 3, [17, 17, 17]);
-  });
-}
-
-const signupToday = signupPage(false), signupAfter = signupPage(true);
+// Fictional sign-up pages drawn with the app's bundled fonts.
+const signupToday = readFileSync(new URL("../fixtures/phone-signup-today.png", import.meta.url));
+const signupAfter = readFileSync(new URL("../fixtures/phone-signup-after.png", import.meta.url));
 
 export function pictureBytes(view: DecisionView, id?: string) {
   for (const block of view.blocks ?? []) {

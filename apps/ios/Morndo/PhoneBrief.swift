@@ -22,6 +22,12 @@ struct PhoneBriefRows {
     }
 }
 
+enum PhoneBriefJump {
+    static func offset(cardTop: CGFloat, lineBottom: CGFloat, viewportTop: CGFloat) -> CGFloat {
+        max(0, cardTop - (lineBottom - viewportTop) - 12)
+    }
+}
+
 struct PhoneBrief: View {
     let workspace: PhoneWorkspace
     let session: PhoneSession
@@ -32,46 +38,62 @@ struct PhoneBrief: View {
     @State private var sending: Set<Cockpit.DecisionId> = []
     @State private var failedRows: [Cockpit.DecisionId: String] = [:]
     @State private var capturePositioned = false
+    @State private var position = ScrollPosition()
+    @State private var decisionsCardTop: CGFloat?
+    @State private var topLineBottom: CGFloat?
+    @State private var jumpToDecisions = false
+
+    private enum BriefSpace { case page }
 
     var body: some View {
         NavigationStack(path: $path) {
             GeometryReader { geometry in
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        if let brief = workspace.brief.view {
-                            page(brief, height: geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom,
-                                 top: geometry.safeAreaInsets.top)
-                                .phoneCaptureReady(path.isEmpty && [1, 2].contains(session.captureScreen ?? 0)
-                                                   ? session.captureScreen : nil)
-                        } else if workspace.brief.failure == nil {
-                            ProgressView("Reading the brief")
-                                .padding(.top, geometry.safeAreaInsets.top + 24)
-                        }
-                        if let failure = workspace.brief.readFailure {
-                            connectionMessage(failure)
-                                .padding(.top, workspace.brief.view == nil ? geometry.safeAreaInsets.top : 0)
-                        }
+                let viewportTop = geometry.frame(in: .global).minY - geometry.safeAreaInsets.top
+                ScrollView {
+                    if let brief = workspace.brief.view {
+                        page(brief, height: geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom,
+                             top: geometry.safeAreaInsets.top)
+                            .phoneCaptureReady(captureScreenReady)
+                    } else if workspace.brief.failure == nil {
+                        ProgressView("Reading the brief")
+                            .padding(.top, geometry.safeAreaInsets.top + 24)
                     }
-                    .ignoresSafeArea(edges: .top)
-                    .onScrollGeometryChange(for: Bool.self) { scroll in
-                        scroll.contentOffset.y + scroll.contentInsets.top > 45
-                    } action: { _, value in
-                        scrolled = value
+                    if let failure = workspace.brief.readFailure {
+                        connectionMessage(failure)
+                            .padding(.top, workspace.brief.view == nil ? geometry.safeAreaInsets.top : 0)
                     }
-                    .overlay(alignment: .top) {
-                        if scrolled, let brief = workspace.brief.view {
-                            PhoneTopLine(title: Clock.longDay(brief.at) ?? brief.at.rawValue)
-                                .accessibilitySortPriority(1)
-                        }
+                }
+                .scrollPosition($position)
+                .ignoresSafeArea(edges: .top)
+                .onScrollGeometryChange(for: Bool.self) { scroll in
+                    scroll.contentOffset.y + scroll.contentInsets.top > 45
+                } action: { _, value in
+                    scrolled = value
+                }
+                .overlay(alignment: .top) {
+                    if let brief = workspace.brief.view {
+                        PhoneTopLine(title: Clock.longDay(brief.at) ?? brief.at.rawValue)
+                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: {
+                                topLineBottom = $0
+                            }
+                            .opacity(scrolled ? 1 : 0)
+                            .allowsHitTesting(scrolled)
+                            .accessibilityHidden(!scrolled)
+                            .accessibilitySortPriority(1)
                     }
-                    .onChange(of: workspace.brief.view?.at, initial: true) { _, at in
-                        guard at != nil, !capturePositioned else { return }
-                        capturePositioned = true
-                        if session.captureScreen == 2 { proxy.scrollTo("yours", anchor: .top) }
-                        if session.captureScreen == 3 || session.captureScreen == 4,
-                           let first = workspace.brief.view?.decisions.first {
-                            path = [first.id]
-                        }
+                }
+                .onChange(of: decisionsOffset(viewportTop: viewportTop), initial: true) { _, offset in
+                    guard let offset else { return }
+                    position.scrollTo(y: offset)
+                    jumpToDecisions = false
+                }
+                .onChange(of: workspace.brief.view?.at, initial: true) { _, at in
+                    guard at != nil, !capturePositioned else { return }
+                    capturePositioned = true
+                    if session.captureScreen == 2 { jumpToDecisions = true }
+                    if session.captureScreen == 3 || session.captureScreen == 4,
+                       let first = workspace.brief.view?.decisions.first {
+                        path = [first.id]
                     }
                 }
             }
@@ -90,6 +112,16 @@ struct PhoneBrief: View {
         .onChange(of: path) { _, path in
             if path.isEmpty { workspace.closeDecision() }
         }
+    }
+
+    private var captureScreenReady: Int? {
+        guard path.isEmpty, let screen = session.captureScreen else { return nil }
+        return screen == 1 || (screen == 2 && scrolled && !jumpToDecisions) ? screen : nil
+    }
+
+    private func decisionsOffset(viewportTop: CGFloat) -> CGFloat? {
+        guard jumpToDecisions, let decisionsCardTop, let topLineBottom else { return nil }
+        return PhoneBriefJump.offset(cardTop: decisionsCardTop, lineBottom: topLineBottom, viewportTop: viewportTop)
     }
 
     private func page(_ brief: Cockpit.BriefView, height: CGFloat, top: CGFloat) -> some View {
@@ -127,6 +159,9 @@ struct PhoneBrief: View {
                 }
                 .padding(20)
                 .background(PhoneColor.surface, in: RoundedRectangle(cornerRadius: 12))
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(BriefSpace.page)).minY } action: {
+                    decisionsCardTop = $0
+                }
                 .padding(.horizontal, 16)
                 .padding(.top, 22)
 
@@ -145,11 +180,10 @@ struct PhoneBrief: View {
                     .padding(.top, 30)
                 }
             }
-            .padding(.top, session.captureScreen == 2 ? PhoneSpacing.topLine : 0)
             .frame(minHeight: max(0, height - top - 48), alignment: .top)
-            .id("yours")
         }
         .padding(.bottom, 16)
+        .coordinateSpace(.named(BriefSpace.page))
     }
 
     private func sectionTitle(_ title: String, caption: String, icon: String, count: Int64) -> some View {
