@@ -106,6 +106,12 @@ struct PhonePill: View {
     }
 }
 
+struct PhoneSuggestedLabel: View {
+    var body: some View {
+        Text("Suggested").phoneSans(13).foregroundStyle(PhoneColor.muted).phoneWrap()
+    }
+}
+
 struct PhoneBreadcrumb: View {
     let title: String
 

@@ -119,7 +119,9 @@ struct PhoneBrief: View {
                     guard at != nil, !capturePositioned else { return }
                     capturePositioned = true
                     if session.captureScreen == 2 { jumpToDecisions = true }
-                    if [3, 4, 6].contains(session.captureScreen ?? 0),
+                    if session.captureScreen == 7, let rows = workspace.brief.view?.decisions, rows.count > 1 {
+                        path = [rows[1].id]
+                    } else if [3, 4, 6].contains(session.captureScreen ?? 0),
                        let first = workspace.brief.view?.decisions.first {
                         path = [first.id]
                     }
@@ -139,7 +141,10 @@ struct PhoneBrief: View {
         }
         .onChange(of: path) { _, path in
             if path.isEmpty { workspace.closeDecision() }
-            else { workspace.leaveBrief() }
+            else {
+                workspace.leaveBrief()
+                failedRows.removeAll()
+            }
         }
     }
 
@@ -238,6 +243,7 @@ struct PhoneBrief: View {
 
     private func decisionRow(_ row: Cockpit.BriefDecision) -> some View {
         let recommendation = recommendation(row)
+        let refusal = workspace.quickAnswerRefusalTitle(row.id)
         return VStack(alignment: .leading, spacing: 4) {
             TimelineView(.periodic(from: .now, by: 30)) { tick in
                 let now = workspace.brief.hubTime(at: tick.date) ?? tick.date
@@ -268,21 +274,28 @@ struct PhoneBrief: View {
                 Text(row.context).phoneSans(16).foregroundStyle(PhoneColor.prose)
                     .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
             }
-            if row.state != .open, !row.doneNote.isEmpty {
+            if let refusal {
+                Text(refusal).phoneSans(14, weight: 600).foregroundStyle(PhoneColor.muted).phoneWrap()
+                Text(row.doneNote).phoneSans(15).foregroundStyle(PhoneColor.secondary).phoneWrap()
+            } else if row.state != .open, !row.doneNote.isEmpty {
                 Text(row.doneNote).phoneSans(15).foregroundStyle(PhoneColor.secondary)
             }
-            if let failure = failedRows[row.id] { Text(failure).phoneSans(14).foregroundStyle(PhoneColor.muted) }
+            if refusal == nil, let failure = failedRows[row.id] {
+                Text(failure).phoneSans(14).foregroundStyle(PhoneColor.muted)
+            }
 
             PhoneAnswerLayout {
-                Button {
-                    path.append(row.id)
-                } label: {
-                    PhoneOpenBriefLabel()
+                if refusal == nil || row.state != .expired {
+                    Button {
+                        path.append(row.id)
+                    } label: {
+                        PhoneOpenBriefLabel()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open brief, \(row.title)")
+                    .accessibilityIdentifier("open-decision")
+                    .layoutPriority(recommendation == nil && typeSize >= .xxxLarge ? 1 : 0)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Open brief, \(row.title)")
-                .accessibilityIdentifier("open-decision")
-                .layoutPriority(recommendation == nil && typeSize >= .xxxLarge ? 1 : 0)
 
                 if let recommendation {
                     Button {

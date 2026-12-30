@@ -96,7 +96,15 @@ final class DecisionModel {
     private let hub: any Hub
     private(set) var view: Cockpit.DecisionView?
     private var readFailure: String?
-    private(set) var actionFailure: String?
+    private var actionError: HubFailure?
+    var actionFailure: String? { actionError?.words(record: "decision") }
+    var actionRefusal: String? {
+        if case .http(let status, let problem) = actionError,
+           status == 404 || status == 409, let detail = problem?.detail, !detail.isEmpty {
+            return detail
+        }
+        return actionFailure
+    }
     private(set) var acting = false
     var failure: String? { actionFailure ?? readFailure }
 
@@ -122,7 +130,7 @@ final class DecisionModel {
         }
     }
 
-    func dismissFailure() { actionFailure = nil }
+    func dismissFailure() { actionError = nil }
 
     /// A next step's "By when", judged by the hub's now: "Done 09:10", "Today, 17:00", "Tomorrow", "Wednesday", "20 Nov",
     /// "Overdue", or "After your answer" when it has no time yet.
@@ -302,14 +310,14 @@ final class DecisionModel {
         guard !acting else { return false }
         acting = true
         defer { acting = false }
-        actionFailure = nil
+        actionError = nil
         do {
             try await hub.send(command)
         } catch {
-            actionFailure = (error as? HubFailure)?.words(record: "decision") ?? "The hub cannot be reached."
+            actionError = (error as? HubFailure) ?? .unreachable("decision command failed")
         }
         await load()
-        return actionFailure == nil
+        return actionError == nil
     }
 }
 
@@ -335,8 +343,7 @@ enum DecisionLinks {
     }
 
     static func attributed(_ words: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        var text = (try? AttributedString(markdown: words, options: options)) ?? AttributedString(words)
+        var text = LaneMarkdownParser.inline(words)
         let blocked = text.runs.compactMap { run in
             run.link.map { allows($0) } == false ? run.range : nil
         }

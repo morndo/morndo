@@ -4,6 +4,7 @@ import { artwork } from "../../cockpit-standin/src/artwork.ts";
 import { phoneSignupSize } from "../../cockpit-standin/src/pictures.ts";
 import { briefView } from "../../hub/src/application/cockpit-views/brief.ts";
 import { decisionIdOf, watchDecisions } from "../../hub/src/application/cockpit-views/decisions.ts";
+import { filedComparison } from "./markdown-brief.mjs";
 
 const design = process.argv.includes("--design");
 const plain = process.argv.includes("--plain");
@@ -128,17 +129,31 @@ function plainFixture() {
     status: "open", source: "open", decision: null, resolution: null, settledAt: null, askedAgain: false,
     answerable: null, brief: null, briefVersion: 0, draftedBy: null,
   };
-  const id = "d1"; // The existing stand-in record under which this hub-shaped sample is served.
-  const projected = watchDecisions({ board: () => ({ items: [ask] }), subscribe: () => () => {} }, () => now, () => {});
-  const detail = projected.read(decisionIdOf(ask));
+  const brief = filedComparison(now);
+  const filed = {
+    ...ask, id: "workshop-labels", title: brief.headline, shortTitle: "Workshop labels",
+    brief, briefVersion: 1, answerBy: "tap", options: brief.options.map(option => ({ ...option, detail: null })),
+    recommendation: brief.recommend, minutes: brief.minutes, deadline: brief.due,
+  };
+  // Keep the stand-in's route IDs while using the real hub's projection.
+  const asks = new Map([["d1", ask], ["d2", filed]]);
+  const projected = watchDecisions({ board: () => ({ items: [...asks.values()] }), subscribe: () => () => {} }, () => now, () => {});
+  const details = new Map([...asks].map(([id, source]) => {
+    const detail = projected.read(decisionIdOf(source));
+    if (!detail) throw new Error("The hub did not project the plain decision.");
+    return [id, { ...detail, id }];
+  }));
   projected.stop();
-  if (!detail) throw new Error("The hub did not project the plain decision.");
   return {
-    seedDecision: view => view.id === id ? { ...detail, id } : view,
+    seedDecision: view => details.get(view.id) ?? view,
     projectBrief: view => {
-      const open = view.decisions.some(row => row.id === id && row.state === "open");
-      const brief = briefView(open ? [ask] : [], now);
-      return { ...brief, decisions: brief.decisions.map(row => ({ ...row, id })) };
+      const open = [...asks].filter(([id]) => view.decisions.some(row => row.id === id && row.state === "open"));
+      const brief = briefView(open.map(([, source]) => source), now);
+      return {
+        ...brief,
+        decisions: open.flatMap(([id, source]) => brief.decisions
+          .filter(row => row.id === decisionIdOf(source)).map(row => ({ ...row, id }))),
+      };
     },
   };
 }

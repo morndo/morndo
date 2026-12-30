@@ -21,7 +21,7 @@ struct PhoneDecision: View {
                     ScrollView {
                         if let model, let view = model.view {
                             document(model, view)
-                                .phoneCaptureReady(pendingPictures == 0 && [3, 4, 6].contains(captureScreen ?? 0)
+                                .phoneCaptureReady(pendingPictures == 0 && [3, 4, 6, 7].contains(captureScreen ?? 0)
                                                    ? captureScreen : nil)
                         } else if let failure = model?.failure {
                             VStack(alignment: .leading, spacing: 12) {
@@ -47,6 +47,7 @@ struct PhoneDecision: View {
                     }
                     .onChange(of: model?.view?.id) { _, loaded in
                         if captureScreen == 4, loaded != nil { proxy.scrollTo("decision-lower", anchor: .top) }
+                        if captureScreen == 7, loaded != nil { proxy.scrollTo("options-compared", anchor: .top) }
                     }
                 }
                 if let model, let view = model.view {
@@ -87,8 +88,7 @@ struct PhoneDecision: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("decision-title")
                 if let lead = PhoneDecisionLead.text(for: view) {
-                    Text(lead).phoneSans(17).foregroundStyle(PhoneColor.prose)
-                        .lineSpacing(5).phoneWrap()
+                    prose(lead, size: 17)
                 }
                 if let failure = model.failure, model.actionFailure == nil {
                     Text(failure).phoneSans(15).foregroundStyle(PhoneColor.muted).phoneWrap()
@@ -152,7 +152,7 @@ struct PhoneDecision: View {
             group("Context", number) {
                 if let text = view.context {
                     if view.contextKind == .markdown { markdown(text) }
-                    else { Text(text).phoneMono(13).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+                    else { PhoneDecisionCode(words: text) }
                 }
             }
         case .shared(.examples):
@@ -165,6 +165,7 @@ struct PhoneDecision: View {
         case .shared(.filed(let index)):
             if let part = view.sections?[index] {
                 group(part.title, number) { markdown(part.text) }
+                    .id(part.title == "Options compared" ? "options-compared" : "filed-\(index)")
             }
         case .shared(.proof):
             group("Proof", number) {
@@ -194,7 +195,7 @@ struct PhoneDecision: View {
             group("Next steps", number) {
                 ForEach(Array(view.nextSteps.enumerated()), id: \.offset) { _, step in
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(step.step).phoneSans(16, weight: 600).phoneWrap()
+                        prose(step.step)
                         Text(step.who).phoneSans(14).phoneWrap()
                         Text(model.dueWords(step, now: model.hubNow(at: .now))).phoneSans(14).phoneWrap()
                     }
@@ -204,7 +205,7 @@ struct PhoneDecision: View {
     }
 
     private var suggested: some View {
-        Text("Suggested").phoneSans(13).foregroundStyle(PhoneColor.muted)
+        PhoneSuggestedLabel()
     }
 
     private func group<Content: View>(_ title: String, _ number: Int,
@@ -249,14 +250,11 @@ struct PhoneDecision: View {
     }
 
     private func prose(_ text: String, size: CGFloat = 16) -> some View {
-        Text(text).phoneSans(size).foregroundStyle(PhoneColor.prose)
-            .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+        PhoneDecisionMarkdown(source: text, size: size)
     }
 
     private func markdown(_ words: String) -> some View {
-        Text(DecisionLinks.attributed(words)).phoneSans(16).foregroundStyle(PhoneColor.prose)
-            .lineSpacing(4).textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
+        PhoneDecisionMarkdown(source: words)
     }
 
     private func comparisonTitle(_ block: Cockpit.DecisionBlock?) -> String? {
@@ -309,12 +307,11 @@ struct PhoneSuggestion: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(words).phoneSerif(21, relativeTo: .body).lineSpacing(5).phoneWrap()
+            PhoneDecisionMarkdown(source: words, size: 21, color: PhoneColor.text, serif: true)
             if let guardrail {
                 HStack(alignment: .top, spacing: 9) {
                     IconView(name: "shield", size: 18).foregroundStyle(PhoneColor.muted)
-                    Text(guardrail).phoneSans(15).foregroundStyle(PhoneColor.secondary)
-                        .lineSpacing(4).phoneWrap()
+                    PhoneDecisionMarkdown(source: guardrail, size: 15, color: PhoneColor.secondary)
                 }
             }
         }

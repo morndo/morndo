@@ -31,6 +31,7 @@ The two phone scripts each create, boot and delete a dedicated headless
 simulator. Set `MORNDO_IOS_DEVICE` to reuse a dedicated, shut-down
 device. Set `MORNDO_CALM_GATE` to run a host-specific load check before
 the scripts boot a simulator or invoke Xcode. The test script starts
-its stand-in on loopback port 44271. The capture script writes six
+its stand-in on loopback port 44271. The capture script writes seven
 images to the external directory in `$shots` and fixes both clocks.
-Images 05 and 06 use the plain hub brief and a written-answer decision.
+Images 05 through 07 use the plain hub brief, a written-answer decision,
+and a filed comparison at Options compared.

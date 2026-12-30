@@ -84,4 +84,4 @@ kill "$server_pid"
 wait "$server_pid" || :
 server_pid=
 start_standin --plain
-for screen in 5 6; do capture "$screen"; done
+for screen in 5 6 7; do capture "$screen"; done

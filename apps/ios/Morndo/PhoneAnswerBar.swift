@@ -167,8 +167,14 @@ struct PhoneAnswerBar: View {
                     .accessibilityAddTraits(.updatesFrequently)
             }
             if !sentence.isEmpty {
-                Text(sentence).phoneSans(14).foregroundStyle(PhoneColor.muted).phoneWrap()
-                    .padding(.horizontal, 10)
+                Group {
+                    if view.state == .open, sentence == view.ifNoAnswer {
+                        PhoneDecisionMarkdown(source: sentence, size: 14, color: PhoneColor.muted)
+                    } else {
+                        Text(sentence).phoneSans(14).foregroundStyle(PhoneColor.muted).phoneWrap()
+                    }
+                }
+                .padding(.horizontal, 10)
             }
             if !answers.isEmpty {
                 PhoneAnswerLayout {

@@ -16,19 +16,31 @@ final class PhoneWorkspace {
     private var briefVisit = 0
 
     private struct QuickAnswer {
+        enum Outcome: Equatable {
+            case answered
+            case refused(Cockpit.DecisionState?)
+            case takenBack
+        }
+
         let row: Cockpit.BriefDecision
         let index: Int
         let label: String
         let model: DecisionModel
         var note: String
-        var takenBack = false
+        var outcome: Outcome
 
         var display: Cockpit.BriefDecision {
-            guard !takenBack else { return row }
             var display = row
-            display.state = .answered
+            switch outcome {
+            case .takenBack: return row
+            case .answered:
+                display.state = .answered
+                display.doneNote = note.isEmpty ? "You chose \(label)." : note
+            case .refused(let state):
+                display.state = state ?? .open
+                display.doneNote = note
+            }
             display.canDecide = false
-            display.doneNote = note.isEmpty ? "You chose \(label)." : note
             return display
         }
     }
@@ -114,15 +126,27 @@ final class PhoneWorkspace {
             refreshAgain = false
             await brief.load()
             if let currentDecision, !currentDecision.acting { await currentDecision.load() }
-            for answer in Array(quickAnswers.values) where !answer.takenBack && !answer.model.acting {
+            for answer in Array(quickAnswers.values) where answer.outcome != .takenBack && !answer.model.acting {
+                if case .refused(let state) = answer.outcome, state != nil && state != .open { continue }
                 if answer.model !== currentDecision { await answer.model.load() }
-                if let note = answer.model.view?.doneNote, !note.isEmpty,
-                   quickAnswers[answer.row.id]?.model === answer.model {
-                    quickAnswers[answer.row.id]?.note = note
+                if quickAnswers[answer.row.id]?.model === answer.model {
+                    if case .refused = answer.outcome {
+                        quickAnswers[answer.row.id]?.outcome = .refused(refusalState(of: answer.model, row: answer.row))
+                    } else if let note = answer.model.view?.doneNote, !note.isEmpty {
+                        quickAnswers[answer.row.id]?.note = note
+                    }
                 }
             }
-            let open = Set(brief.view?.decisions.filter { $0.state == .open }.map(\.id) ?? [])
-            quickAnswers = quickAnswers.filter { !$0.value.takenBack || !open.contains($0.key) }
+            if brief.readFailure == nil {
+                let open = Set(brief.view?.decisions.filter { $0.state == .open }.map(\.id) ?? [])
+                quickAnswers = quickAnswers.filter { id, answer in
+                    guard open.contains(id) else { return true }
+                    switch answer.outcome {
+                    case .answered, .refused(.some(.answered)), .refused(.some(.expired)): return true
+                    case .takenBack, .refused: return false
+                    }
+                }
+            }
         } while refreshAgain && !needsForegroundRead
     }
 
@@ -143,10 +167,18 @@ final class PhoneWorkspace {
         let position = decisionRows.enumerated().first { $0.element.id == id }
         let visit = briefVisit
         let model = DecisionModel(hub: hub, id: id)
+        func finish(_ failure: String?) -> String? {
+            if let position, visit == briefVisit {
+                let outcome: QuickAnswer.Outcome = failure == nil ? .answered : .refused(refusalState(of: model, row: position.element))
+                quickAnswers[id] = QuickAnswer(row: position.element, index: position.offset, label: shownLabel,
+                                               model: model, note: failure ?? model.view?.doneNote ?? "", outcome: outcome)
+            }
+            return failure
+        }
         await model.load()
-        if let failure = model.failure { return failure }
+        if let failure = model.failure { return finish(failure) }
         guard let detail = model.view, Self.quickAnswerLabel(for: detail) == shownLabel else {
-            return "This answer changed. Open the brief to review it."
+            return finish("This answer changed. Open the brief to review it.")
         }
         let matchingOptions = model.options.filter { $0.label == shownLabel }
         if let option = matchingOptions.first(where: \.recommended) ?? matchingOptions.first {
@@ -154,16 +186,29 @@ final class PhoneWorkspace {
         } else {
             await model.approve()
         }
-        if let failure = model.actionFailure { return failure }
-        if let position, visit == briefVisit {
-            quickAnswers[id] = QuickAnswer(row: position.element, index: position.offset, label: shownLabel,
-                                           model: model, note: model.view?.doneNote ?? "")
+        return finish(model.actionRefusal)
+    }
+
+    private func refusalState(of model: DecisionModel, row: Cockpit.BriefDecision) -> Cockpit.DecisionState? {
+        if let state = model.view?.state { return state }
+        // The hub stops serving the exact decision version when it expires.
+        if let due = row.dueAt.date, due.timeIntervalSince1970 != 0, let now = brief.hubTime(at: .now), due <= now {
+            return .expired
         }
         return nil
     }
 
+    func quickAnswerRefusalTitle(_ id: Cockpit.DecisionId) -> String? {
+        guard let answer = quickAnswers[id], case .refused(let state) = answer.outcome else { return nil }
+        switch state {
+        case .answered, .approved, .declined: return "Answered elsewhere"
+        case .expired: return "Expired"
+        default: return "Answer refused"
+        }
+    }
+
     func canUndoQuickAnswer(_ id: Cockpit.DecisionId) -> Bool {
-        guard let answer = quickAnswers[id], !answer.takenBack else { return false }
+        guard let answer = quickAnswers[id], answer.outcome == .answered else { return false }
         return answer.model.actions.contains(.undo)
     }
 
@@ -172,7 +217,7 @@ final class PhoneWorkspace {
         await answer.model.undo()
         if let failure = answer.model.actionFailure { return failure }
         if quickAnswers[id]?.model === answer.model {
-            quickAnswers[id]?.takenBack = true
+            quickAnswers[id]?.outcome = .takenBack
         }
         await refresh()
         return nil
