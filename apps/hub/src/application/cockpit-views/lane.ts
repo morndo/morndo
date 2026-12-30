@@ -1,6 +1,6 @@
 import type { LaneSession, LaneView, Step } from "@morndo/cockpit-api";
 import { OWNER_ID, type Person, type RosterEntry } from "@morndo/domain";
-import { classifyCheckResult, type PaneRun } from "@morndo/protocol";
+import { classifyCheckResult, latestPaneChecks, type PaneRun } from "@morndo/protocol";
 import type { LaneLead, LaneRecords } from "../lane-records.ts";
 import type { SessionLaneListing } from "../ports.ts";
 import { leadForEngine, leadOf, managerActor, memberActor, owner } from "./actors.ts";
@@ -24,6 +24,15 @@ export function laneLead(
   return leadOf(session, ownerName, self);
 }
 
+function checkResultLabel(result: string): string {
+  const text = result.trim();
+  const opening = /^[\s"'“‘([{<]+/u.exec(text)?.[0].length ?? 0;
+  const end = text.slice(opening).search(/[;,(]|\.(?= )/u);
+  const label = end < 0 ? text : text.slice(0, opening + end).trimEnd();
+  const chars = Array.from(label);
+  return chars.length <= 40 ? label : chars.slice(0, 39).join("") + "…";
+}
+
 function runSteps(run: PaneRun): Step[] {
   const kinds = { todo: "todo", running: "now", done: "ok", failed: "todo" } as const;
   const steps: Step[] = run.steps.map(step => ({
@@ -39,14 +48,13 @@ function runSteps(run: PaneRun): Step[] {
     const rounds = `${review.rounds} round${review.rounds === 1 ? "" : "s"}`;
     steps.push({ kind: serious === 0 ? "ok" : "todo", text: `Fresh review: ${rounds}, ${findings}`, who: "", doneAt: serious === 0 ? stamp(Date.parse(review.at)) : null });
   }
-  for (const check of run.checks) {
-    if (check.kind === "probe") continue;
+  for (const check of latestPaneChecks(run.checks)) {
     const outcome = classifyCheckResult(check.result);
     if (outcome === null) continue;
     const passed = outcome === "passed";
     steps.push({
       kind: passed ? "ok" : "todo", text: `${passed ? "Checked" : "Check failed"}: ${check.text}`,
-      who: check.result, doneAt: passed ? stamp(Date.parse(check.at)) : null,
+      who: checkResultLabel(check.result), doneAt: passed ? stamp(Date.parse(check.at)) : null,
     });
   }
   return steps;

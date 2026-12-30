@@ -29,23 +29,33 @@ function runFields(text: ReturnType<typeof z.string>) {
 const input = z.object(runFields(z.string()));
 export type PaneRun = z.output<typeof input>;
 
-const failureStart = /^(?!fail-closed\b)(?:fail(?:s|ed|ing)?|broken|not\s+(?:ok|green|passed|passing)|(?:does|did)\s+not\s+pass)\b/;
-const failureWords = /\b(?:fail(?:s|ed|ing|ures?)?|red|broken|not\s+(?:ok|green|pass(?:es|ed|ing)?))\b/;
-const zeroCounts = /(?<![\w.])(?:0|zero)\s+(?:(?:checks|tests)\s+)?(?:fail(?:s|ed|ing|ures?)?|broken)\b|\b(?:no|without)\s+failures\b|\bfail(?:ed)?\s*[:=]\s*0\b(?!\.\d)/g;
-const passes = /^(?:(?:all\s+(?:(?:checks|tests)\s+)?)?(?:pass(?:es|ed|ing)?|green)|ok|clean|(?:0|zero)\s+(?:(?:checks|tests)\s+)?fail(?:s|ed|ing|ures?)?)\b/;
+const failureStart = /^(?!fail-closed\b)(?:fail(?:s|ed|ure)?|broken|not\s+(?:ok|green|passed|passing)|(?:does|did)\s+not\s+pass|0*[1-9]\d*(?:\/\d+)?\s+(?:(?:tests|checks)\s+)?(?:failed|failures?|errors?|broken|red))\b/;
+const passStart = /^(?:0\s+failed|no\s+failures|(?:all\s+)?(?:\d+(?:\/\d+)?\s+)?(?:(?:tests|checks)\s+)?(?:pass(?:es|ed)?|ok|green|clean))\b/;
+const verdictEnd = /^[;,:.()[\]!\p{Pd}]/u;
+const failureWords = /\b(?:fail(?:ed|ures?)?|errors?|red|broken)\b/;
+const zeroCounts = /(?<![\w./])(?:0+(?:\/\d+)?|zero)\s+(?:(?:checks|tests)\s+)?(?:fail(?:ed|ures?)?|errors?|red|broken)\b|\b(?:no|without)\s+(?:failures?|errors?)\b|\b(?:fail(?:ed|ures?)?|errors?)\s*[:=]\s*0+\b(?!\.\d)/g;
 
 const intendedFailure = /\bas\s+(?:expected|planned|intended)\b|\bfor\s+the\s+(?:stated|right)\s+reasons?\b|\b(?:on\s+purpose|by\s+design)\b/;
 const recoveredFailure = /(?:->|→)\s*(?:pass(?:es|ed|ing)?|green)\b|\b(?:pass(?:es|ed|ing)?|green)\s+(?:now|on\s+(?:the\s+)?head)\b|\bnow\s+(?:pass(?:es|ed|ing)?|green)\b/;
-const qualifiedPass = /\b(?:except|apart\s+from|pending)\b/;
+const qualifiedPass = /\b(?:except|apart\s+from|pending|queued|so\s+far|still|not\s+yet|unproven)\b/;
+const deniedPass = /^:\s*(?:false|no|not)\b/;
+
+function afterVerdict(words: string, opener: RegExp): string | null {
+  const match = opener.exec(words);
+  if (!match) return null;
+  const rest = words.slice(match[0].length).trimStart();
+  return rest === "" || verdictEnd.test(rest) ? rest : null;
+}
 
 export function classifyCheckResult(result: string): "passed" | "failed" | null {
   const words = result.toLowerCase().replace(/^[\s"'“‘([{<]+/u, "");
   // Retain a spacer so removing a leading zero count cannot promote a later word into a verdict.
-  const evidence = words.replace(zeroCounts, " ");
-  if (failureStart.test(evidence)) {
+  if (afterVerdict(words, failureStart) !== null && failureStart.test(words.replace(zeroCounts, " "))) {
     return intendedFailure.test(words) || recoveredFailure.test(words) ? null : "failed";
   }
-  return passes.test(words) && !qualifiedPass.test(words) && !failureWords.test(evidence) ? "passed" : null;
+  const rest = afterVerdict(words, passStart);
+  return rest !== null && !deniedPass.test(rest) && !qualifiedPass.test(rest) &&
+    !failureWords.test(rest.replace(zeroCounts, " ")) ? "passed" : null;
 }
 
 // JSON escapes unpaired surrogates. Percent-encoding the JSON gives one triplet per escaped UTF-8 byte.
@@ -89,11 +99,24 @@ function clipResult(result: string, limit: number, outcome = classifyCheckResult
   return classifyCheckResult(labelled) === outcome ? labelled : label;
 }
 
-function visibleChecks(checks: PaneRun["checks"]): PaneRun["checks"] {
+// Summary checks are appended in order. A newer row replaces the previous verdict before filtering.
+export function latestPaneChecks(checks: PaneRun["checks"]): PaneRun["checks"] {
+  const latest = new Map<string, PaneRun["checks"][number]>();
+  for (const check of checks) {
+    if (check.kind === "probe") continue;
+    const key = check.text.trim().toLowerCase();
+    latest.delete(key);
+    latest.set(key, check);
+  }
+  return [...latest.values()];
+}
+
+function visibleChecks(rows: PaneRun["checks"]): PaneRun["checks"] {
+  const checks = latestPaneChecks(rows);
   const visible: PaneRun["checks"] = [];
   for (let index = checks.length - 1; index >= 0 && visible.length < MAX_CHECKS; index--) {
     const check = checks[index];
-    if (!check || check.kind === "probe") continue;
+    if (!check) continue;
     const outcome = classifyCheckResult(check.result);
     if (outcome) visible.push({ ...check, text: line(check.text), result: clipResult(line(check.result), MAX_TEXT, outcome) });
   }
