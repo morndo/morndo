@@ -20,7 +20,18 @@ final class DecisionJourneyTests: XCTestCase {
         XCTAssertTrue(takeBack.waitForExistence(timeout: 10))
         takeBack.tap()
         XCTAssertTrue(answer.waitForExistence(timeout: 10))
-        app.navigationBars.buttons.firstMatch.tap()
+        let back = app.buttons["decision-back"]
+        XCTAssertTrue(back.exists)
+        XCTAssertGreaterThanOrEqual(back.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(back.frame.height, 44)
+        XCTAssertLessThanOrEqual(back.frame.minX, 2)
+        back.tap()
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+
+        open.tap()
+        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.001, dy: 0.5))
+        edge.press(forDuration: 0.06, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)))
         XCTAssertTrue(open.waitForExistence(timeout: 10))
     }
 }

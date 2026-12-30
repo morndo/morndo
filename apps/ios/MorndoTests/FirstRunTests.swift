@@ -39,7 +39,7 @@ import Testing
         #expect(await hub.briefReads == 2)
     }
 
-    @Test func blocksAndSpendRequireOpeningTheBrief() async throws {
+    @Test func thePhoneUsesTheMacsWordAndTheHubsReadFirstPolicy() async throws {
         let hub = TestHub()
         let model = DecisionModel(hub: hub, id: "sample")
         await model.load()
@@ -52,7 +52,8 @@ import Testing
         #expect(PhoneWorkspace.quickAnswerLabel(for: detail) == nil)
 
         detail.blocks = []
-        detail.numbers = [.init(label: "Budget", money: .init(amountMinor: 2400, currency: "EUR"), sub: nil, value: "")]
+        detail.approveLabel = ""
+        detail.options = [.init(key: "wait", label: "Wait", recommended: true)]
         #expect(PhoneWorkspace.quickAnswerLabel(for: detail) == nil)
     }
 
