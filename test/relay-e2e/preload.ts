@@ -13,10 +13,21 @@ const timeout = AbortSignal.timeout.bind(AbortSignal);
 AbortSignal.timeout = (ms) => timeout(ms === 25_000 ? 1300 : ms);
 
 const network = globalThis.fetch;
-globalThis.fetch = (input, init) => {
+globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : input);
-  if (url.origin === "https://api.anthropic.com" && process.env.RELAY_TEST_MODEL)
-    return network(new URL(url.pathname, process.env.RELAY_TEST_MODEL), init);
+  if (url.origin === "https://api.anthropic.com" && process.env.RELAY_TEST_MODEL) {
+    const response = await network(new URL(url.pathname, process.env.RELAY_TEST_MODEL), init);
+    if (url.pathname === "/v1/messages/count_tokens" && process.env.RELAY_TEST_STOP_AFTER_COUNT) {
+      // Receive the whole count from the model before pressing Stop.
+      // Hold the response at this boundary even if the SDK caller skips its permission check.
+      await response.clone().arrayBuffer();
+      const stopped = await network(new URL("/test/stop-after-count", process.env.MORNDO_RELAY_ASKER_HUB), {
+        method: "POST",
+      });
+      if (stopped.status !== 204) throw new Error("test Stop was not confirmed");
+    }
+    return response;
+  }
   if (url.protocol !== "http:" || url.hostname !== "127.0.0.1")
     throw new Error("integration network is loopback only");
   return network(input, init);

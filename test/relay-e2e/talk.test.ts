@@ -145,6 +145,22 @@ for (const where of ["fetch", "call", "in-flight", "send"] as const) {
   });
 }
 
+void test("4: Stop after the token count prevents the message request", async (t) => {
+  const r = await rig(t);
+  await r.sendReport();
+  await r.pass({ RELAY_TEST_STOP_AFTER_COUNT: "1" });
+
+  assert.equal(r.counts.length, 1);
+  const state = await r.view();
+  assert.equal(state.running, false);
+  assert.equal(state.confirmed, true);
+  assert.equal(r.generations.length, 0, "the model received a message request after the confirmed Stop");
+  assert.ok(!r.requests.includes("/api/agent/relay/submit"));
+  const talk = await r.talk();
+  assert.equal(talk?.pending, undefined);
+  assert.equal(talk?.question, undefined);
+});
+
 void test("5: the last lease permits actions only until the 120-second boundary", async (t) => {
   const r = await rig(t);
   const { granted } = await r.waitLease();

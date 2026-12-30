@@ -177,6 +177,11 @@ export async function rig(t: TestContext, start = true, initialTime = day) {
   let disconnected = false;
   const gate = await listen(async (req, res) => {
     const path = req.url!;
+    if (req.method === "POST" && path === "/test/stop-after-count") {
+      await stopHub();
+      res.writeHead(204).end();
+      return;
+    }
     const raw = await body(req);
     if (disconnected && path.startsWith("/v1/")) {
       res.writeHead(503).end();
@@ -380,8 +385,8 @@ export async function rig(t: TestContext, start = true, initialTime = day) {
     runs.push(child);
     return child;
   };
-  const pass = async () => {
-    const child = launch();
+  const pass = async (extra?: NodeJS.ProcessEnv) => {
+    const child = launch(extra);
     assert.deepEqual(await child.done, { code: 0, signal: null });
     assert.match(child.output(), /^\d{4}-\d{2}-\d{2}\/(am|pm) [a-z]+ [a-z]+\n$/);
     assert.deepEqual(gate.errors, []);

@@ -51,6 +51,21 @@ test("a count over budget never sends the message", async () => {
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
+test("Stop after the token count prevents the message request", async () => {
+  const count = Response.json({ input_tokens: 30 });
+  const fetcher = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(count)
+    .mockResolvedValueOnce(reply({ question: form }));
+  const stillAllowed = vi.fn(async () => !count.bodyUsed);
+
+  const result = await makeModel(randomBytes(24).toString("base64url"), fetcher)(body, stillAllowed);
+
+  expect(fetcher.mock.calls.map(([url]) => new URL(url instanceof Request ? url.url : url).pathname))
+    .toEqual(["/v1/messages/count_tokens"]);
+  expect(stillAllowed).toHaveBeenCalledTimes(1);
+  expect(result).toBeUndefined();
+});
+
 test.each([
   ["refusal", () => reply({ question: form }, "refusal")],
   ["truncated", () => reply({ question: form }, "max_tokens")],
