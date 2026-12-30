@@ -85,6 +85,7 @@ export type Home = {
   control: Control;
   talks: Map<string, Talk>;
   charge: (talk: string) => boolean;
+  called: (talk: string) => boolean;
 };
 export interface RelayStore {
   control(): Control;
@@ -109,6 +110,9 @@ export function slot(talk: string) {
   );
   const opens = utc / 1000 + ((talk.endsWith("am") ? 7.5 : 15) - hour) * 3600;
   return { opens, report: opens + 3600, question: opens + 12600, end: opens + 14400 };
+}
+function knowsReport(t: Talk | undefined, deadline: number) {
+  return !!t?.report?.body && t.report.time <= deadline;
 }
 function live(c: Control, now: number) {
   return fresh(c, now) && c.granted > now;
@@ -351,7 +355,7 @@ export class Relay {
         const t = h.talks.get(talk);
         return (
           now <= w.question &&
-          (!t?.report || (!!t.report.body && t.report.time <= w.report)) &&
+          knowsReport(t, w.report) &&
           !t?.question &&
           !t?.pending &&
           !t?.omitted &&
@@ -392,14 +396,20 @@ export class Relay {
       return reason ? { state, reason } : { state };
     });
   }
-  status(talk: string): { state: string; reason?: string | undefined; approval?: Envelope } {
-    return this.change(({ control: c, talks }, now) => {
+  status(talk: string): {
+    state: string;
+    reason?: string | undefined;
+    approval?: Envelope;
+    report?: boolean;
+    called?: boolean;
+  } {
+    return this.change(({ control: c, talks, called }, now) => {
       const t = talks.get(talk);
       if (t?.omitted && !t.pending) return refusal;
       const q = t?.pending;
-      check(q);
+      if (!q) return { state: "none", report: knowsReport(t, slot(talk).report), called: called(talk) } as const;
       if (q.state === "dropped") return { state: q.state, reason: q.reason };
-      if (talks.get(talk)?.question?.fetched) return { state: "dropped", reason: "fetched" };
+      if (t.question?.fetched) return { state: "dropped", reason: "fetched" };
       if (q.state === "approved") {
         check(q.approval && live(c, now) && q.stop === c.stop && now <= q.until);
         return { state: q.state, approval: q.approval };

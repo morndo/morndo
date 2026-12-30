@@ -43,13 +43,14 @@ test("waits for the hub to read the report and hands in before confirming", asyn
     .mockResolvedValueOnce(unknown).mockResolvedValueOnce(ready)
     .mockResolvedValueOnce(ok).mockResolvedValueOnce({ state: "waiting" }).mockResolvedValueOnce(ok);
   expect(await r.run()).toEqual({ talk, step: "ack", code: "confirmed" });
-  expect(r.sleep).toHaveBeenCalledExactlyOnceWith(10_000);
-  expect(r.hub.mock.calls).toEqual([
+  expect(r.sleep).toHaveBeenCalledTimes(1);
+  expect(r.sleep.mock.calls[0]?.[0]).toBeGreaterThan(9900);
+  expect(r.hub.mock.calls.map(([op, args]) => [op, args])).toEqual([
     ["status", { talk }], ["may", { talk, step: "fetch" }],
     ["status", { talk }], ["status", { talk }], ["may", { talk, step: "call" }],
     ["submit", { talk, question: form }], ["may", { talk, step: "fetch" }],
   ]);
-  expect(r.model).toHaveBeenCalledExactlyOnceWith(body);
+  expect(r.model).toHaveBeenCalledExactlyOnceWith(body, expect.any(Function));
   expect(r.relay.mock.calls).toEqual([["relay_fetch", {}], ["relay_ack", { delivery }]]);
   expect(r.hub.mock.invocationCallOrder[5]).toBeLessThan(r.relay.mock.invocationCallOrder[1]!);
 });

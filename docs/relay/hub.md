@@ -75,11 +75,16 @@ Use JSON POSTs and the asker's bearer token under `/api/agent/relay/`.
 Every request names a `talk`, for example `2027-02-01/am`.
 
 - `may` takes `step` equal to `fetch`, `call` or `send` and returns
-  a boolean `yes`. A successful call permission counts immediately.
+  a boolean `yes`. Call permission requires a valid report received
+  by the report deadline and already read by the hub. A successful
+  call permission counts immediately.
 - `submit` takes `question` in the protocol's list or free form. The
   hub derives list text from the table and checks the local report.
 - `status` returns the state, a reason for a dropped question or an
   approval envelope for an approved one. Ask for send permission too.
+  Before there is a question, the reply is `{state:"none", report, called}`.
+  `report` says whether the hub has read an eligible report for the talk.
+  `called` says whether the hub has already granted call permission.
 
 The manager's bearer token can POST to `/api/agent/relay/stop`.
 Owner sessions read `GET /api/relay` and POST to `/api/relay/stop`,

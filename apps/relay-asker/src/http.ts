@@ -1,0 +1,60 @@
+import { check } from "@morndo/relay";
+
+export class Refused extends Error {}
+
+export async function boundedBody(response: Response, max: number) {
+  const reader = response.body?.getReader();
+  if (!reader) return new Uint8Array();
+  const bytes = new Uint8Array(max);
+  let length = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return bytes.subarray(0, length);
+      check(length + value.length <= max);
+      bytes.set(value, length);
+      length += value.length;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
+function jsonPost(base: string, key: string, max: number) {
+  return async (path: string, body: object, signal?: AbortSignal): Promise<unknown> => {
+    const timeout = AbortSignal.timeout(3000);
+    const response = await fetch(new URL(path, base), {
+      method: "POST",
+      headers: { authorization: "Bearer " + key, "content-type": "application/json" },
+      redirect: "error",
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      body: JSON.stringify(body),
+    }).catch(() => undefined);
+    if (!response) return undefined;
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Refused();
+    }
+    const bytes = await boundedBody(response, max);
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown;
+  };
+}
+
+export function connections(settings: { hub: string; hubToken: string; relay: string; relayKey: string }) {
+  const hub = jsonPost(settings.hub, settings.hubToken, 16 * 1024);
+  const relay = jsonPost(settings.relay, settings.relayKey, 32 * 1024);
+  return {
+    hub: (op: string, args: object, signal?: AbortSignal) => hub("/api/agent/relay/" + op, args, signal),
+    relay: async (name: string, args: object) => {
+      const rpc = await relay("/mcp", {
+        jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args },
+      });
+      check(rpc && typeof rpc === "object" && "id" in rpc && rpc.id === 1 && "result" in rpc);
+      const result = rpc.result;
+      check(result && typeof result === "object");
+      if ("isError" in result && result.isError) throw new Refused();
+      check("structuredContent" in result);
+      return result.structuredContent;
+    },
+  };
+}

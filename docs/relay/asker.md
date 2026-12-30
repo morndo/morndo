@@ -1,0 +1,52 @@
+# The Relay asker
+
+`morndo-relay-asker run` does one pass during the default Berlin talk
+windows (07:30–11:30 and 15:00–19:00). The hub records permission before
+the asker contacts Claude. Each talk can use one permission, including
+when the asker dies or Claude times out. The asker keeps no files of its
+own. Relay keeps track of lent reports and the hub keeps the question.
+
+Claude Opus 5.6 sees the report as data and may suggest one short question.
+The asker counts the input first and uses at most 4,000 input tokens by
+that count and at most 4,000 output tokens. A failed call or invalid
+reply gives no question. The model has no tools. The asker cannot send
+a question without the owner's signed Send decision or read Grok's
+answer. Drop discards the question.
+
+## Set up
+
+Use the [hub setup](hub.md) to issue an asker token and a separate Relay
+agent key. On the asker host, give the service a dedicated user and
+group named `morndo-relay-asker`, with no home directory or login shell.
+Put the release launcher on the systemd service's executable search
+path. Use `MORNDO_RELAY_ASKER_HUB` and `MORNDO_RELAY_ASKER_RELAY` in
+`/etc/morndo/relay-asker.conf` for the two origins. Use HTTPS or HTTP on
+a numeric loopback address.
+
+The supplied unit reads `hub-token`, `relay-key` and `model-key`
+through systemd credentials. Put the source files in
+`/etc/morndo/relay-asker/` and let root read them. For a manual run,
+point `MORNDO_RELAY_ASKER_HUB_TOKEN_FILE`,
+`MORNDO_RELAY_ASKER_RELAY_KEY_FILE` and
+`MORNDO_RELAY_ASKER_MODEL_KEY_FILE` at private regular files. Use mode
+0600 or 0400. Put one secret in each file, with an optional final newline.
+The service reads the model key from that file even if an SDK profile
+or API key is configured elsewhere.
+
+Before enabling the timer, set an outbound policy for the service user
+or its network namespace. Allow only the hub and Relay destinations and
+the HTTPS service at `api.anthropic.com`, with access to the resolver
+needed for those names. Use a destination-aware egress control for
+hostnames that share or change addresses. The unit restricts socket
+families. The destination rules are installation-specific.
+
+The pass logs the talk, its last step and a fixed result code. The exit
+status is 0 for ordinary outcomes and 1 for invalid settings in a talk
+window.
+
+## Stop
+
+Press **Stop everything** on the hub to stop calls and delivery. A request
+already at Claude may finish, but the hub discards its question after
+Stop. Disable the asker timer to stop future passes and stop the service
+to end a pass in progress.
