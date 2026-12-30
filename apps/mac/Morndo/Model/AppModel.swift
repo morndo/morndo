@@ -652,6 +652,7 @@ final class AppModel {
         let address = url(for: module)
         stopHub()
         await auth.signOut(hub: ending, origin: origin)
+        onQuestionAttentionChange?()
         if let address { tellHubLater(origin, address: address) }
     }
 

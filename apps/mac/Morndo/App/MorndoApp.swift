@@ -3,6 +3,7 @@ import SwiftUI
 
 @main
 struct MorndoApp: App {
+    @NSApplicationDelegateAdaptor(MainWindowReopen.self) private var windowReopen
     @State private var model: AppModel
     @State private var attention: LaneAttention
     @State private var started = false
@@ -55,6 +56,7 @@ struct MorndoApp: App {
         updates = SparkleUpdates.start(options: options, model: model)
         _model = State(initialValue: model)
         _attention = State(initialValue: attention)
+        windowReopen.attention = attention
     }
 
     var body: some Scene {
@@ -70,12 +72,17 @@ struct MorndoApp: App {
                                                    restore: !options.resetState, attention: attention))
                     .preferredColorScheme(.dark)
                     .motionScope()
+                    // Give every external link to the main window when it is already open.
+                    .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                     .onOpenURL { url in Task { await model.open(url: url) } }
                     .onChange(of: model.waitingLanes, initial: true) { _, _ in attention.update(model) }
                     .onChange(of: model.brief.view?.written, initial: true) { _, _ in attention.updateBrief(model) }
                     .onAppear(perform: startOnce)
             }
         } defaultValue: { .main }
+        // A Morndo link can open this scene when there is no window to receive it.
+        .handlesExternalEvents(matching: ["\(AppScheme.name):"])
+        .restorationBehavior(.disabled)
         .windowStyle(.hiddenTitleBar)
         // Under the unit tests the host shows no window at all.
         .defaultLaunchBehavior(hosting ? .suppressed : .automatic)
@@ -87,6 +94,7 @@ struct MorndoApp: App {
                     UpdateMenuItem(updates: updates)
                 }
             }
+            // The File menu cannot create another instance of the main window.
             CommandGroup(replacing: .newItem) {}
             CommandGroup(after: .textEditing) {
                 Button("Command Palette") { model.togglePalette() }
@@ -139,6 +147,16 @@ struct MorndoApp: App {
 }
 
 private enum MainWindow: String, Codable, Hashable { case main }
+
+@MainActor private final class MainWindowReopen: NSObject, NSApplicationDelegate {
+    weak var attention: LaneAttention?
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !flag, let showWindow = attention?.showWindow else { return true }
+        showWindow()
+        return false
+    }
+}
 
 private struct UpdateMenuItem: View {
     let updates: AppUpdates
@@ -195,8 +213,12 @@ private struct WindowConfigurator: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         attention.showWindow = { [openWindow, weak view] in
-            view?.window?.deminiaturize(nil)
-            openWindow(id: MainWindow.main.rawValue, value: MainWindow.main)
+            if let window = view?.window, window.isVisible || window.isMiniaturized {
+                if window.isMiniaturized { window.deminiaturize(nil) }
+                window.makeKeyAndOrderFront(nil)
+            } else {
+                openWindow(id: MainWindow.main.rawValue, value: MainWindow.main)
+            }
         }
         DispatchQueue.main.async { [weak view] in
             guard let window = view?.window else { return }
@@ -205,6 +227,7 @@ private struct WindowConfigurator: NSViewRepresentable {
             window.isMovableByWindowBackground = false
             window.backgroundColor = NSColor(Palette.frame.opacity(1))
             window.isRestorable = false
+            window.tabbingMode = .disallowed
             // AppKit's own frame autosave would write into the app's domain; the store keeps the frame instead.
             window.setFrameAutosaveName("")
             let screens = NSScreen.screens.map(\.visibleFrame)

@@ -2,6 +2,17 @@ import AppKit
 import UserNotifications
 
 enum AttentionLedger {
+    static func laneNotices(_ waiting: [AppModel.Module: Set<String>], module: AppModel.Module, lanes: Set<String>,
+                            isolated: Bool, signedIn: Bool)
+        -> (waiting: [AppModel.Module: Set<String>], removed: Set<String>, added: Set<String>) {
+        let current = signedIn ? lanes : []
+        let next = kept(waiting, module: module, lanes: current)
+        guard !isolated else { return (next, [], []) }
+        let previous = waiting[module, default: []]
+        let dropped = waiting.filter { $0.key != module }.values.flatMap { $0 }
+        return (next, previous.subtracting(current).union(dropped), current.subtracting(previous))
+    }
+
     /// Counts for the module on screen. Other modules are not refreshed, so their old counts do not stay.
     static func kept(_ waiting: [AppModel.Module: Set<String>], module: AppModel.Module, lanes: Set<String>) -> [AppModel.Module: Set<String>] {
         var next = waiting.filter { $0.key == module }
@@ -17,7 +28,8 @@ enum AttentionLedger {
     private let store: any SettingsStore
     private lazy var questions = QuestionAttention(saved: store.string(for: .questionNotices))
     private var deferredQuestions: Set<String> = []
-    private var questionQueueRead: Task<Void, Never>?
+    private(set) var questionQueueRead: Task<Void, Never>?
+    private var questionQueueRevision = 0
     var showWindow: (() -> Void)?
 
     init(store: any SettingsStore = DefaultsStore()) {
@@ -29,8 +41,13 @@ enum AttentionLedger {
     func prepare(_ model: AppModel) {
         self.model = model
         UNUserNotificationCenter.current().delegate = self
+        observe(model)
+    }
+
+    func observe(_ model: AppModel) {
         model.onQuestionAttentionChange = { [weak self, weak model] in
             guard let model else { return }
+            if !model.signedIn { self?.update(model) }
             self?.updateQuestions(model)
         }
         model.onQuestionQueueInvalidated = { [weak self] in self?.invalidateQuestionQueue($0) }
@@ -38,34 +55,32 @@ enum AttentionLedger {
 
     func update(_ model: AppModel) {
         let module = model.module
-        let loaded = model.sidebar.view != nil
-        let lanes = loaded ? model.waitingLanes : []
+        let lanes = model.waitingLanes
         let keys = Set(lanes.map { key(module, $0.id) })
-        let previous = waiting[module, default: []]
-        let added = keys.subtracting(previous)
-        let cleared = previous.subtracting(keys)
-        let dropped = waiting.filter { $0.key != module }.values.flatMap { $0 }
-        waiting = AttentionLedger.kept(waiting, module: module, lanes: keys)
+        let change = AttentionLedger.laneNotices(waiting, module: module, lanes: keys,
+                                                 isolated: model.options.defaultsSuite != nil, signedIn: model.signedIn)
+        waiting = change.waiting
         updateDock(model)
 
-        // Isolated launches use their own defaults and should leave the system notification permission alone.
-        guard model.options.defaultsSuite == nil, !model.needsSignIn else { return }
-        self.model = model
+        guard !change.removed.isEmpty || !change.added.isEmpty else { return }
         let center = UNUserNotificationCenter.current()
-        center.removeDeliveredNotifications(withIdentifiers: Array(cleared) + dropped)
-        guard loaded, !added.isEmpty else { return }
+        if !change.removed.isEmpty { center.removeDeliveredNotifications(withIdentifiers: Array(change.removed)) }
+        guard !change.added.isEmpty else { return }
         let permission = requestPermission(center)
         guard !NSApp.isActive else { return }
         Task {
             guard await permission.value, !NSApp.isActive else { return }
             for lane in lanes {
                 let id = key(module, lane.id)
-                guard added.contains(id), waiting[module, default: []].contains(id) else { continue }
+                guard model.signedIn, change.added.contains(id), waiting[module, default: []].contains(id) else { continue }
                 let content = UNMutableNotificationContent()
                 content.title = "Lane waiting for you"
                 content.body = LaneApproval.label(lane.title)
                 content.userInfo = ["morndoLane": lane.id.rawValue, "morndoModule": module.rawValue]
                 try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+                if !model.signedIn || !waiting[module, default: []].contains(id) {
+                    center.removeDeliveredNotifications(withIdentifiers: [id])
+                }
             }
         }
     }
@@ -89,6 +104,7 @@ enum AttentionLedger {
     private var questionsInFront: Bool { NSApp.isActive && NSApp.keyWindow?.isVisible == true }
 
     private func invalidateQuestionQueue(_ id: Cockpit.DecisionId?) {
+        questionQueueRevision &+= 1
         if let id {
             deferredQuestions.remove(QuestionAttention.identity(id))
         } else {
@@ -109,19 +125,26 @@ enum AttentionLedger {
         // The brief omits Later. Check the full queue when seeding a hub or when a remembered row disappears.
         let hub = model.hub
         questionQueueRead = Task { [weak self, weak model] in
-            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
-            let queue = try? await hub.read(Cockpit.DecisionQueueView.self, "/decisions")
-            guard let self, !Task.isCancelled else { return }
-            self.questionQueueRead = nil
-            guard let model, self.allowsQuestions(model), model.briefNoticeAddress == address,
-                  let rows = model.attentionDecisions else { return }
-            if let queue {
-                self.deferredQuestions = Set(queue.items
-                    .filter { $0.state == .open && $0.canDecide && $0.need != .task && $0.laterUntil != nil }
-                    .map { QuestionAttention.identity($0.id) })
-                self.applyQuestions(model, address: address, rows: rows, deferred: self.deferredQuestions)
-            } else if firstMeeting {
-                self.applyQuestions(model, address: address, rows: rows, deferred: [])
+            defer { if !Task.isCancelled { self?.questionQueueRead = nil } }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                guard let self, let model, self.allowsQuestions(model), model.briefNoticeAddress == address,
+                      let snapshot = model.attentionDecisions else { return }
+                let revision = self.questionQueueRevision
+                let queue = try? await hub.read(Cockpit.DecisionQueueView.self, "/decisions")
+                guard !Task.isCancelled, self.allowsQuestions(model), model.briefNoticeAddress == address,
+                      let rows = model.attentionDecisions else { return }
+                // Queue events and brief changes during the read can change which missing rows are still open.
+                guard revision == self.questionQueueRevision, snapshot == rows else { continue }
+                if let queue {
+                    self.deferredQuestions = Set(queue.items
+                        .filter { $0.state == .open && $0.canDecide && $0.need != .task && $0.laterUntil != nil }
+                        .map { QuestionAttention.identity($0.id) })
+                    self.applyQuestions(model, address: address, rows: rows, deferred: self.deferredQuestions)
+                } else if firstMeeting {
+                    self.applyQuestions(model, address: address, rows: rows, deferred: [])
+                }
+                return
             }
         }
     }
