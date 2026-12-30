@@ -13,11 +13,13 @@ final class DecisionJourneyTests: XCTestCase {
         let row = app.buttons["agent-decision"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertTrue(row.label.contains("Labels"))
+        XCTAssertTrue(row.label.localizedCaseInsensitiveContains("needs you"))
+        XCTAssertFalse(row.label.localizedCaseInsensitiveContains("working"))
         row.tap()
         XCTAssertTrue(app.buttons["decision-back"].waitForExistence(timeout: 10))
         let detail = app.descendants(matching: .any)["decision-title"]
         XCTAssertTrue(detail.waitForExistence(timeout: 10))
-        XCTAssertTrue(detail.label.contains("workshop labels"))
+        XCTAssertTrue(detail.label.localizedCaseInsensitiveContains("workshop labels"))
         XCTAssertFalse(agents.exists)
         app.buttons["decision-back"].tap()
         XCTAssertTrue(agents.waitForExistence(timeout: 10))

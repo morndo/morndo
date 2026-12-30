@@ -5,6 +5,7 @@ import { phoneSignupSize } from "../../cockpit-standin/src/pictures.ts";
 import { briefView } from "../../hub/src/application/cockpit-views/brief.ts";
 import { decisionIdOf, watchDecisions } from "../../hub/src/application/cockpit-views/decisions.ts";
 import { filedComparison } from "./markdown-brief.mjs";
+import { cockpitLaneId } from "../../hub/src/application/cockpit-views/common.ts";
 import { sidebarView } from "../../hub/src/application/cockpit-views/sidebar.ts";
 import { accountViews } from "../../hub/src/application/cockpit-views/accounts.ts";
 
@@ -133,7 +134,7 @@ function plainFixture() {
   };
   const brief = filedComparison(now);
   const filed = {
-    ...ask, id: "workshop-labels", title: brief.headline, shortTitle: "Workshop labels",
+    ...ask, id: "workshop-labels", laneId: cockpitLaneId("labels"), title: brief.headline, shortTitle: "Workshop labels",
     brief, briefVersion: 1, answerBy: "tap", options: brief.options.map(option => ({ ...option, detail: null })),
     recommendation: brief.recommend, minutes: brief.minutes, deadline: brief.due,
   };
@@ -161,9 +162,15 @@ function plainFixture() {
 }
 
 function thinPages() {
-  const sidebar = sidebarView(["Paper", "Labels"].map((name, index) => ({
-    id: name.toLowerCase(), node: "desk", name, location: "desk", offline: index === 1,
-    title: null, state: "quiet", needsYou: false, waitingOn: null, changedAt: Date.parse(at), lastMessageAt: null,
+  const sidebar = sidebarView([
+    ["Labels", "active", at],
+    ["Paper", "quiet", at],
+    ["Envelopes", "quiet", "2026-12-29T21:15:00+01:00"],
+    ["Print", "quiet", "2026-12-27T14:03:00+01:00"],
+    ["Binding", "quiet", "2026-12-26T14:03:00+01:00"],
+  ].map(([name, state, changed]) => ({
+    id: name.toLowerCase(), node: "desk", name, location: "desk", offline: name === "Binding",
+    title: null, state, needsYou: false, waitingOn: null, changedAt: Date.parse(changed), lastMessageAt: null,
   })));
   const { usage } = accountViews({
     now: Date.parse(at), nodes: [{ runtime: "claude", node: "desk", accounts: [

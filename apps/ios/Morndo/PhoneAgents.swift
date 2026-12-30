@@ -4,12 +4,22 @@ struct PhoneAgents: View {
     struct Row {
         let lane: Cockpit.SidebarLane
         let project: String?
-        let decision: Cockpit.DecisionId?
+        let ask: Cockpit.BriefDecision?
+
+        var decision: Cockpit.DecisionId? { ask?.id }
+        var needsYou: Bool { lane.state == .warn || ask != nil }
 
         var words: String {
-            if lane.state == .parked { return "offline" }
             let line = lane.doing?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if let ask, lane.state != .warn || line.isEmpty { return ask.title }
+            if lane.state == .parked { return "offline" }
             return line.isEmpty ? lane.stateWord : line
+        }
+
+        var spokenWords: String {
+            let status = needsYou ? "needs you" : lane.stateWord
+            let offline = lane.state == .parked && needsYou ? ", offline" : ""
+            return words == status ? status : "\(status)\(offline), \(words)"
         }
     }
 
@@ -19,18 +29,18 @@ struct PhoneAgents: View {
     }
 
     static func sections(_ view: Cockpit.SidebarView, decisions: [Cockpit.BriefDecision]) -> [Section] {
-        let open = decisions.filter { $0.state == .open }
+        var firstAsk: [Cockpit.LaneId: Cockpit.BriefDecision] = [:]
+        for decision in decisions where decision.state == .open {
+            if let lane = decision.laneId, firstAsk[lane] == nil { firstAsk[lane] = decision }
+        }
         var seen = Set<Cockpit.LaneId>()
         var waiting: [Row] = [], working: [Row] = [], quiet: [Row] = []
         func add(_ lane: Cockpit.SidebarLane, project: String?) {
             guard lane.id != view.manager?.laneId, seen.insert(lane.id).inserted else { return }
-            let ask = lane.state == .warn ? open.first { $0.laneId == lane.id } : nil
-            let row = Row(lane: lane, project: project, decision: ask?.id)
-            switch lane.state {
-            case .warn: waiting.append(row)
-            case .ok: working.append(row)
-            default: quiet.append(row)
-            }
+            let row = Row(lane: lane, project: project, ask: firstAsk[lane.id])
+            if row.needsYou { waiting.append(row) }
+            else if lane.state == .ok { working.append(row) }
+            else { quiet.append(row) }
         }
         for group in view.groups {
             for lane in group.lanes { add(lane, project: group.name) }
@@ -48,6 +58,7 @@ struct PhoneAgents: View {
     let view: Cockpit.SidebarView
     let decisions: [Cockpit.BriefDecision]
     let zone: TimeZone
+    let now: Date
     let open: (Cockpit.DecisionId) -> Void
 
     var body: some View {
@@ -62,12 +73,12 @@ struct PhoneAgents: View {
                 VStack(spacing: 0) {
                     ForEach(group.rows, id: \.lane.id) { row in
                         if let decision = row.decision {
-                            Button { open(decision) } label: { PhoneAgentRow(row: row, zone: zone) }
+                            Button { open(decision) } label: { PhoneAgentRow(row: row, zone: zone, now: now) }
                                 .buttonStyle(.plain)
                                 .accessibilityIdentifier("agent-decision")
                                 .accessibilityHint("Opens the decision")
                         } else {
-                            PhoneAgentRow(row: row, zone: zone)
+                            PhoneAgentRow(row: row, zone: zone, now: now)
                         }
                     }
                 }
@@ -85,14 +96,12 @@ struct PhoneAgents: View {
 private struct PhoneAgentRow: View {
     let row: PhoneAgents.Row
     let zone: TimeZone
+    let now: Date
     @Environment(\.dynamicTypeSize) private var size
 
     private var dot: Color {
-        switch row.lane.state {
-        case .warn: PhoneColor.warn
-        case .ok: PhoneColor.ok
-        default: PhoneColor.muted
-        }
+        if row.needsYou { return PhoneColor.warn }
+        return row.lane.state == .ok ? PhoneColor.ok : PhoneColor.muted
     }
 
     var body: some View {
@@ -101,7 +110,7 @@ private struct PhoneAgentRow: View {
                 .frame(minWidth: 36, minHeight: 36)
                 .background(PhoneColor.fill, in: RoundedRectangle(cornerRadius: 10))
                 .overlay(alignment: .bottomTrailing) {
-                    Circle().fill(row.lane.state == .ok || row.lane.state == .warn ? dot : PhoneColor.background)
+                    Circle().fill(row.needsYou || row.lane.state == .ok ? dot : PhoneColor.background)
                         .strokeBorder(dot, lineWidth: 2)
                         .frame(width: 11, height: 11)
                         .background(Circle().fill(PhoneColor.background).padding(-2))
@@ -119,7 +128,7 @@ private struct PhoneAgentRow: View {
                         }
                     }
                     Spacer(minLength: 0)
-                    if let stamp = row.lane.changedAt, let time = Clock.hourMinute(stamp, zone: zone) {
+                    if let stamp = row.lane.changedAt, let time = Clock.agentChange(stamp, now: now, zone: zone) {
                         Text(time).phoneSans(13).monospacedDigit().foregroundStyle(PhoneColor.muted)
                             .fixedSize().layoutPriority(1)
                     }
@@ -127,7 +136,7 @@ private struct PhoneAgentRow: View {
                 Text(row.words).phoneSans(15).foregroundStyle(PhoneColor.prose)
                     .lineLimit(size > .large ? nil : 1)
                     .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel(row.words == row.lane.stateWord ? row.words : "\(row.lane.stateWord), \(row.words)")
+                    .accessibilityLabel(row.spokenWords)
             }
         }
         .padding(.vertical, 7)

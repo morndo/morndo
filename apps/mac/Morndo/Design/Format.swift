@@ -35,6 +35,17 @@ enum Clock {
         return local.map { String(format: "%02d:%02d", $0.hour, $0.minute) }
     }
 
+    /// Roster changes are instants. Use the same office calendar for both
+    /// sides, even if the server stamped a different offset before a DST change.
+    static func agentChange(_ stamp: Cockpit.Timestamp, now: Date, zone: TimeZone) -> String? {
+        guard let instant = stamp.date, let then = wall(instant, in: zone), let today = wall(now, in: zone) else { return nil }
+        switch calendar.dateComponents([.day], from: date(then), to: date(today)).day {
+        case 0: return hourMinute(stamp, zone: zone)
+        case 1: return "Yesterday"
+        default: return "\(then.day) \(months[then.month - 1])"
+        }
+    }
+
     /// "07:15 AM"
     static func twelveHour(_ timestamp: Cockpit.Timestamp) -> String? {
         wall(timestamp).map { String(format: "%02d:%02d %@", $0.hour % 12 == 0 ? 12 : $0.hour % 12, $0.minute, $0.hour < 12 ? "AM" : "PM") }

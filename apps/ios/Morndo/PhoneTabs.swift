@@ -145,7 +145,12 @@ private struct PhonePage: View {
                         ProgressView().padding()
                     }
                     if page == .agents, let roster = workspace.sidebar.view {
-                        PhoneAgents(view: roster, decisions: workspace.decisionRows, zone: zone) { tabs.path.append($0) }
+                        TimelineView(.everyMinute) { tick in
+                            let now = workspace.brief.hubTime(at: tick.date) ?? tick.date
+                            PhoneAgents(view: roster, decisions: workspace.decisionRows, zone: zone, now: now) {
+                                tabs.path.append($0)
+                            }
+                        }
                     } else if page == .usage, let usage = workspace.usage.view {
                         PhoneUsage(view: usage)
                     }
