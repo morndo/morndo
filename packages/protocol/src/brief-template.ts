@@ -1,8 +1,11 @@
-// The decision-brief template (ADR-0023 §5.2): front matter, the fixed headings in order, labelled lines and one
-// GFM table. It reads only that template, by hand. It is not a general markdown parser. A heading it doesn't know
+// The decision-brief template (ADR-0023 §5.2): front matter, the fixed headings in order, labelled lines and
+// GFM tables. It reads only that template, by hand. It is not a general markdown parser. A heading it doesn't know
 // is left on the draft so lintBrief reports unknown_section (DB6), and the domain then lints the result. JSON
 // callers skip this adapter. The blank itself is brief-template-text.ts, the guide's fence byte for byte.
-import type { BriefBlock, BriefProblem, BriefSide, PictureFile } from "@morndo/domain";
+import {
+  BRIEF_NUMBER_COLUMNS, BRIEF_NUMBER_LIMIT, TABLE_PIPE, numberChecker,
+  type BriefBlock, type BriefNumber, type BriefProblem, type BriefSide, type PictureFile,
+} from "@morndo/domain";
 import { BRIEF_TEMPLATE, TASK_TEMPLATE } from "./brief-template-text.ts";
 
 export { BRIEF_TEMPLATE, TASK_TEMPLATE };
@@ -12,6 +15,7 @@ export type ParsedTemplate = { draft: Record<string, unknown>; problems: BriefPr
 const ORDER = [
   "The ask",
   "Why now",
+  "Numbers",
   "Options compared",
   "Why the recommendation",
   "What would change the recommendation",
@@ -37,6 +41,7 @@ const AUTH_LABELS = new Set(["Limits", "Needs fresh approval", "Review point"]);
 const NOTE_LABELS = new Set(["Note"]);
 
 const problem = (code: string, where: string, text: string): BriefProblem => ({ level: "error", code, where, text });
+const numbersOrder = "put Numbers between Why now and Options compared";
 
 // A date alone is 23:59:59 in one IANA zone, as UTC milliseconds. Any other string is an absolute time
 // (`Date.parse`). An unknown zone is null, and lint then says bad_due.
@@ -66,11 +71,16 @@ export function briefDue(value: string, timeZone: string): number | null {
 // with an optional colon on either side (`:-:`, `|-|`).
 function cellsOf(line: string): string[] | null {
   const t = line.trim();
-  if (!t.includes("|")) return null;
-  let s = t;
-  if (s.startsWith("|")) s = s.slice(1);
-  if (s.endsWith("|")) s = s.slice(0, -1);
-  return s.split("|").map(c => c.trim());
+  const pipes = Array.from(t.matchAll(new RegExp(TABLE_PIPE, "g")), match => match.index + match[0].length - 1);
+  if (!pipes.length) return null;
+  const cells: string[] = [];
+  let start = 0;
+  for (const pipe of pipes) {
+    if (pipe > 0) cells.push(t.slice(start, pipe).trim());
+    start = pipe + 1;
+  }
+  if (start < t.length) cells.push(t.slice(start).trim());
+  return cells;
 }
 
 function isRule(line: string): boolean {
@@ -141,6 +151,35 @@ function parseTable(body: string): { headers: string[]; rows: { factor: string; 
   }
   const rest = [...lines.slice(0, start), ...lines.slice(i)].join("\n");
   return { headers: header.slice(1), rows, rest };
+}
+
+function numbersOf(body: string, problems: BriefProblem[]): BriefNumber[] | undefined {
+  function fail(where: string, text: string) {
+    problems.push(problem("bad_numbers_table", `Numbers ${where}`, text));
+    return undefined;
+  }
+  const [header = "", rule = "", ...rows] = body.trim().split("\n");
+  const columns = cellsOf(header);
+  if (columns?.length !== BRIEF_NUMBER_COLUMNS.length || BRIEF_NUMBER_COLUMNS.some((name, i) => columns[i] !== name)) {
+    return fail("header", "use the columns Number, Value, Checked by and Where in that order");
+  }
+  if (!isRule(rule) || cellsOf(rule)?.length !== BRIEF_NUMBER_COLUMNS.length) {
+    return fail("delimiter", "write four delimiter cells under the header");
+  }
+  if (!rows.length) return fail("row 1", "write at least one number or omit Numbers");
+  if (rows.length > BRIEF_NUMBER_LIMIT) return fail(`row ${BRIEF_NUMBER_LIMIT + 1}`, `keep at most ${BRIEF_NUMBER_LIMIT} rows`);
+  const numbers: BriefNumber[] = [];
+  for (const [i, line] of rows.entries()) {
+    const row = `row ${i + 1}`;
+    const cells = cellsOf(line);
+    if (cells?.length !== BRIEF_NUMBER_COLUMNS.length) return fail(row, "write four cells");
+    const [label, value, checker, where] = cells;
+    if (!label || !value) return fail(row, `fill in the ${label ? "Value" : "Number"} cell`);
+    const checkedBy = numberChecker(checker!);
+    if (checkedBy !== null && !where) return fail(row, "fill in Where when someone checked the number");
+    numbers.push({ label, value, checkedBy, where: checkedBy === null ? null : where! });
+  }
+  return numbers;
 }
 
 function decisionOptions(body: string): { key: string; label: string }[] {
@@ -287,12 +326,21 @@ export function parseBriefMarkdown(text: string, timeZone = "UTC"): ParsedTempla
 
   const h2 = sections.filter(s => s.level !== 1);
   let last = -1;
+  let sawNumbers = false;
   for (const s of h2) {
     if (s.level !== 2 || !KNOWN.has(s.title)) {
       draft[s.title || "(blank heading)"] = s.body.trim();
       continue;
     }
     const at = ORDER.indexOf(s.title as (typeof ORDER)[number]);
+    if (s.title === "Numbers") {
+      if (sawNumbers || last !== at - 1) {
+        problems.push(problem("unknown_section", "Numbers", sawNumbers ? "write Numbers only once" : numbersOrder));
+        sawNumbers = true;
+        continue;
+      }
+      sawNumbers = true;
+    }
     if (at <= last) {
       problems.push(problem("unknown_section", s.title, `"${s.title}" is out of order; keep the template's headings in their order`));
     }
@@ -357,6 +405,10 @@ function examplesOf(raw: string, problems: BriefProblem[]) {
   }
   skipBlank();
   while (at < lines.length) {
+    if (/^##\s+Numbers\s*$/.test(lines[at]!)) {
+      problems.push(problem("unknown_section", "Numbers", numbersOrder));
+      return undefined;
+    }
     const label = /^(Example|Copy|Picture|Today|After):[ \t]*(.*)$/.exec(lines[at++]!);
     if (!label || label[1] === "After") {
       const previous = blocks.at(-1);
@@ -390,6 +442,11 @@ function examplesOf(raw: string, problems: BriefProblem[]) {
 }
 
 function fill(draft: Record<string, unknown>, title: string, raw: string, problems: BriefProblem[]): void {
+  if (title === "Numbers") {
+    const numbers = numbersOf(raw, problems);
+    if (numbers) draft.numbers = numbers;
+    return;
+  }
   if (title === "Options compared") {
     const table = parseTable(raw);
     const labels = splitLabels(table ? table.rest : raw, NOTE_LABELS);

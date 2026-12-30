@@ -42,6 +42,7 @@ Environment: MORNDO_HUB (the hub's address), MORNDO_AGENT_TOKEN (from \`morndo a
 lane's name; without it, the tmux window's name). With none of them in the environment, the settings are read from
 ~/.config/morndo: agent-hub (the hub's address), agent-node (this machine's name), agent-lanes.token (the token the
 lanes share) and agent-manager.token (used only for the window named manager); an environment setting always wins.
+Between Why now and Options compared add optional ## Numbers with who checked each number and where.
 After Evidence add optional ## Examples with literal Example:, Today: and After:, or Copy: blocks.
 Use Picture: file | caption | alt alone or under Today: or After: in place of a fence.
 Crop to what matters. Remove names and secrets first because the hub cannot hide them in a picture.

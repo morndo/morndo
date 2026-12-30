@@ -34,6 +34,9 @@ export const DecisionBriefSchema = z.object({
   recommend: text(),
   ask: z.object({ text: text(), alternative: text(), uncertainty: text() }),
   whyNow: text(),
+  numbers: z.exactOptional(z.array(z.object({
+    label: text(), value: text(), checkedBy: z.nullable(text()), where: z.nullable(text()),
+  }))),
   options: z.array(z.object({ key: text(), label: text() })),
   comparison: z.object({
     rows: z.array(z.object({ factor: text(), cells: z.array(text()) })),
