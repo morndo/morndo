@@ -5,11 +5,45 @@ final class PhoneWorkspace {
     let hub: any Hub
     let brief: BriefModel
     private(set) var currentDecision: DecisionModel?
+    private(set) var connection: HubConnection = .connected
+    private var hasConnected = false
     private var needsForegroundRead = true
     private var feed: (any FeedSubscription)?
-    private var feedGeneration = 0
+    private var feedTask: Task<Void, Never>?
     private var refreshing = false
     private var refreshAgain = false
+    private var quickAnswers: [Cockpit.DecisionId: QuickAnswer] = [:]
+    private var briefVisit = 0
+
+    private struct QuickAnswer {
+        let row: Cockpit.BriefDecision
+        let index: Int
+        let label: String
+        let model: DecisionModel
+        var note: String
+        var takenBack = false
+
+        var display: Cockpit.BriefDecision {
+            guard !takenBack else { return row }
+            var display = row
+            display.state = .answered
+            display.canDecide = false
+            display.doneNote = note.isEmpty ? "You chose \(label)." : note
+            return display
+        }
+    }
+
+    var decisionRows: [Cockpit.BriefDecision] {
+        var rows = brief.view?.decisions ?? []
+        for answer in quickAnswers.values.sorted(by: { ($0.index, $0.row.id.rawValue) < ($1.index, $1.row.id.rawValue) }) {
+            if let index = rows.firstIndex(where: { $0.id == answer.row.id }) {
+                rows[index] = answer.display
+            } else {
+                rows.insert(answer.display, at: min(answer.index, rows.count))
+            }
+        }
+        return rows
+    }
 
     init(hub: any Hub) {
         self.hub = hub
@@ -22,22 +56,19 @@ final class PhoneWorkspace {
             pause()
         case .active where needsForegroundRead:
             needsForegroundRead = false
-            let generation = feedGeneration
-            feed = hub.subscribe { [weak self] signal in
-                Task { @MainActor in
-                    guard let self, self.feedGeneration == generation else { return }
-                    switch signal {
-                    case .frame(.event(let event)):
-                        let views = FeedRouter.affected(by: event.body)
-                        if views.contains(.brief) { await self.refresh() }
-                    case .unreadable:
-                        await self.refresh()
-                    default:
-                        break
-                    }
+            let (signals, continuation) = AsyncStream<FeedSignal>.makeStream()
+            feed = hub.subscribe { signal in continuation.yield(signal) }
+            feedTask = Task { [weak self] in
+                for await signal in signals {
+                    guard let self, !Task.isCancelled else { break }
+                    await self.handle(signal)
                 }
             }
             await refresh()
+            // The first handshake may finish while the initial read is still failing.
+            if !needsForegroundRead, hasConnected, connection == .connected, brief.readFailure != nil {
+                await refresh()
+            }
         default:
             break
         }
@@ -45,9 +76,31 @@ final class PhoneWorkspace {
 
     func pause() {
         needsForegroundRead = true
-        feedGeneration += 1
+        feedTask?.cancel()
+        feedTask = nil
         feed?.cancel()
         feed = nil
+        connection = .connected
+        hasConnected = false
+    }
+
+    private func handle(_ signal: FeedSignal) async {
+        switch signal {
+        case .frame(let frame):
+            let views = FeedRouter.affected(by: frame)
+            if !views.intersection([.brief, .decision]).isEmpty { await refresh() }
+        case .unreadable:
+            await refresh()
+        case .state(let state):
+            // The core reports reconnecting even before its first handshake.
+            let regained = state == .connected && hasConnected && connection != .connected
+            let recoveredFirstRead = state == .connected && !hasConnected && brief.readFailure != nil
+            connection = state
+            if state == .connected { hasConnected = true }
+            if regained || recoveredFirstRead { await refresh() }
+        case .signedOut, .identityChanged:
+            break
+        }
     }
 
     func refresh() async {
@@ -61,6 +114,15 @@ final class PhoneWorkspace {
             refreshAgain = false
             await brief.load()
             if let currentDecision, !currentDecision.acting { await currentDecision.load() }
+            for answer in Array(quickAnswers.values) where !answer.takenBack && !answer.model.acting {
+                if answer.model !== currentDecision { await answer.model.load() }
+                if let note = answer.model.view?.doneNote, !note.isEmpty,
+                   quickAnswers[answer.row.id]?.model === answer.model {
+                    quickAnswers[answer.row.id]?.note = note
+                }
+            }
+            let open = Set(brief.view?.decisions.filter { $0.state == .open }.map(\.id) ?? [])
+            quickAnswers = quickAnswers.filter { !$0.value.takenBack || !open.contains($0.key) }
         } while refreshAgain && !needsForegroundRead
     }
 
@@ -74,10 +136,12 @@ final class PhoneWorkspace {
     static func quickAnswerLabel(for detail: Cockpit.DecisionView) -> String? {
         guard detail.state == .open, detail.canDecide, detail.rule == nil else { return nil }
         let label = DecisionModel.inlineLabel(for: detail)
-        return label.isEmpty ? nil : label
+        return label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : label
     }
 
     func answerQuickly(_ id: Cockpit.DecisionId, shownLabel: String) async -> String? {
+        let position = decisionRows.enumerated().first { $0.element.id == id }
+        let visit = briefVisit
         let model = DecisionModel(hub: hub, id: id)
         await model.load()
         if let failure = model.failure { return failure }
@@ -90,7 +154,33 @@ final class PhoneWorkspace {
         } else {
             await model.approve()
         }
-        return model.failure
+        if let failure = model.actionFailure { return failure }
+        if let position, visit == briefVisit {
+            quickAnswers[id] = QuickAnswer(row: position.element, index: position.offset, label: shownLabel,
+                                           model: model, note: model.view?.doneNote ?? "")
+        }
+        return nil
+    }
+
+    func canUndoQuickAnswer(_ id: Cockpit.DecisionId) -> Bool {
+        guard let answer = quickAnswers[id], !answer.takenBack else { return false }
+        return answer.model.actions.contains(.undo)
+    }
+
+    func undoQuickAnswer(_ id: Cockpit.DecisionId) async -> String? {
+        guard let answer = quickAnswers[id], canUndoQuickAnswer(id), !answer.model.acting else { return nil }
+        await answer.model.undo()
+        if let failure = answer.model.actionFailure { return failure }
+        if quickAnswers[id]?.model === answer.model {
+            quickAnswers[id]?.takenBack = true
+        }
+        await refresh()
+        return nil
+    }
+
+    func leaveBrief() {
+        briefVisit += 1
+        quickAnswers.removeAll()
     }
 
     func closeDecision() { currentDecision = nil }

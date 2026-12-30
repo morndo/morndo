@@ -678,7 +678,7 @@ struct DecisionMarkdown: View {
     let text: String
 
     static func allows(_ url: URL) -> Bool {
-        url.scheme?.lowercased() == "https" && url.host != nil
+        DecisionLinks.allows(url)
     }
 
     var body: some View {

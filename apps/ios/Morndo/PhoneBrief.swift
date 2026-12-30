@@ -28,6 +28,34 @@ enum PhoneBriefJump {
     }
 }
 
+struct PhoneBriefMasthead {
+    let title: String
+    let article: String?
+    let name: String
+    let nextBriefLine: String?
+
+    init(_ brief: Cockpit.BriefView, zone: TimeZone = .current) {
+        let supplied = brief.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if supplied.isEmpty {
+            let day = brief.at.date.flatMap { Clock.wall($0, in: zone) }.map(Clock.weekday)
+            title = day.map { "The \($0) Brief" } ?? "Brief"
+        } else {
+            title = supplied
+        }
+        let words = title.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        article = words.count == 2 && words[0].lowercased() == "the" ? String(words[0]) : nil
+        name = article == nil ? title : String(words[1])
+
+        if let at = brief.at.date, let next = brief.nextBriefAt.date, next > at,
+           let hour = Clock.hourMinute(brief.nextBriefAt, zone: Clock.zone(of: brief.nextBriefAt, here: zone)) {
+            let cadence = brief.cadence.trimmingCharacters(in: .whitespacesAndNewlines)
+            nextBriefLine = cadence.isEmpty ? "Next brief at \(hour)." : "Next brief at \(hour). \(cadence)"
+        } else {
+            nextBriefLine = nil
+        }
+    }
+}
+
 struct PhoneBrief: View {
     let workspace: PhoneWorkspace
     let session: PhoneSession
@@ -91,7 +119,7 @@ struct PhoneBrief: View {
                     guard at != nil, !capturePositioned else { return }
                     capturePositioned = true
                     if session.captureScreen == 2 { jumpToDecisions = true }
-                    if session.captureScreen == 3 || session.captureScreen == 4,
+                    if [3, 4, 6].contains(session.captureScreen ?? 0),
                        let first = workspace.brief.view?.decisions.first {
                         path = [first.id]
                     }
@@ -111,12 +139,13 @@ struct PhoneBrief: View {
         }
         .onChange(of: path) { _, path in
             if path.isEmpty { workspace.closeDecision() }
+            else { workspace.leaveBrief() }
         }
     }
 
     private var captureScreenReady: Int? {
         guard path.isEmpty, let screen = session.captureScreen else { return nil }
-        return screen == 1 || (screen == 2 && scrolled && !jumpToDecisions) ? screen : nil
+        return [1, 5].contains(screen) || (screen == 2 && scrolled && !jumpToDecisions) ? screen : nil
     }
 
     private func decisionsOffset(viewportTop: CGFloat) -> CGFloat? {
@@ -125,19 +154,20 @@ struct PhoneBrief: View {
     }
 
     private func page(_ brief: Cockpit.BriefView, height: CGFloat, top: CGFloat) -> some View {
-        let rows = PhoneBriefRows(decisions: brief.decisions, overnight: brief.overnight)
+        let rows = PhoneBriefRows(decisions: workspace.decisionRows, overnight: brief.overnight)
+        let masthead = PhoneBriefMasthead(brief)
         return VStack(alignment: .leading, spacing: 0) {
-            PhoneBriefHero(brief: brief, hub: workspace.hub, height: height * 0.45, top: top)
+            PhoneBriefHero(brief: brief, masthead: masthead, hub: workspace.hub, height: height * 0.45, top: top)
             VStack(alignment: .leading, spacing: 9) {
                 Text(brief.lede).phoneSerif(18, italic: true, relativeTo: .body)
                     .foregroundStyle(PhoneColor.prose)
                     .lineSpacing(6)
                     .accessibilityIdentifier("brief-lede")
-                if !brief.artwork.title.isEmpty {
+                if BriefModel.hasPicture(brief), !brief.artwork.title.isEmpty {
                     Text(artCredit(brief.artwork))
                         .phoneMono(12).foregroundStyle(PhoneColor.muted).lineSpacing(3)
                 }
-                if let line = BriefModel.nextBriefLine(brief) {
+                if let line = masthead.nextBriefLine {
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
                         IconView(name: "sun", size: 15)
                         Text(line).phoneSans(14)
@@ -153,7 +183,7 @@ struct PhoneBrief: View {
                     sectionTitle("Yours to decide", caption: workspace.brief.headline, icon: "decide", count: brief.openCount)
                     VStack(alignment: .leading, spacing: PhoneSpacing.betweenDecisions) {
                         ForEach(rows.decisions, id: \.id) { row in
-                            decisionRow(row, at: brief.at)
+                            decisionRow(row)
                         }
                     }
                 }
@@ -206,22 +236,26 @@ struct PhoneBrief: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func decisionRow(_ row: Cockpit.BriefDecision, at: Cockpit.Timestamp) -> some View {
+    private func decisionRow(_ row: Cockpit.BriefDecision) -> some View {
         let recommendation = recommendation(row)
         return VStack(alignment: .leading, spacing: 4) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 7) {
-                    project(row.topicName)
-                    Text("·").accessibilityHidden(true)
-                    PhoneDue(due: row.dueAt, at: at)
-                    Text("·").accessibilityHidden(true)
-                    Text("\(row.minutes) min")
-                }
-                .fixedSize()
-                VStack(alignment: .leading, spacing: 4) {
-                    project(row.topicName)
-                    PhoneDue(due: row.dueAt, at: at)
-                    Text("\(row.minutes) min")
+            TimelineView(.periodic(from: .now, by: 30)) { tick in
+                let now = workspace.brief.hubTime(at: tick.date) ?? tick.date
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 7) {
+                        project(row.topicName)
+                        Text("·").accessibilityHidden(true)
+                        PhoneDue(due: row.dueAt, now: now)
+                        if row.minutes > 0 {
+                            Text("·").accessibilityHidden(true)
+                            Text("\(row.minutes) min")
+                        }
+                    }
+                    .fixedSize()
+                    VStack(alignment: .leading, spacing: 4) {
+                        project(row.topicName)
+                        PhoneDue(due: row.dueAt, now: now, minutes: row.minutes)
+                    }
                 }
             }
             .phoneSans(14)
@@ -258,6 +292,15 @@ struct PhoneBrief: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(sending.contains(row.id))
+                } else if workspace.canUndoQuickAnswer(row.id) {
+                    Button {
+                        Task { await takeBack(row.id) }
+                    } label: {
+                        PhonePill(title: "Take back", inset: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("brief-take-back")
+                    .disabled(sending.contains(row.id))
                 }
             }
             .padding(.top, 7)
@@ -277,6 +320,13 @@ struct PhoneBrief: View {
         failedRows[row.id] = nil
         failedRows[row.id] = await workspace.answerQuickly(row.id, shownLabel: shownLabel)
         await workspace.refresh()
+    }
+
+    private func takeBack(_ id: Cockpit.DecisionId) async {
+        guard sending.insert(id).inserted else { return }
+        defer { sending.remove(id) }
+        failedRows[id] = nil
+        failedRows[id] = await workspace.undoQuickAnswer(id)
     }
 
     private func overnightRow(_ row: PhoneBriefRows.Overnight) -> some View {
@@ -354,6 +404,7 @@ struct PhoneOpenBriefLabel: View {
 
 private struct PhoneBriefHero: View {
     let brief: Cockpit.BriefView
+    let masthead: PhoneBriefMasthead
     let hub: any Hub
     let height: CGFloat
     let top: CGFloat
@@ -363,46 +414,51 @@ private struct PhoneBriefHero: View {
     var body: some View {
         VStack(spacing: 3) {
             if typeSize >= .xxLarge {
-                Text("The").phoneSerif(26, italic: true)
-                Text(title).phoneSerif(49, weight: 500, relativeTo: .largeTitle)
+                article
+                headline
                 sideDate
-            } else {
+            } else if masthead.article != nil {
                 ZStack {
                     sideDate
-                    Text("The").phoneSerif(26, italic: true)
+                    article
                 }
-                Text(title).phoneSerif(49, weight: 500, relativeTo: .largeTitle)
+                headline
+            } else {
+                sideDate
+                headline
             }
         }
         .tracking(-0.4)
         .foregroundStyle(PhoneColor.sun)
         .multilineTextAlignment(.center)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(brief.title), \(date), \(time)")
+        .accessibilityLabel("\(masthead.title), \(date), \(time)")
         .accessibilityAddTraits(.isHeader)
         .padding(.top, top + 6)
         .padding(.horizontal, 16)
         .padding(.bottom, 16)
-        .frame(maxWidth: .infinity, minHeight: height, alignment: .top)
+        .frame(maxWidth: .infinity, minHeight: BriefModel.hasPicture(brief) ? height : nil, alignment: .top)
         .background {
-            GeometryReader { size in
-                ZStack(alignment: .trailing) {
-                    PhoneColor.artWait
-                    if let image {
-                        let crop = PhoneArtworkCrop.frame(image: image.size, viewport: size.size)
-                        Image(uiImage: image)
-                            .resizable()
-                            .frame(width: crop.width, height: crop.height)
-                            .position(x: crop.midX, y: crop.midY)
-                            .accessibilityHidden(true)
+            if BriefModel.hasPicture(brief) {
+                GeometryReader { size in
+                    ZStack(alignment: .trailing) {
+                        PhoneColor.artWait
+                        if let image {
+                            let crop = PhoneArtworkCrop.frame(image: image.size, viewport: size.size)
+                            Image(uiImage: image)
+                                .resizable()
+                                .frame(width: crop.width, height: crop.height)
+                                .position(x: crop.midX, y: crop.midY)
+                                .accessibilityHidden(true)
+                        }
+                        LinearGradient(stops: [
+                            .init(color: .black.opacity(0.5), location: 0),
+                            .init(color: .black.opacity(0.12), location: 0.38),
+                            .init(color: .clear, location: 0.55)
+                        ], startPoint: .top, endPoint: .bottom)
                     }
-                    LinearGradient(stops: [
-                        .init(color: .black.opacity(0.5), location: 0),
-                        .init(color: .black.opacity(0.12), location: 0.38),
-                        .init(color: .clear, location: 0.55)
-                    ], startPoint: .top, endPoint: .bottom)
+                    .clipped()
                 }
-                .clipped()
             }
         }
         .task(id: brief.artwork.src) {
@@ -434,9 +490,12 @@ private struct PhoneBriefHero: View {
     private var date: String { Clock.dayMonthYear(brief.at)?.uppercased() ?? brief.at.rawValue }
     private var time: String { Clock.hourMinute(brief.at) ?? brief.at.rawValue }
 
-    private var title: String {
-        let words = brief.title.hasPrefix("The ") ? String(brief.title.dropFirst(4)) : brief.title
-        return words
+    @ViewBuilder private var article: some View {
+        if let article = masthead.article { Text(article).phoneSerif(26, italic: true) }
+    }
+
+    private var headline: some View {
+        Text(masthead.name).phoneSerif(49, weight: 500, relativeTo: .largeTitle).phoneWrap()
     }
 }
 

@@ -328,3 +328,19 @@ extension Cockpit.DecisionFigure {
         [side, value, note].compactMap { $0 }.joined(separator: ", ")
     }
 }
+
+enum DecisionLinks {
+    static func allows(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "https" && url.host?.isEmpty == false
+    }
+
+    static func attributed(_ words: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        var text = (try? AttributedString(markdown: words, options: options)) ?? AttributedString(words)
+        let blocked = text.runs.compactMap { run in
+            run.link.map { allows($0) } == false ? run.range : nil
+        }
+        for range in blocked { text[range].link = nil }
+        return text
+    }
+}

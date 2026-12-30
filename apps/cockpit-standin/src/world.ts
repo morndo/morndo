@@ -632,7 +632,8 @@ export class World {
     for (const decision of this.decisions.values()) {
       if (!decision.laterUntil || Date.parse(decision.laterUntil) > now) continue;
       decision.laterUntil = null;
-      if (decision.state === "open" && Date.parse(decision.dueAt) > now) returned.push(decision.id);
+      const { deadline } = this.laterTerms(decision);
+      if (decision.state === "open" && (deadline === null || deadline > now)) returned.push(decision.id);
     }
     return laterEvents(returned);
   }
@@ -3899,10 +3900,11 @@ export class World {
       }
     }
     for (const decision of this.decisions.values()) {
-      if (decision.state === "open" && Date.parse(decision.dueAt) > now && Date.parse(decision.dueAt) < Date.parse(this.nextBrief(this.prefsOf(this.owner).briefsPerDay))) {
+      const { deadline } = this.laterTerms(decision);
+      if (decision.state === "open" && deadline !== null && deadline > now && deadline < Date.parse(this.nextBrief(this.prefsOf(this.owner).briefsPerDay))) {
         this.alertOnce(events, target("decision", decision.id), "This decision is due before the next brief.");
       }
-      if (decision.state === "open" && Date.parse(decision.dueAt) <= now) {
+      if (decision.state === "open" && deadline !== null && deadline <= now) {
         decision.state = "expired";
         decision.laterUntil = null;
         events.push({ type: "decision.expired", decisionId: decision.id }, ...this.decisionEvents(decision));
@@ -4000,7 +4002,8 @@ export class World {
     const now = Date.parse(at);
     if (now <= Date.parse(this.now)) return false;
     return [...this.decisions.values()].some(decision => {
-      if (decision.state === "open" && Date.parse(decision.dueAt) <= now) return true;
+      const { deadline } = this.laterTerms(decision);
+      if (decision.state === "open" && deadline !== null && deadline <= now) return true;
       const release = decision.release;
       if (!release || decision.state !== "approved") return false;
       if (release.stage === "scheduled") return Date.parse(release.scheduledAt) <= now;

@@ -153,22 +153,31 @@ struct PhoneTopLine: View {
 
 struct PhoneDue: View {
     let due: Cockpit.Timestamp
-    let at: Cockpit.Timestamp
+    let now: Date
     var compact = false
     var minutes: Int64? = nil
+    var zone: TimeZone = .current
+
+    private var display: Clock.DueDisplay {
+        Clock.dueDisplay(due, now: now, zone: Clock.zone(of: due, here: zone))
+    }
+
+    var words: String { Self.line(display.label, compact: compact, minutes: minutes) }
+    var showsWarning: Bool { display.today || display.words == "Overdue" }
 
     var body: some View {
-        let words = Clock.due(due, now: at)
         HStack(spacing: 6) {
-            if words.hasPrefix("Due today") || words == "Overdue" {
+            if showsWarning {
                 Circle().fill(PhoneColor.warn).frame(width: 7, height: 7).accessibilityHidden(true)
             }
-            Text(Self.line(words, compact: compact, minutes: minutes)).phoneWrap()
+            Text(words).phoneWrap()
         }
+        .accessibilityElement(children: .combine)
     }
 
     static func line(_ due: String, compact: Bool, minutes: Int64?) -> String {
         let when = compact && due.hasPrefix("Due today") ? "Today" : due
-        return minutes.map { when.isEmpty ? "\($0) min" : "\(when) · \($0) min" } ?? when
+        guard let minutes, minutes > 0 else { return when }
+        return when.isEmpty ? "\(minutes) min" : "\(when) · \(minutes) min"
     }
 }

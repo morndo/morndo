@@ -126,7 +126,7 @@ struct PhoneAnswerBar: View {
         }
         let options = model.options.filter { !$0.recommended }.reversed() + model.options.filter(\.recommended)
         if !options.isEmpty {
-            return options.map { option in
+            return options.filter { !$0.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map { option in
                 .init(id: option.recommended ? "recommended-answer" : option.key,
                       label: option.label, emphasized: option.recommended, send: { await model.choose(option) })
             }
@@ -135,16 +135,21 @@ struct PhoneAnswerBar: View {
         if model.actions.contains(.decline) {
             result.append(.init(id: "decline", label: "Decline", emphasized: false, send: model.decline))
         }
-        if model.actions.contains(.approve) {
+        if model.actions.contains(.approve), !model.approveLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             result.append(.init(id: "recommended-answer", label: model.approveLabel, emphasized: true, send: model.approve))
         }
         return result
     }
 
-    private var sentence: String {
+    var offeredLabels: [String] { answers.map(\.label) }
+
+    var sentence: String {
         switch view.state {
         case .open:
             if !view.canDecide { return model.whoDecides }
+            if model.actions.contains(.change), offeredLabels.isEmpty {
+                return "This one needs an answer in your own words. Answer it on your Mac."
+            }
             return view.ifNoAnswer ?? ""
         case .answered, .declined, .approved:
             return view.doneNote.isEmpty ? model.stateWord : view.doneNote

@@ -21,7 +21,7 @@ struct PhoneDecision: View {
                     ScrollView {
                         if let model, let view = model.view {
                             document(model, view)
-                                .phoneCaptureReady(pendingPictures == 0 && [3, 4].contains(captureScreen ?? 0)
+                                .phoneCaptureReady(pendingPictures == 0 && [3, 4, 6].contains(captureScreen ?? 0)
                                                    ? captureScreen : nil)
                         } else if let failure = model?.failure {
                             VStack(alignment: .leading, spacing: 12) {
@@ -74,7 +74,9 @@ struct PhoneDecision: View {
         let sections = parts(model, view)
         return VStack(alignment: .leading, spacing: PhoneSpacing.decisionParts) {
             VStack(alignment: .leading, spacing: 12) {
-                PhoneDecisionMetadata(view: view, at: workspace.brief.view?.at ?? view.dueAt)
+                TimelineView(.periodic(from: .now, by: 30)) { tick in
+                    PhoneDecisionMetadata(view: view, now: workspace.brief.hubTime(at: tick.date) ?? tick.date)
+                }
                 BalancedLines {
                     Text(view.title)
                         .phoneSerif(36, relativeTo: .largeTitle)
@@ -84,8 +86,8 @@ struct PhoneDecision: View {
                 }
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("decision-title")
-                if !view.contextLine.isEmpty {
-                    Text(view.contextLine).phoneSans(17).foregroundStyle(PhoneColor.prose)
+                if let lead = PhoneDecisionLead.text(for: view) {
+                    Text(lead).phoneSans(17).foregroundStyle(PhoneColor.prose)
                         .lineSpacing(5).phoneWrap()
                 }
                 if let failure = model.failure, model.actionFailure == nil {
@@ -252,9 +254,7 @@ struct PhoneDecision: View {
     }
 
     private func markdown(_ words: String) -> some View {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        let text = (try? AttributedString(markdown: words, options: options)) ?? AttributedString(words)
-        return Text(text).phoneSans(16).foregroundStyle(PhoneColor.prose)
+        Text(DecisionLinks.attributed(words)).phoneSans(16).foregroundStyle(PhoneColor.prose)
             .lineSpacing(4).textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -265,9 +265,22 @@ struct PhoneDecision: View {
     }
 }
 
+enum PhoneDecisionLead {
+    static func text(for view: Cockpit.DecisionView) -> String? {
+        let line = view.contextLine
+        let prefix = view.topicName + " · "
+        if line.hasPrefix(prefix) {
+            // The hub's fallback lead repeats the topic and an unlocalized deadline.
+            let suffix = line.dropFirst(prefix.count)
+            if suffix == "No deadline" || (suffix.hasPrefix("Due ") && suffix.hasSuffix(" UTC")) { return nil }
+        }
+        return line.isEmpty ? nil : line
+    }
+}
+
 private struct PhoneDecisionMetadata: View {
     let view: Cockpit.DecisionView
-    let at: Cockpit.Timestamp
+    let now: Date
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -286,7 +299,7 @@ private struct PhoneDecisionMetadata: View {
             .padding(.horizontal, 11)
             .padding(.vertical, 4)
             .background(PhoneColor.fill, in: Capsule())
-        PhoneDue(due: view.dueAt, at: at, compact: true, minutes: view.minutes)
+        PhoneDue(due: view.dueAt, now: now, compact: true, minutes: view.minutes)
     }
 }
 

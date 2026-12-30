@@ -1,5 +1,5 @@
 #!/bin/sh
-# Capture the four approved states without opening Simulator.app.
+# Capture the design and plain-hub states without opening Simulator.app.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 derived=$(cd "${1:?usage: shots.sh derived-data-directory output-directory}" && pwd -P)
@@ -62,8 +62,8 @@ xcrun simctl ui "$device" appearance dark
 xcrun simctl install "$device" "$derived/Build/Products/Debug-iphonesimulator/Morndo.app"
 container=$(xcrun simctl get_app_container "$device" "$bundle_id" data)
 
-# A new simulator shows a system notice over the first launch.
-for screen in 2 3 4 1; do
+capture() {
+    screen=$1
     xcrun simctl terminate "$device" "$bundle_id" 2>/dev/null || :
     marker="$container/tmp/phone-capture-$screen"
     rm -f "$marker"
@@ -75,4 +75,13 @@ for screen in 2 3 4 1; do
         sleep 1
     done
     xcrun simctl io "$device" screenshot "$output/0$screen.png"
-done
+}
+
+# A new simulator shows a system notice over the first launch.
+for screen in 2 3 4 1; do capture "$screen"; done
+
+kill "$server_pid"
+wait "$server_pid" || :
+server_pid=
+start_standin --plain
+for screen in 5 6; do capture "$screen"; done

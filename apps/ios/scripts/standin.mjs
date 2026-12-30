@@ -2,8 +2,11 @@ import { cardOf } from "@morndo/domain";
 import { start } from "../../cockpit-standin/src/main.ts";
 import { artwork } from "../../cockpit-standin/src/artwork.ts";
 import { phoneSignupSize } from "../../cockpit-standin/src/pictures.ts";
+import { briefView } from "../../hub/src/application/cockpit-views/brief.ts";
+import { decisionIdOf, watchDecisions } from "../../hub/src/application/cockpit-views/decisions.ts";
 
 const design = process.argv.includes("--design");
+const plain = process.argv.includes("--plain");
 const portFlag = process.argv.indexOf("--port");
 const requestedPort = portFlag < 0 ? 0 : Number(process.argv[portFlag + 1]);
 
@@ -82,17 +85,16 @@ const overnight = [
 }));
 
 function projectBrief(view) {
-  const rows = view.decisions.filter(row => decisions.has(row.id)).map(row => ({
+  const rows = view.decisions.filter(row => decisions.has(row.id) && row.state === "open").map(row => ({
     ...row, title: decisions.get(row.id).cardTitle,
   }));
-  const open = rows.filter(row => row.state === "open");
-  const count = ["No", "One", "Two", "Three"][open.length];
-  const waiting = open.length === 1 ? "decision needs" : "decisions need";
+  const count = ["No", "One", "Two", "Three"][rows.length];
+  const waiting = rows.length === 1 ? "decision needs" : "decisions need";
   return {
     ...view, title: "The Wednesday Brief", at, artwork: artwork(13),
     lede: `${count} ${waiting} you. Everything else moved on its own while you slept.`,
     nextBriefAt: "2026-12-30T13:00:00+01:00", cadence: "",
-    openCount: open.length, minutes: open.reduce((total, row) => total + row.minutes, 0),
+    openCount: rows.length, minutes: rows.reduce((total, row) => total + row.minutes, 0),
     overnight, overnightSinceAt: "2026-12-29T18:00:00+01:00", decisions: rows,
   };
 }
@@ -114,8 +116,35 @@ function seedDecision(view) {
   };
 }
 
-const { port, close } = await start("gtm", requestedPort,
-  design ? () => at : undefined, undefined, design ? { projectBrief, seedDecision } : undefined);
+function plainFixture() {
+  const now = Date.parse(at);
+  const ask = {
+    id: "workshop-note", version: "v1", asker: { kind: "manager", name: "Workshop", workerId: null },
+    need: "decision", title: "What should the workshop note cover?", shortTitle: null,
+    summary: "The draft is ready for your direction.", minutes: null, link: null,
+    context: null, contextKind: "markdown", details: "Say what you want the group to hear.",
+    options: [], answerBy: "words", recommendation: null, ifNoAnswer: null, deadline: null,
+    blocking: false, project: null, askedAt: now, messageId: null, tracking: "ledger",
+    status: "open", source: "open", decision: null, resolution: null, settledAt: null, askedAgain: false,
+    answerable: null, brief: null, briefVersion: 0, draftedBy: null,
+  };
+  const id = "d1"; // The existing stand-in record under which this hub-shaped sample is served.
+  const projected = watchDecisions({ board: () => ({ items: [ask] }), subscribe: () => () => {} }, () => now, () => {});
+  const detail = projected.read(decisionIdOf(ask));
+  projected.stop();
+  if (!detail) throw new Error("The hub did not project the plain decision.");
+  return {
+    seedDecision: view => view.id === id ? { ...detail, id } : view,
+    projectBrief: view => {
+      const open = view.decisions.some(row => row.id === id && row.state === "open");
+      const brief = briefView(open ? [ask] : [], now);
+      return { ...brief, decisions: brief.decisions.map(row => ({ ...row, id })) };
+    },
+  };
+}
+
+const fixture = plain ? plainFixture() : design ? { projectBrief, seedDecision } : undefined;
+const { port, close } = await start("gtm", requestedPort, fixture ? () => at : undefined, undefined, fixture);
 process.stdout.write(`http://127.0.0.1:${port}\n`);
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(signal, () => { void close().finally(() => process.exit(0)); });

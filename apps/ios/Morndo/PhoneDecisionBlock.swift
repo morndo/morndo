@@ -73,9 +73,9 @@ enum PhoneDecisionBlock {
         VStack(alignment: .leading, spacing: 8) {
             switch value {
             case .text(let block):
-                if block.figure == nil { sideName(title) }
+                sideName(title).accessibilityHidden(block.figure != nil)
                 passage(block.text, title: nil)
-                if let figure = block.figure { sideDetails(title, figure: figure) }
+                if let figure = block.figure { sideDetails(title, figure: figure, showsName: false) }
             case .picture(let item):
                 VStack(alignment: .leading, spacing: 12) {
                     PhonePicture(item: item, hub: hub, decision: decision, showsCaption: false)
@@ -98,10 +98,10 @@ enum PhoneDecisionBlock {
     }
 
     @MainActor @ViewBuilder private func sideDetails(_ title: String, caption: String? = nil,
-                                                     figure: Cockpit.DecisionFigure?) -> some View {
+                                                     figure: Cockpit.DecisionFigure?, showsName: Bool = true) -> some View {
         let caption = caption?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let details = VStack(alignment: .leading, spacing: 3) {
-            sideName(title)
+            if showsName { sideName(title) }
             if !caption.isEmpty {
                 Text(verbatim: caption).phoneSans(14).foregroundStyle(PhoneColor.prose).phoneWrap()
             }
