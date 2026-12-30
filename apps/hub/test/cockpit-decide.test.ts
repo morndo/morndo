@@ -103,6 +103,11 @@ async function start({ items = [pricing, colour], screen = false, signIn = false
   return { started, owner, read, post, ask, queue, idFor, detail, sent, history, advance: (ms: number) => { now += ms; } };
 }
 
+function guideBrief() {
+  const guide = readFileSync(new URL("../../../docs/agents/decision-requests.md", import.meta.url), "utf8");
+  return guide.split("## An example")[1]!.split("```markdown\n")[1]!.split("\n```")[0]!;
+}
+
 function accepted(got: Awaited<ReturnType<typeof readCockpit>>): void {
   expect(expectContract<CommandResult>("CommandResult", got.status, got.body).ok).toBe(true);
 }
@@ -160,6 +165,52 @@ describe("cockpit decisions from the escalation board", () => {
     expect(await s.detail(fallback)).toMatchObject({
       id: fallback, title: colour.title, approveLabel: "Use blue",
     });
+  });
+
+  async function openBrief(contractorTime: string, extra = "") {
+    const s = await start({ items: [], firstHistory: [] });
+    const text = guideBrief().replace(/\$[\d,]+/g, "two credits").replace("contractor time", contractorTime) + extra;
+    const result = s.started.briefs.file({ kind: "markdown", text },
+      { kind: "manager", name: "manager", token: "sample-manager" }, false);
+    expect(result.ok).toBe("filed");
+    s.started.escalations.poll();
+    return { s, decision: await s.detail(await s.idFor("Support inbox triage")) };
+  }
+
+  it.each([
+    ["no spend", "contractor time", "", "Extend the triage script"],
+    ["money", "contractor time ($42)", "", ""],
+    ["an example", "contractor time", "\n## Examples\nExample: Sample ticket\n```\nRoute to support.\n```", ""],
+  ])("offers inline approval only for a quick answer on a brief with %s", async (_, amount, extra, label) => {
+    const { decision } = await openBrief(amount, extra);
+    expect(decision.options).toEqual([
+      { key: "b", label: "Extend the triage script", recommended: true },
+      { key: "a", label: "Keep manual triage", recommended: false },
+      { key: "c", label: "Buy a hosted add-on", recommended: false },
+    ]);
+    expect(decision.approveLabel).toBe(label);
+  });
+
+  it("accepts approval after opening a brief with money", async () => {
+    const { s, decision } = await openBrief("contractor time ($42)");
+    accepted(await s.post({ type: "decision.approve", decisionId: decision.id }, "sample-approve-quote"));
+  });
+
+  it.each(["title", "summary", "details", "shortTitle"] as const)("requires reading a plain ask with money in its %s", async field => {
+    const item = { ...pricing, [field]: "The sample quote is $42." };
+    const s = await start({ items: [item], firstHistory: [] });
+    const decision = await s.detail(await s.idFor(item.shortTitle!));
+    expect(decision.approveLabel).toBe("");
+  });
+
+  it("requires reading a button message with a price below its headline", async () => {
+    const s = await start({ items: [], firstHistory: [{
+      id: "sample-quote-message", at: NOW - 60_000, author: { kind: "agent", name: "manager" }, kind: "text",
+      text: "Send the sample?\nThe quote is $42.\n\n[buttons sample-quote] send=Send | wait=Wait",
+    }] });
+    const decision = await s.detail(await s.idFor("Send the sample?"));
+    expect(decision.context).toContain("$42");
+    expect(decision.approveLabel).toBe("");
   });
 
   it("approve answers with the recommended option", async () => {
@@ -446,6 +497,23 @@ const task: LedgerItem = {
   ...colour, id: "ny-print", need: "time", title: "Call the sample print shop", options: [], deadline: null,
   ifNoAnswer: "The print slot goes to the next customer.",
 };
+
+it.each([
+  ["Print", "Wait"],
+  ["Print for $42", ""],
+])("checks the other task option %s before offering the first", async (second, expected) => {
+  const item = { ...task, options: [{ key: "wait", label: "Wait" }, { key: "print", label: second }] };
+  const s = await start({ items: [item], firstHistory: [] });
+  const detail = await s.detail(await s.idFor(task.title));
+  expect(detail.options).toHaveLength(2);
+  expect(detail.approveLabel).toBe(expected);
+});
+
+it("keeps Done on an owner task with money in the instructions", async () => {
+  const s = await start({ items: [{ ...task, details: "Bring the $42 receipt." }], firstHistory: [] });
+  expect((await s.detail(await s.idFor(task.title))).doneLabel).toBe("Done");
+});
+
 const later = (decisionId: string, choice: unknown = { kind: "hour" }) => ({ type: "decision.later", decisionId, choice });
 const bringBack = (decisionId: string) => ({ type: "decision.bringBack", decisionId });
 
@@ -528,9 +596,7 @@ describe("shared Later", () => {
       text: `${CONTEXT}\n\n[buttons ny-pricing] ship=Yes, ship it | wait=Wait a day`,
     }] });
     if (mode === "ref") {
-      const guide = readFileSync(new URL("../../../docs/agents/decision-requests.md", import.meta.url), "utf8");
-      const example = guide.split("## An example")[1]!.split("```markdown\n")[1]!.split("\n```")[0]!;
-      const result = first.started.briefs.file({ kind: "markdown", text: example.replace("project: support", "project: support\nref: ny-pricing") },
+      const result = first.started.briefs.file({ kind: "markdown", text: guideBrief().replace("project: support", "project: support\nref: ny-pricing") },
         { kind: "manager", name: "manager", token: "sample-manager" }, false);
       expect(result.ok).toBe("filed");
     }
