@@ -23,7 +23,7 @@ simulator
 calm
 boot_simulator
 xcrun simctl status_bar "$device" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 \
-    --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
+    --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
 xcrun simctl ui "$device" appearance dark
 xcrun simctl install "$device" "$derived/Build/Products/Debug-iphonesimulator/Morndo.app"
 container=$(xcrun simctl get_app_container "$device" "$bundle_id" data)
