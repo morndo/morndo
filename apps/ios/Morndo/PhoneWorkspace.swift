@@ -7,6 +7,9 @@ final class PhoneWorkspace {
     let sidebar: SidebarModel
     let usage: UsageModel
     private(set) var office: Cockpit.WorkspaceView?
+    var officeZone: TimeZone {
+        TimeZone(identifier: office?.timezone ?? "") ?? .current
+    }
     private(set) var currentDecision: DecisionModel?
     private(set) var connection: HubConnection = .connected
     private var hasConnected = false

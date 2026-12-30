@@ -77,7 +77,8 @@ struct PhoneDecision: View {
         return VStack(alignment: .leading, spacing: PhoneSpacing.decisionParts) {
             VStack(alignment: .leading, spacing: 12) {
                 TimelineView(.periodic(from: .now, by: 30)) { tick in
-                    PhoneDecisionMetadata(view: view, now: workspace.brief.hubTime(at: tick.date) ?? tick.date)
+                    let now = workspace.brief.hubTime(at: tick.date) ?? tick.date
+                    PhoneDecisionMetadata(view: view, now: now, zone: workspace.officeZone)
                 }
                 BalancedLines {
                     Text(view.title)
@@ -198,7 +199,7 @@ struct PhoneDecision: View {
                     VStack(alignment: .leading, spacing: 5) {
                         prose(step.step)
                         Text(step.who).phoneSans(14).phoneWrap()
-                        Text(model.dueWords(step, now: model.hubNow(at: .now))).phoneSans(14).phoneWrap()
+                        Text(model.dueWords(step, now: model.hubNow(at: .now), zone: workspace.officeZone)).phoneSans(14).phoneWrap()
                     }
                 }
             }
@@ -280,6 +281,7 @@ enum PhoneDecisionLead {
 private struct PhoneDecisionMetadata: View {
     let view: Cockpit.DecisionView
     let now: Date
+    let zone: TimeZone
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -298,7 +300,7 @@ private struct PhoneDecisionMetadata: View {
             .padding(.horizontal, 11)
             .padding(.vertical, 4)
             .background(PhoneColor.fill, in: Capsule())
-        PhoneDue(due: view.dueAt, now: now, compact: true, minutes: view.minutes)
+        PhoneDue(due: view.dueAt, now: now, compact: true, minutes: view.minutes, zone: zone)
     }
 }
 

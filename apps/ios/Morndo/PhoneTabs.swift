@@ -24,6 +24,20 @@ struct PhoneTabs {
     }
 }
 
+/// Keep the word within a quarter of the capsule on a 375-point phone.
+/// The large content viewer belongs to the button, outside this cap.
+struct PhoneTabWord: View {
+    let word: String
+    let selected: Bool
+
+    var body: some View {
+        Text(word).phoneSans(12, weight: selected ? 600 : 500, relativeTo: .caption)
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+            .lineLimit(1)
+            .fixedSize()
+    }
+}
+
 struct PhoneHome: View {
     let workspace: PhoneWorkspace
     let session: PhoneSession
@@ -79,8 +93,7 @@ struct PhoneHome: View {
                 } label: {
                     VStack(spacing: 2) {
                         IconView(name: tab.icon, size: 22)
-                        Text(tab.rawValue).phoneSans(12, weight: selected ? 600 : 500, relativeTo: .caption)
-                            .fixedSize(horizontal: false, vertical: true)
+                        PhoneTabWord(word: tab.rawValue, selected: selected)
                     }
                     .foregroundStyle(selected ? PhoneColor.white : PhoneColor.secondary)
                     .frame(maxWidth: .infinity, minHeight: 50)
@@ -88,6 +101,9 @@ struct PhoneHome: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityShowsLargeContentViewer {
+                    Label { Text(tab.rawValue) } icon: { IconView(name: tab.icon, size: 64) }
+                }
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
@@ -116,7 +132,7 @@ private extension View {
     }
 }
 
-private struct PhonePage: View {
+struct PhonePage: View {
     let workspace: PhoneWorkspace
     @Binding var tabs: PhoneTabs
     let page: PhoneTabs.Tab
@@ -147,12 +163,12 @@ private struct PhonePage: View {
                     if page == .agents, let roster = workspace.sidebar.view {
                         TimelineView(.everyMinute) { tick in
                             let now = workspace.brief.hubTime(at: tick.date) ?? tick.date
-                            PhoneAgents(view: roster, decisions: workspace.decisionRows, zone: zone, now: now) {
+                            PhoneAgents(view: roster, decisions: workspace.decisionRows, zone: workspace.officeZone, now: now) {
                                 tabs.path.append($0)
                             }
                         }
                     } else if page == .usage, let usage = workspace.usage.view {
-                        PhoneUsage(view: usage)
+                        PhoneUsage(view: usage, zone: workspace.officeZone)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -168,15 +184,10 @@ private struct PhonePage: View {
         .foregroundStyle(PhoneColor.text)
     }
 
-    private var zone: TimeZone {
-        TimeZone(identifier: workspace.office?.timezone ?? "") ?? .current
-    }
-
-    private static func stamp(_ date: Date, zone: TimeZone) -> String {
+    static func stamp(_ date: Date, zone: TimeZone) -> String {
         var format = Date.FormatStyle(locale: Locale(identifier: "en_GB"), timeZone: zone)
         format = format.day().month(.abbreviated)
-        let time = Date.FormatStyle(timeZone: zone).hour(.twoDigits(amPM: .omitted)).minute()
-        return "\(date.formatted(format)), \(date.formatted(time))"
+        return "\(date.formatted(format)), \(Clock.localTime(date, zone: zone))"
     }
 
     private var header: some View {
@@ -189,7 +200,7 @@ private struct PhonePage: View {
             Spacer(minLength: 0)
             TimelineView(.everyMinute) { tick in
                 let date = workspace.brief.hubTime(at: tick.date) ?? tick.date
-                Text(Self.stamp(date, zone: zone))
+                Text(Self.stamp(date, zone: workspace.officeZone))
                     .phoneSerif(17, weight: 500, italic: true).phoneWrap()
             }
         }

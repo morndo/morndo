@@ -30,7 +30,11 @@ enum UsageWords {
     enum Pressure: Equatable, Sendable { case calm, close, full }
 
     static func intro(_ view: Cockpit.UsageView) -> String {
-        guard let time = Clock.hourMinute(view.at) else { return "Only accounts you added" }
+        intro(view, zone: nil)
+    }
+
+    static func intro(_ view: Cockpit.UsageView, zone: TimeZone?) -> String {
+        guard let time = Clock.hourMinute(view.at, zone: zone) else { return "Only accounts you added" }
         return "Only accounts you added \u{B7} \(time)"
     }
 
@@ -78,14 +82,14 @@ enum UsageWords {
 
     /// "resets 14:20", "resets Fri 08:40" or "resets 1 Dec". Nil when the meter does not reset. A week's limit resets days from
     /// now, and its hour alone reads as today's.
-    static func reset(_ meter: Cockpit.Meter, now: Date) -> String? {
+    static func reset(_ meter: Cockpit.Meter, now: Date, zone: TimeZone? = nil) -> String? {
         guard let at = meter.resetsAt else { return nil }
-        return "resets \(Clock.ahead(at, now: now) ?? at.rawValue)"
+        return "resets \(Clock.ahead(at, now: now, zone: zone) ?? at.rawValue)"
     }
 
     /// What stands under a meter: "Limit reached · resets Fri 08:40", "Close · resets 14:20", or only when it resets.
-    static func meterState(_ meter: Cockpit.Meter, now: Date) -> String? {
-        let words = [word(pressure(meter.used)), reset(meter, now: now)].compactMap { $0 }
+    static func meterState(_ meter: Cockpit.Meter, now: Date, zone: TimeZone? = nil) -> String? {
+        let words = [word(pressure(meter.used)), reset(meter, now: now, zone: zone)].compactMap { $0 }
         return words.isEmpty ? nil : words.joined(separator: " \u{B7} ")
     }
 

@@ -168,7 +168,7 @@ struct PhoneDue: View {
     var zone: TimeZone = .current
 
     private var display: Clock.DueDisplay {
-        Clock.dueDisplay(due, now: now, zone: Clock.zone(of: due, here: zone))
+        Clock.dueDisplay(due, now: now, zone: zone)
     }
 
     var words: String { Self.line(display.label, compact: compact, minutes: minutes) }

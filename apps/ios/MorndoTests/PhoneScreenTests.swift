@@ -26,6 +26,7 @@ private final class PhoneTestBundle: NSObject {}
 
     @Test func tabWordsFitFourAcrossAtTheLargestSetting() {
         Fonts.register()
+        // Outer margins, capsule padding, then the three gaps between four buttons.
         let width: CGFloat = (375 - 32 - 10 - 6) / 4
         let words = PhoneTabs.Tab.allCases.map(\.rawValue) + ["Manager"]
         for word in words {
@@ -111,12 +112,13 @@ private final class PhoneTestBundle: NSObject {}
             .quote("Use the quiet room."), .rule, .code(language: "text", text: "| literal | code |"),
         ])
     }
-    @Test func briefRowsKeepTheHubsOrderAndWords() {
+    @Test func briefRowsKeepTheHubsOrderAndWords() throws {
         let first = decision("second-id", title: "Send the draft", context: "The draft is ready.")
         let second = decision("first-id", title: "Keep the old label", context: "The new label is unclear.")
         let late = overnight("newer", text: "Filed the draft.", time: "2026-12-30T06:05:00+01:00")
         let early = overnight("older", text: "Sorted the notes.", time: "2026-12-30T01:40:00+01:00")
-        let rows = PhoneBriefRows(decisions: [first, second], overnight: [late, early])
+        let zone = try #require(TimeZone(identifier: "Europe/Berlin"))
+        let rows = PhoneBriefRows(decisions: [first, second], overnight: [late, early], zone: zone)
 
         #expect(rows.decisions.map(\.title) == ["Send the draft", "Keep the old label"])
         #expect(rows.decisions.map(\.context) == ["The draft is ready.", "The new label is unclear."])

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct PhoneUsage: View {
     let view: Cockpit.UsageView
+    let zone: TimeZone
     @Environment(\.dynamicTypeSize) private var size
 
     static func reading(_ account: Cockpit.UsageAccount) -> String? {
@@ -9,7 +10,7 @@ struct PhoneUsage: View {
     }
 
     var body: some View {
-        Text(UsageWords.intro(view)).phoneSans(15).foregroundStyle(PhoneColor.secondary).padding(.top, 7)
+        Text(UsageWords.intro(view, zone: zone)).phoneSans(15).foregroundStyle(PhoneColor.secondary).padding(.top, 7)
         group("Subscriptions", "flat price, limits reset", view.subscriptions)
         group("API keys", "billed by use", view.keys)
         if let missing = UsageWords.missing(view.missing) {
@@ -83,7 +84,7 @@ struct PhoneUsage: View {
                         Capsule().fill(color).frame(width: area.size.width * min(1, max(0, meter.used)))
                     }
             }.frame(height: 5)
-            if let words = UsageWords.meterState(meter, now: view.at.date ?? Date()) {
+            if let words = UsageWords.meterState(meter, now: view.at.date ?? Date(), zone: zone) {
                 Text(words).phoneSans(13).phoneWrap()
             }
             if let note = UsageWords.meterNote(meter) {

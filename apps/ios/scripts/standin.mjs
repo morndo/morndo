@@ -193,6 +193,13 @@ function designSidebar(view) {
     ["help", "Help desk", "Support", "ok", "Answers three new mails.", "09:35"],
     ["reads", "Researcher", "Research", "idle", "Read 20 reviews. Back at 18:00.", "06:05"],
   ];
+  // The interactive journey needs a real scroll range. Keep capture 06
+  // at the five rows in the design.
+  if (!design) {
+    for (let index = 1; index <= 12; index++) {
+      agents.push([`archive-${index}`, `Archive ${index}`, "Library", "idle", "Filed the draft.", "05:30"]);
+    }
+  }
   const groups = agents.map(([id, title, name, state, doing, hour]) => {
     const stateWord = { warn: "needs you", ok: "working", idle: "idle" }[state];
     const changedAt = "2026-12-30T" + hour + ":00+01:00";

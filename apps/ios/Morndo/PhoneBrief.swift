@@ -13,11 +13,11 @@ struct PhoneBriefRows {
     let decisions: [Cockpit.BriefDecision]
     let overnight: [Overnight]
 
-    init(decisions: [Cockpit.BriefDecision], overnight: [Cockpit.OvernightAction]) {
+    init(decisions: [Cockpit.BriefDecision], overnight: [Cockpit.OvernightAction], zone: TimeZone = .current) {
         self.decisions = decisions
         self.overnight = overnight.enumerated().map { index, row in
             Overnight(id: row.id, number: String(format: "%02d", index + 1), project: row.topicName,
-                      text: row.text, time: Clock.hourMinute(row.at) ?? row.at.rawValue)
+                      text: row.text, time: Clock.hourMinute(row.at, zone: zone) ?? row.at.rawValue)
         }
     }
 }
@@ -47,7 +47,7 @@ struct PhoneBriefMasthead {
         name = article == nil ? title : String(words[1])
 
         if let at = brief.at.date, let next = brief.nextBriefAt.date, next > at,
-           let hour = Clock.hourMinute(brief.nextBriefAt, zone: Clock.zone(of: brief.nextBriefAt, here: zone)) {
+           let hour = Clock.hourMinute(brief.nextBriefAt, zone: zone) {
             let cadence = brief.cadence.trimmingCharacters(in: .whitespacesAndNewlines)
             nextBriefLine = cadence.isEmpty ? "Next brief at \(hour)." : "Next brief at \(hour). \(cadence)"
         } else {
@@ -99,7 +99,7 @@ struct PhoneBrief: View {
             }
             .overlay(alignment: .top) {
                 if let brief = workspace.brief.view {
-                    PhoneTopLine(title: Clock.longDay(brief.at) ?? brief.at.rawValue)
+                    PhoneTopLine(title: Clock.longDay(brief.at, zone: workspace.officeZone) ?? brief.at.rawValue)
                         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: {
                             topLineBottom = $0
                         }
@@ -150,10 +150,12 @@ struct PhoneBrief: View {
     }
 
     private func page(_ brief: Cockpit.BriefView, height: CGFloat, top: CGFloat) -> some View {
-        let rows = PhoneBriefRows(decisions: workspace.decisionRows, overnight: brief.overnight)
-        let masthead = PhoneBriefMasthead(brief)
+        let rows = PhoneBriefRows(decisions: workspace.decisionRows, overnight: brief.overnight,
+                                  zone: workspace.officeZone)
+        let masthead = PhoneBriefMasthead(brief, zone: workspace.officeZone)
         return VStack(alignment: .leading, spacing: 0) {
-            PhoneBriefHero(brief: brief, masthead: masthead, hub: workspace.hub, height: height * 0.45, top: top)
+            PhoneBriefHero(brief: brief, masthead: masthead, zone: workspace.officeZone,
+                           hub: workspace.hub, height: height * 0.45, top: top)
             VStack(alignment: .leading, spacing: 9) {
                 Text(brief.lede).phoneSerif(18, italic: true, relativeTo: .body)
                     .foregroundStyle(PhoneColor.prose)
@@ -242,7 +244,7 @@ struct PhoneBrief: View {
                     HStack(spacing: 7) {
                         project(row.topicName)
                         Text("·").accessibilityHidden(true)
-                        PhoneDue(due: row.dueAt, now: now)
+                        PhoneDue(due: row.dueAt, now: now, zone: workspace.officeZone)
                         if row.minutes > 0 {
                             Text("·").accessibilityHidden(true)
                             Text("\(row.minutes) min")
@@ -251,7 +253,7 @@ struct PhoneBrief: View {
                     .fixedSize()
                     VStack(alignment: .leading, spacing: 4) {
                         project(row.topicName)
-                        PhoneDue(due: row.dueAt, now: now, minutes: row.minutes)
+                        PhoneDue(due: row.dueAt, now: now, minutes: row.minutes, zone: workspace.officeZone)
                     }
                 }
             }
@@ -370,7 +372,7 @@ struct PhoneBrief: View {
     }
 
     private func overnightCaption(_ brief: Cockpit.BriefView) -> String {
-        let hour = Clock.hourMinute(brief.overnightSinceAt) ?? brief.overnightSinceAt.rawValue
+        let hour = Clock.hourMinute(brief.overnightSinceAt, zone: workspace.officeZone) ?? brief.overnightSinceAt.rawValue
         return "By your agents, since \(hour)"
     }
 
@@ -409,6 +411,7 @@ struct PhoneOpenBriefLabel: View {
 private struct PhoneBriefHero: View {
     let brief: Cockpit.BriefView
     let masthead: PhoneBriefMasthead
+    let zone: TimeZone
     let hub: any Hub
     let height: CGFloat
     let top: CGFloat
@@ -491,8 +494,8 @@ private struct PhoneBriefHero: View {
         .foregroundStyle(PhoneColor.white)
     }
 
-    private var date: String { Clock.dayMonthYear(brief.at)?.uppercased() ?? brief.at.rawValue }
-    private var time: String { Clock.hourMinute(brief.at) ?? brief.at.rawValue }
+    private var date: String { Clock.dayMonthYear(brief.at, zone: zone)?.uppercased() ?? brief.at.rawValue }
+    private var time: String { Clock.hourMinute(brief.at, zone: zone) ?? brief.at.rawValue }
 
     @ViewBuilder private var article: some View {
         if let article = masthead.article { Text(article).phoneSerif(26, italic: true) }
