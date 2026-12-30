@@ -558,7 +558,7 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
   }
 
   // WS /v1/events: every registered node's status first, then each online node's latest inventory and health, the jobs
-  // and every lane's Run, then each event as it happens. A client that doesn't read keeps its events in our memory (ws's bufferedAmount): past
+  // and every lane's Run, the owner's changes snapshots, then each event as it happens. A client that doesn't read keeps its events in our memory (ws's bufferedAmount): past
   // eventsBufferBytes it is closed with 1013 and unsubscribed, and gets the current state again when it reconnects.
   const wss = new WebSocketServer({ noServer: true, maxPayload: 4096 });
   const sessionWss = new WebSocketServer({ noServer: true, maxPayload: LIMITS.maxMessageBytes });
@@ -576,6 +576,7 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
   }
   // A live event for a worker socket: remember an inventory's panes, then redact. Null is an event that socket does not see.
   function workerEvent(e: FleetEvent): FleetEvent | null {
+    if (e.t === "changes") return null;
     if (e.t === "inventory" && d.worker !== undefined) {
       const body = e.body;
       if (typeof body === "object" && body !== null) {
@@ -634,6 +635,9 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
       }
       for (const job of d.jobs.snapshot()) send({ t: "job", node: job.node, body: job });
       for (const run of d.runs?.view() ?? []) send({ t: "run", node: run.node, body: run });
+      if (scope.kind === "owner") {
+        for (const { node, changes } of d.nodes.changes()) send({ t: "changes", node, body: changes });
+      }
       unsubscribe = d.events.subscribe(send);
       ws.on("error", e => d.log.warn(`events socket: ${e.message}`));
       ws.on("close", () => { clients.delete(ws); unsubscribe(); });

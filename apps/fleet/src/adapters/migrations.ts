@@ -290,6 +290,12 @@ export const MIGRATIONS: readonly Migration[] = [
         lane TEXT PRIMARY KEY, worker_id TEXT, until_ms INTEGER NOT NULL);
     `),
   },
+  {
+    version: 20,
+    name: "the last keryx changes snapshot from each node",
+    compat: "additive",
+    up: db => db.exec("ALTER TABLE nodes ADD COLUMN changes TEXT"),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

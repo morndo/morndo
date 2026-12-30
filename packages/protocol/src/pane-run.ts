@@ -8,21 +8,21 @@ const MAX_SOURCE_ROWS = 256;
 const MAX_STEPS = 12;
 const MAX_CHECKS = 4;
 const nonLine = /[\p{Cc}\p{Zl}\p{Zp}]/u;
-const at = z.iso.datetime({ offset: true }).check(
+export const runTimestamp = z.iso.datetime({ offset: true }).check(
   z.maxLength(35), z.refine(value => Number.isFinite(Date.parse(value))),
 );
-const count = z.int().check(z.gte(0));
+export const runCount = z.int().check(z.gte(0));
 
 function runFields(text: ReturnType<typeof z.string>) {
   return {
     slug: text,
-    updatedAt: at,
+    updatedAt: runTimestamp,
     size: z.nullable(text),
     steps: z.array(z.object({ name: text, state: z.enum(["todo", "running", "done", "failed"]), note: text })),
-    checks: z.array(z.object({ kind: z.enum(["check", "qa", "probe"]), text, result: text, at })),
-    review: z.nullable(z.object({ head: text, at, p0: count, p1: count, p2: count, p3: count, rounds: count })),
-    finished: z.nullable(z.object({ at, head: text, text })),
-    waiting: count,
+    checks: z.array(z.object({ kind: z.enum(["check", "qa", "probe"]), text, result: text, at: runTimestamp })),
+    review: z.nullable(z.object({ head: text, at: runTimestamp, p0: runCount, p1: runCount, p2: runCount, p3: runCount, rounds: runCount })),
+    finished: z.nullable(z.object({ at: runTimestamp, head: text, text })),
+    waiting: runCount,
   };
 }
 
@@ -59,10 +59,15 @@ export function classifyCheckResult(result: string): "passed" | "failed" | null 
 }
 
 // JSON escapes unpaired surrogates. Percent-encoding the JSON gives one triplet per escaped UTF-8 byte.
-const fits = (run: PaneRun) => encodeURIComponent(JSON.stringify(run)).replace(/%[\dA-F]{2}/g, "_").length <= MAX_BYTES;
-const wireFields = runFields(z.string().check(z.refine(value =>
+export function runWireBytes(value: unknown): number {
+  return encodeURIComponent(JSON.stringify(value)).replace(/%[\dA-F]{2}/g, "_").length;
+}
+
+const fits = (run: PaneRun) => runWireBytes(run) <= MAX_BYTES;
+export const runLine = z.string().check(z.refine(value =>
   value.length <= MAX_TEXT * 2 && Array.from(value).length <= MAX_TEXT && !nonLine.test(value),
-)));
+));
+const wireFields = runFields(runLine);
 const wire = z.object({
   ...wireFields,
   steps: wireFields.steps.check(z.maxLength(MAX_STEPS)),
@@ -77,7 +82,7 @@ export function parsePaneRun(value: unknown): PaneRun | undefined {
 }
 
 const clip = (value: string, limit: number) => Array.from(value).slice(0, limit).join("");
-function line(value: string): string {
+export function cleanRunLine(value: string): string {
   const truncated = value.length > REDACTION_WINDOW;
   // Close a quote cut by the window so a secret assignment can still be redacted as a whole.
   const window = truncated ? value.slice(0, REDACTION_WINDOW - 2) + "'\"" : value;
@@ -118,18 +123,25 @@ function visibleChecks(rows: PaneRun["checks"]): PaneRun["checks"] {
     const check = checks[index];
     if (!check) continue;
     const outcome = classifyCheckResult(check.result);
-    if (outcome) visible.push({ ...check, text: line(check.text), result: clipResult(line(check.result), MAX_TEXT, outcome) });
+    if (outcome) visible.push({ ...check, text: cleanRunLine(check.text), result: clipResult(cleanRunLine(check.result), MAX_TEXT, outcome) });
   }
   return visible.reverse();
 }
 
-export function projectPaneRun(value: unknown): PaneRun | null {
+export function parseRunSource(value: unknown): PaneRun | null {
   if (value === null || typeof value !== "object" || !("steps" in value) || !("checks" in value) ||
       !Array.isArray(value.steps) || !Array.isArray(value.checks) ||
       value.steps.length > MAX_SOURCE_ROWS || value.checks.length > MAX_SOURCE_ROWS) return null;
   const result = z.safeParse(input, value);
-  if (!result.success) return null;
-  const raw = result.data;
+  return result.success ? result.data : null;
+}
+
+export function projectPaneRun(value: unknown): PaneRun | null {
+  const raw = parseRunSource(value);
+  return raw && projectParsedPaneRun(raw);
+}
+
+export function projectParsedPaneRun(raw: PaneRun): PaneRun | null {
   const unfinished: number[] = [];
   const done: number[] = [];
   raw.steps.forEach((step, index) => (step.state === "done" ? done : unfinished).push(index));
@@ -138,12 +150,12 @@ export function projectPaneRun(value: unknown): PaneRun | null {
   const keep = new Set([...pending, ...done.slice(Math.max(0, done.length - room))]);
   const run: PaneRun = {
     ...raw,
-    slug: line(raw.slug),
-    size: raw.size === null ? null : line(raw.size),
-    steps: raw.steps.filter((_, index) => keep.has(index)).map(step => ({ ...step, name: line(step.name), note: line(step.note) })),
+    slug: cleanRunLine(raw.slug),
+    size: raw.size === null ? null : cleanRunLine(raw.size),
+    steps: raw.steps.filter((_, index) => keep.has(index)).map(step => ({ ...step, name: cleanRunLine(step.name), note: cleanRunLine(step.note) })),
     checks: visibleChecks(raw.checks),
-    review: raw.review && { ...raw.review, head: line(raw.review.head) },
-    finished: raw.finished && { ...raw.finished, head: line(raw.finished.head), text: line(raw.finished.text) },
+    review: raw.review && { ...raw.review, head: cleanRunLine(raw.review.head) },
+    finished: raw.finished && { ...raw.finished, head: cleanRunLine(raw.finished.head), text: cleanRunLine(raw.finished.text) },
   };
   if (fits(run)) return run;
 

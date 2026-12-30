@@ -4,16 +4,16 @@ import { createHash } from "node:crypto";
 const ID_MAX = 200;
 const HASH_HEX = 8;
 
-// Lowercased, every character outside the cockpit id alphabet becomes a dash, then a short hash of the
-// original worker id. The hash keeps two worker ids apart when their slugs match, and the hash stays on
-// the end so a very long worker id still fits in 200 characters.
-export function cockpitLaneId(workerId: string): string {
-  const slug = workerId.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/^-+/, "").replace(/-+$/, "");
-  const hash = createHash("sha256").update(workerId).digest("hex").slice(0, HASH_HEX);
+// Keep a hash of the original key on the end to distinguish otherwise identical slugs.
+export function cockpitId(key: string): string {
+  const slug = key.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/^-+/, "").replace(/-+$/, "");
+  const hash = createHash("sha256").update(key).digest("hex").slice(0, HASH_HEX);
   const tail = `-${hash}`;
-  const head = (slug.length > 0 ? slug : "l").slice(0, ID_MAX - tail.length).replace(/^-+/, "") || "l";
+  const head = (slug || "l").slice(0, ID_MAX - tail.length);
   return `${head}${tail}`;
 }
+
+export const cockpitLaneId = cockpitId;
 
 // The roster only. Offline wins over an open ask, and an open ask wins over a working pane.
 export function stateWord(lane: { offline: boolean; needsYou: boolean; state: "active" | "quiet" }): "offline" | "needs you" | "working" | "idle" {

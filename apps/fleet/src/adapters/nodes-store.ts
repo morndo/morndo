@@ -8,7 +8,7 @@
 // are not: a lost code is issued again, and the others are refreshed on the next connection.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type Database from "better-sqlite3";
-import { LIMITS, isNodeName } from "@morndo/protocol";
+import { ChangesSchema, LIMITS, isNodeName, parseBody, type Change } from "@morndo/protocol";
 import type { RevocationJournal } from "@morndo/service-kit";
 import { synced } from "./db.ts";
 import { parsePublicKey } from "./keys.ts";
@@ -88,9 +88,24 @@ export class NodesStore {
       // The enrolment is the code's own hash: one per join, so a revocation of this one never reaches the next.
       this.#db.prepare(`INSERT INTO nodes (name, public_key, created_at, enrolment) VALUES (?, ?, ?, ?)
         ON CONFLICT(name) DO UPDATE SET public_key = excluded.public_key, revoked_at = NULL, last_source = NULL,
-        enrolment = excluded.enrolment`).run(match.node, publicKey, now, match.hash);
+        enrolment = excluded.enrolment, changes = CASE WHEN changes IS NULL THEN NULL ELSE '[]' END`).run(match.node, publicKey, now, match.hash);
       return { ok: true, node: match.node };
     }).immediate());
+  }
+
+  replaceChanges(node: string, changes: readonly Change[]): boolean {
+    const body = JSON.stringify(changes);
+    return this.#db.prepare("UPDATE nodes SET changes = ? WHERE name = ? AND revoked_at IS NULL AND changes IS NOT ?")
+      .run(body, node, body).changes > 0;
+  }
+
+  changes(): { node: string; changes: Change[] }[] {
+    const rows = this.#db.prepare("SELECT name, changes FROM nodes WHERE revoked_at IS NULL AND changes IS NOT NULL ORDER BY name")
+      .all() as { name: string; changes: string }[];
+    return rows.map(({ name, changes }) => ({
+      node: name,
+      changes: parseBody(ChangesSchema, JSON.parse(changes)) ?? [],
+    }));
   }
 
   node(name: string): NodeRow | null {
