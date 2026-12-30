@@ -4,7 +4,8 @@ import SwiftUI
 final class PhoneManager {
     let chat: ChatModel
     private let hub: any Hub
-    private var draftFile: PhoneDraftFile?
+    private let draftFile: PhoneDraftFile?
+    @ObservationIgnored private var pendingSave: Task<Void, Never>?
     private(set) var draftWarning: String?
     private var visible = false
     private var stale: FeedRouter.Views = [.manager, .thread]
@@ -47,11 +48,29 @@ final class PhoneManager {
         get { chat.draft }
         set {
             chat.draft = newValue
-            saveDraft()
+            guard draftFile != nil else { return }
+            if newValue.isEmpty {
+                saveDraft()
+            } else {
+                pendingSave?.cancel()
+                pendingSave = Task { [weak self] in
+                    do { try await Task.sleep(for: .milliseconds(500)) }
+                    catch { return }
+                    self?.flushDraft()
+                }
+            }
         }
     }
 
+    // The timer and lifecycle callbacks run on the main actor. Read the
+    // current field at flush time so no delayed task holds an older edit.
+    func flushDraft() {
+        if pendingSave != nil { saveDraft() }
+    }
+
     private func saveDraft() {
+        pendingSave?.cancel()
+        pendingSave = nil
         guard let draftFile else { return }
         do {
             try draftFile.save(chat.draft)
@@ -59,14 +78,6 @@ final class PhoneManager {
         } catch {
             draftWarning = "This draft could not be saved on this phone."
         }
-    }
-
-    func signOut() {
-        try? draftFile?.remove()
-        draftFile = nil
-        chat.draft = ""
-        failedDraft = nil
-        adopt(nil)
     }
 
     func adopt(_ next: Cockpit.ManagerRef?) {
@@ -146,6 +157,8 @@ final class PhoneManager {
             failedDraft = nil
             atBottom = true
             sentRequest += 1
+        } else {
+            flushDraft()
         }
         if accepted || chat.failedReceipt != nil { await refresh(.thread) }
         return accepted
@@ -157,6 +170,7 @@ final class PhoneManager {
         let before = chat.draft
         let accepted = await chat.retryReporting(row)
         guard accepted else {
+            flushDraft()
             await refresh(.thread)
             return false
         }

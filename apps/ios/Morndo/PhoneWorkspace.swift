@@ -84,6 +84,8 @@ final class PhoneWorkspace {
 
     func sceneChanged(_ phase: ScenePhase) async {
         switch phase {
+        case .inactive:
+            manager.flushDraft()
         case .background:
             pause()
         case .active where needsForegroundRead:
@@ -107,6 +109,7 @@ final class PhoneWorkspace {
     }
 
     func pause() {
+        manager.flushDraft()
         needsForegroundRead = true
         feedTask?.cancel()
         feedTask = nil

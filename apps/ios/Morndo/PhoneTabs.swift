@@ -59,7 +59,7 @@ struct PhoneHome: View {
                     PhonePage(workspace: workspace, tabs: $tabs, page: .usage, capture: session.captureScreen)
                         .page(.usage, in: tabs)
                 }
-                .simultaneousGesture(TapGesture().onEnded { writing = false })
+                .onTapGesture { writing = false }
                 .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { _ in
                     if writing { writing = false }
                 })
@@ -68,7 +68,7 @@ struct PhoneHome: View {
                     if tabs.barVisible {
                         VStack(spacing: 10) {
                             if workspace.manager.canWrite && (tabs.selected == .brief || tabs.selected == .manager) {
-                                PhoneComposer(manager: workspace.manager, onManager: tabs.showsManager, focused: $writing, capture: session.captureScreen) {
+                                PhoneComposer(manager: workspace.manager, focused: $writing, capture: session.captureScreen) {
                                     tabs.selected = .manager
                                 }
                             }
