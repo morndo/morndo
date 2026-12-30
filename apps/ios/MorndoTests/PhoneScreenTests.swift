@@ -55,6 +55,62 @@ import UIKit
         ], size: .xxxLarge) == .stack)
     }
 
+    @Test func threeShortAnswersLeaveAtMostTenPointsBelowTheList() {
+        let screen = CGSize(width: 402, height: 874)
+        let panel = answerPanel(["Not now", "Test longer", "Show the price"])
+        let visible = UIHostingController(rootView: panel.dynamicTypeSize(.large))
+            .sizeThatFits(in: CGSize(width: screen.width - 32, height: screen.height))
+        let reserved = UIHostingController(rootView: PhoneAnswerBarViewport(screenHeight: screen.height) {
+            panel
+        }.dynamicTypeSize(.large)).sizeThatFits(in: screen)
+
+        // The list and the bottom-aligned panel share a stack with zero spacing.
+        // Any height the viewport reserves beyond the panel and its bottom inset
+        // is the gap between the list and the visible panel.
+        let gap = reserved.height - visible.height - 5
+        #expect(gap >= 0 && gap <= 10)
+    }
+
+    @Test func tenLongAnswersFitInAScrollableViewportAtXXXLarge() {
+        let screen = CGSize(width: 402, height: 875)
+        let labels = (1...10).map { "Send proposal \($0) to the workshop after reviewing every change" }
+        let panel = answerPanel(labels)
+        let natural = UIHostingController(rootView: panel.dynamicTypeSize(.xxxLarge))
+            .sizeThatFits(in: CGSize(width: screen.width - 32, height: 2000))
+        let reserved = UIHostingController(rootView: PhoneAnswerBarViewport(screenHeight: screen.height) {
+            panel
+        }.dynamicTypeSize(.xxxLarge)).sizeThatFits(in: screen)
+        let cap = screen.height * 0.6
+
+        #expect(natural.height > cap)
+        #expect(reserved.height >= cap - 1 && reserved.height <= cap)
+    }
+
+    @Test func theBriefJumpLeavesTwelvePointsBelowTheTopLine() {
+        let cardTop: CGFloat = 540
+        for lineHeight: CGFloat in [46, 64] {
+            let lineBottom = 62 + lineHeight
+            let offset = PhoneBriefJump.offset(cardTop: cardTop, lineBottom: lineBottom, viewportTop: 0)
+            #expect(cardTop - offset - lineBottom == 12)
+        }
+        let insetOffset = PhoneBriefJump.offset(cardTop: cardTop, lineBottom: 108, viewportTop: 62)
+        #expect(62 + cardTop - insetOffset - 108 == 12)
+    }
+
+    private func answerPanel(_ labels: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("If you do not answer by 18:00, nothing changes.")
+                .phoneSans(14).phoneWrap().padding(.horizontal, 10)
+            PhoneAnswerLayout {
+                ForEach(labels, id: \.self) { label in
+                    PhonePill(title: label, fullWidth: true)
+                }
+            }
+        }
+        .padding(.top, 11)
+        .padding([.horizontal, .bottom], 10)
+    }
+
     @Test(arguments: [DynamicTypeSize.large, .xxxLarge])
     func aSuggestionKeepsItsFullHeightWhenSpaceIsTight(size: DynamicTypeSize) {
         let view = PhoneSuggestion(
