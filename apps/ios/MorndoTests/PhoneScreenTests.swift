@@ -28,7 +28,8 @@ private final class PhoneTestBundle: NSObject {}
         Fonts.register()
         // Outer margins, capsule padding, then the three gaps between four buttons.
         let width: CGFloat = (375 - 32 - 10 - 6) / 4
-        let words = PhoneTabs.Tab.allCases.map(\.rawValue) + ["Manager"]
+        let words = PhoneTabs.Tab.allCases.map(\.rawValue)
+        #expect(words == ["Brief", "Manager", "Agents", "Usage"])
         for word in words {
             for selected in [true, false] {
                 let label = PhoneTabWord(word: word, selected: selected).dynamicTypeSize(.accessibility5)

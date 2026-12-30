@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-import type { BriefView, DecisionBlock, DecisionSide, DecisionView, UsageView } from "@morndo/cockpit-api";
+import type { BriefView, DecisionBlock, DecisionSide, DecisionView, ManagerView, SidebarView, ThreadView, UsageView } from "@morndo/cockpit-api";
 import { lintExamples } from "@morndo/domain";
 import { expect, it } from "vitest";
 import { briefView } from "../../hub/src/application/cockpit-views/brief.ts";
@@ -140,3 +140,31 @@ it("serves the plain brief and a written-answer decision with hub defaults", asy
     expect(filed.options).toHaveLength(3);
   });
 });
+
+for (const mode of ["--design", "--plain"]) {
+  it(`projects the phone Manager conversation in ${mode}`, async () => {
+    await withPhoneStandin(mode, async origin => {
+      const get = async <T>(path: string) => await (await fetch(origin + "/api/cockpit" + path)).json() as T;
+      const sidebar = await get<SidebarView>("/sidebar");
+      const manager = await get<ManagerView>("/manager");
+      const thread = await get<ThreadView>("/threads/manager");
+      expect.soft(sidebar.manager?.kind).toBe("window");
+      expect.soft(manager.since.length).toBe(mode === "--design" ? 3 : 0);
+      expect.soft(manager.intro).toBe("");
+      if (mode === "--plain") {
+        expect.soft(thread.messages.some(row => row.notes?.length)).toBe(true);
+        expect.soft(thread.messages.some(row => row.delivery?.state === "uncertain")).toBe(true);
+      } else {
+        expect.soft(thread.messages.map(row => row.author.kind)).toEqual(["person", "agent"]);
+      }
+      const response = await fetch(origin + "/api/cockpit/actions", {
+        method: "POST",
+        headers: { "content-type": "application/json", "Idempotency-Key": "fold-sample" },
+        body: JSON.stringify({ type: "message.send", threadId: "manager", text: "Check the fold", page: { kind: "manager", id: null } }),
+      });
+      expect(response.status).toBe(200);
+      const refreshed = await get<ThreadView>("/threads/manager");
+      expect(refreshed.messages.some(row => row.text === "Check the fold")).toBe(true);
+    });
+  });
+}

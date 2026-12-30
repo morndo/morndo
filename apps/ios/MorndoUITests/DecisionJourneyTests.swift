@@ -1,10 +1,28 @@
 import XCTest
 
 final class DecisionJourneyTests: XCTestCase {
-    /// XCTest lists every button in a bar with the tab bar trait twice, one inside the other. The app's own
-    /// accessibility tree has it once. The outer one carries the selected state.
-    @MainActor private func tab(_ word: String, in app: XCUIApplication) -> XCUIElement {
-        app.buttons.matching(NSPredicate(format: "label == %@", word)).firstMatch
+    @MainActor func testManagerJourney() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let address = ProcessInfo.processInfo.environment["MORNDO_IOS_STANDIN"] ?? "http://127.0.0.1:44271"
+        app.launchArguments = ["--hub-url", address]
+        app.launch()
+        let field = app.textViews["manager-draft"]
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        field.tap()
+        field.typeText("Check the fold")
+        app.buttons["manager-send"].tap()
+        let tab = app.buttons["Manager"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        XCTAssertTrue(tab.isSelected)
+        XCTAssertTrue(app.staticTexts["Check the fold"].waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("Next page")
+        app.swipeDown()
+        app.buttons["Brief"].tap()
+        XCTAssertTrue(field.value as? String == "Next page")
+        tab.tap()
+        XCTAssertTrue(field.value as? String == "Next page")
     }
 
     @MainActor func testWorkingAgentOpensItsFiledDecision() {
@@ -13,9 +31,13 @@ final class DecisionJourneyTests: XCTestCase {
         let address = ProcessInfo.processInfo.environment["MORNDO_IOS_PLAIN"] ?? "http://127.0.0.1:44272"
         app.launchArguments = ["--hub-url", address]
         app.launch()
-        let agents = tab("Agents", in: app)
+        let agents = app.buttons["Agents"]
         XCTAssertTrue(agents.waitForExistence(timeout: 20))
-        XCTAssertTrue(tab("Brief", in: app).isSelected)
+        for word in ["Brief", "Agents", "Usage"] {
+            let buttons = app.buttons.matching(NSPredicate(format: "label == %@", word))
+            XCTAssertEqual(buttons.count, 1, word)
+        }
+        XCTAssertTrue(app.buttons["Brief"].isSelected)
         agents.tap()
         let row = app.buttons["agent-decision"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
@@ -42,7 +64,7 @@ final class DecisionJourneyTests: XCTestCase {
         let address = ProcessInfo.processInfo.environment["MORNDO_IOS_STANDIN"] ?? "http://127.0.0.1:44271"
         app.launchArguments = ["--hub-url", address]
         app.launch()
-        let agents = tab("Agents", in: app)
+        let agents = app.buttons["Agents"]
         XCTAssertTrue(agents.waitForExistence(timeout: 20))
         if app.frame.height >= 812 {
             // The 50 pt button sits 5 pt inside the capsule, above the home indicator.
@@ -69,23 +91,23 @@ final class DecisionJourneyTests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 5), .completed)
         let scrolled = marker.frame.minY
-        tab("Usage", in: app).tap()
+        app.buttons["Usage"].tap()
         XCTAssertTrue(app.staticTexts["Studio account"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Standing by"].exists)
         agents.tap()
         XCTAssertTrue(marker.waitForExistence(timeout: 10))
         XCTAssertEqual(marker.frame.minY, scrolled, accuracy: 3)
-        tab("Brief", in: app).tap()
+        app.buttons["Brief"].tap()
         let first = app.staticTexts["What got done"]
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         let top = first.frame.minY
         app.swipeUp()
         XCTAssertLessThan(first.frame.minY, top)
-        tab("Usage", in: app).tap()
+        app.buttons["Usage"].tap()
         XCTAssertTrue(app.staticTexts["Studio account"].waitForExistence(timeout: 10))
-        tab("Brief", in: app).tap()
+        app.buttons["Brief"].tap()
         XCTAssertLessThan(first.frame.minY, top)
-        tab("Brief", in: app).tap()
+        app.buttons["Brief"].tap()
         let returned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             abs(first.frame.minY - top) < 2
         }, object: nil)
