@@ -91,7 +91,8 @@ const DROP = /^(MORNDO_|CLAUDE|TMUX$|TMUX_PANE$|XDG_(CONFIG|STATE|DATA|RUNTIME)_
 export function cleanEnv(home: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) if (!DROP.test(k)) env[k] = v;
-  return { ...env, HOME: home, ...extra };
+  // Without a name the agent looks at the machine's default socket, where a real session daemon may listen.
+  return { ...env, HOME: home, MORNDO_SESSIOND_SOCKET: join(home, "no-session-daemon", "sessiond.sock"), ...extra };
 }
 
 export const freePort = () => new Promise<number>(resolve => {
