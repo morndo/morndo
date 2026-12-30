@@ -1,10 +1,16 @@
 import XCTest
 
 final class DecisionJourneyTests: XCTestCase {
+    /// XCTest lists every button in a bar with the tab bar trait twice, one inside the other. The app's own
+    /// accessibility tree has it once. The outer one carries the selected state.
+    @MainActor private func tab(_ word: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label == %@", word)).firstMatch
+    }
+
     @MainActor func testManagerSuggestion() {
         let app = launchConversation()
-        XCTAssertTrue(app.buttons["Manager"].waitForExistence(timeout: 10))
-        app.buttons["Manager"].tap()
+        XCTAssertTrue(tab("Manager", in: app).waitForExistence(timeout: 10))
+        tab("Manager", in: app).tap()
         let choice = app.buttons["What is stuck?"]
         XCTAssertTrue(choice.waitForExistence(timeout: 10))
         choice.tap()
@@ -25,8 +31,8 @@ final class DecisionJourneyTests: XCTestCase {
         XCTAssertTrue(failure.waitForExistence(timeout: 10))
         XCTAssertTrue(field.value as? String == "/status")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.24)).tap()
-        XCTAssertTrue(app.buttons["Brief"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Brief"].isSelected)
+        XCTAssertTrue(tab("Brief", in: app).waitForExistence(timeout: 5))
+        XCTAssertTrue(tab("Brief", in: app).isSelected)
         field.tap()
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7))
     }
@@ -48,17 +54,17 @@ final class DecisionJourneyTests: XCTestCase {
         field.tap()
         field.typeText("Check the fold")
         app.buttons["manager-send"].tap()
-        let tab = app.buttons["Manager"]
-        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        let manager = tab("Manager", in: app)
+        XCTAssertTrue(manager.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Check the fold"].waitForExistence(timeout: 10))
-        XCTAssertTrue(tab.isSelected)
+        XCTAssertTrue(manager.isSelected)
         field.tap()
         field.typeText("Next page")
         app.staticTexts["Check the fold"].tap()
-        XCTAssertTrue(app.buttons["Brief"].waitForExistence(timeout: 5))
-        app.buttons["Brief"].tap()
+        XCTAssertTrue(tab("Brief", in: app).waitForExistence(timeout: 5))
+        tab("Brief", in: app).tap()
         XCTAssertTrue(field.value as? String == "Next page")
-        tab.tap()
+        manager.tap()
         XCTAssertTrue(field.value as? String == "Next page")
         app.terminate()
         app.launch()
@@ -74,13 +80,9 @@ final class DecisionJourneyTests: XCTestCase {
         let address = ProcessInfo.processInfo.environment["MORNDO_IOS_PLAIN"] ?? "http://127.0.0.1:44272"
         app.launchArguments = ["--hub-url", address]
         app.launch()
-        let agents = app.buttons["Agents"]
+        let agents = tab("Agents", in: app)
         XCTAssertTrue(agents.waitForExistence(timeout: 20))
-        for word in ["Brief", "Manager", "Agents", "Usage"] {
-            let buttons = app.buttons.matching(NSPredicate(format: "label == %@", word))
-            XCTAssertEqual(buttons.count, 1, word)
-        }
-        XCTAssertTrue(app.buttons["Brief"].isSelected)
+        XCTAssertTrue(tab("Brief", in: app).isSelected)
         agents.tap()
         let row = app.buttons["agent-decision"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
@@ -107,7 +109,7 @@ final class DecisionJourneyTests: XCTestCase {
         let address = ProcessInfo.processInfo.environment["MORNDO_IOS_STANDIN"] ?? "http://127.0.0.1:44271"
         app.launchArguments = ["--hub-url", address]
         app.launch()
-        let agents = app.buttons["Agents"]
+        let agents = tab("Agents", in: app)
         XCTAssertTrue(agents.waitForExistence(timeout: 20))
         if app.frame.height >= 812 {
             // The 50 pt button sits 5 pt inside the capsule, above the home indicator.
@@ -134,23 +136,23 @@ final class DecisionJourneyTests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 5), .completed)
         let scrolled = marker.frame.minY
-        app.buttons["Usage"].tap()
+        tab("Usage", in: app).tap()
         XCTAssertTrue(app.staticTexts["Studio account"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Standing by"].exists)
         agents.tap()
         XCTAssertTrue(marker.waitForExistence(timeout: 10))
         XCTAssertEqual(marker.frame.minY, scrolled, accuracy: 3)
-        app.buttons["Brief"].tap()
+        tab("Brief", in: app).tap()
         let first = app.staticTexts["What got done"]
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         let top = first.frame.minY
         app.swipeUp()
         XCTAssertLessThan(first.frame.minY, top)
-        app.buttons["Usage"].tap()
+        tab("Usage", in: app).tap()
         XCTAssertTrue(app.staticTexts["Studio account"].waitForExistence(timeout: 10))
-        app.buttons["Brief"].tap()
+        tab("Brief", in: app).tap()
         XCTAssertLessThan(first.frame.minY, top)
-        app.buttons["Brief"].tap()
+        tab("Brief", in: app).tap()
         let returned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             abs(first.frame.minY - top) < 2
         }, object: nil)
