@@ -52,18 +52,30 @@ function runSteps(run: PaneRun): Step[] {
   return steps;
 }
 
+function followedBy(text: string, sentence: string): string {
+  if (!sentence) return text;
+  const first = text.trimEnd();
+  if (!first) return sentence;
+  return `${first}${/[.!?…]$/u.test(first) ? "" : "."} ${sentence}`;
+}
+
 function runWords(run: PaneRun | undefined): Pick<LaneView, "standing" | "doneNote"> {
   const finished = run?.finished;
-  const running = run?.steps.find(step => step.state === "running");
-  const headline = finished ? "Finished" : running?.name ?? "";
+  const steps = run?.steps ?? [];
+  const running = steps.find(step => step.state === "running");
+  let headline = finished ? "Finished" : running?.name ?? "";
+  if (!finished && !running && steps.length > 0) {
+    const done = steps.filter(step => step.state === "done").length;
+    headline = `${done} of ${steps.length} step${steps.length === 1 ? "" : "s"} done`;
+  }
   const note = finished ? "" : running?.note ?? "";
   const waiting = run?.waiting ?? 0;
   const questions = waiting > 0 ? `${waiting} question${waiting === 1 ? "" : "s"} open.` : "";
   const reviewed = finished && run?.review?.head === finished.head && /^[\da-f]{7,64}$/i.test(finished.head)
-    ? ` Reviewed at ${finished.head.slice(0, 7)}.` : "";
+    ? `Reviewed at ${finished.head.slice(0, 7)}.` : "";
   return {
-    standing: { headline, detail: [note, questions].filter(Boolean).join(" ") },
-    doneNote: finished ? ["Done.", finished.text].filter(Boolean).join(" ") + reviewed : "",
+    standing: { headline, detail: followedBy(note, questions) },
+    doneNote: finished ? followedBy("Done.", followedBy(finished.text, reviewed)) : "",
   };
 }
 
