@@ -39,13 +39,16 @@ final class AppUpdates {
     private let updater: any UpdateChecking
     private let idleSeconds: () -> TimeInterval
     private let busyReasons: () -> Set<UpdateBusyReason>
+    private let confirmRestart: () -> Bool
     private var install: (() -> Void)?
     @ObservationIgnored private var polling: Task<Void, Never>?
 
-    init(updater: any UpdateChecking, idleSeconds: @escaping () -> TimeInterval, busyReasons: @escaping () -> Set<UpdateBusyReason>) {
+    init(updater: any UpdateChecking, idleSeconds: @escaping () -> TimeInterval,
+         busyReasons: @escaping () -> Set<UpdateBusyReason>, confirmRestart: @escaping () -> Bool = { false }) {
         self.updater = updater
         self.idleSeconds = idleSeconds
         self.busyReasons = busyReasons
+        self.confirmRestart = confirmRestart
     }
 
     var menuTitle: String { install == nil ? "Check for Updates…" : "Restart to Update" }

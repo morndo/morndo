@@ -29,7 +29,7 @@ final class SparkleUpdates: NSObject, UpdateChecking, SPUUpdaterDelegate {
         let updates = AppUpdates(updater: driver, idleSeconds: Self.idleSeconds, busyReasons: {
             let app = NSApplication.shared
             var reasons = model.updateBusyReasons
-            if app.modalWindow != nil || app.windows.contains(where: { $0.isSheet || $0.attachedSheet != nil }) {
+            if hasOpenSheet(windows: app.windows, modalWindow: app.modalWindow) {
                 reasons.insert(.sheet)
             }
             return reasons
@@ -55,6 +55,10 @@ final class SparkleUpdates: NSObject, UpdateChecking, SPUUpdaterDelegate {
         // Accepting the handoff keeps the automatic driver alive until this cycle completes.
         // On completion Sparkle releases that driver, so its weak install callback can no longer install.
         updates?.clearInstallation()
+    }
+
+    static func hasOpenSheet(windows: [NSWindow], modalWindow: NSWindow?) -> Bool {
+        modalWindow != nil || windows.contains { $0.isSheet || $0.attachedSheet != nil }
     }
 
     private static func idleSeconds() -> TimeInterval {
