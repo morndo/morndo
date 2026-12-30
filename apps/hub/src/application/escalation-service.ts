@@ -655,12 +655,15 @@ export class EscalationService {
     for (const [id, b] of buttons) this.#buttons.set(id, b);
     for (const id of ids) {
       const onList = isLedgerId(id);
-      // Reconcile marks known list asks unreadable without replacing their wording or state.
-      if (onList && ledger?.ok === false) continue;
       // Out of the history window, or one empty read: the message it was asked in still gives its options and time (E10).
       const b = buttons.get(id) ?? this.#buttons.get(id);
+      const listUnreadable = onList && ledger?.ok === false;
+      // Reconcile marks known list asks unreadable without replacing their wording or state. After a restart, wait
+      // for a good read for asks with saved state: the button's version could cost them a queued answer or Later.
+      // Other unseen asks can be shown from their button message alone.
+      if (listUnreadable && (this.#x.get(id) || !b || this.#store.hasSavedAskState(id))) continue;
       const l = items.get(id);
-      const words = l ?? this.#filed.get(id);           // how it reads; whether it's open comes from this read only
+      const words = listUnreadable ? undefined : l ?? this.#filed.get(id);
       const askedAt = b ? this.#cardAt(id, b.message) : words?.addedAt ?? this.#since(`ledger:${id}`, now);
       const ask: Ask = {
         id: escalationId(id),
@@ -693,7 +696,7 @@ export class EscalationService {
         : !ledger || !ledger.ok ? { kind: "unreadable" }
         : !l ? { kind: "missing" }
         : l.open ? { kind: "open" } : { kind: "settled", resolution: l.resolution, at: l.closedAt };
-      const filed = this.#briefOf.get(id);
+      const filed = listUnreadable ? undefined : this.#briefOf.get(id);
       let shown = ask;
       const filedTask = filed && isTaskBrief(filed.brief) ? filed.brief : null;
       if (filed?.ref) {
@@ -709,7 +712,7 @@ export class EscalationService {
         };
         if (filed.closed) source = { kind: "settled", resolution: filed.closed.resolution, at: filed.closed.at };
       }
-      out.push({ ask: shown, source, answered: filedTask ? null : this.#ownTapOf(shown, taps.get(id) ?? null) });
+      out.push({ ask: shown, source, answered: listUnreadable || filedTask ? null : this.#ownTapOf(shown, taps.get(id) ?? null) });
     }
     return out;
   }

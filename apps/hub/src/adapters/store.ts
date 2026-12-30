@@ -459,6 +459,13 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
       .map(r => ({ id: r.escalation_id as string, decision: JSON.parse(r.body as string) as unknown }));
   }
 
+  hasSavedAskState(id: string): boolean {
+    return this.db.prepare(`SELECT 1 WHERE EXISTS (SELECT 1 FROM decisions WHERE escalation_id = ?)
+      OR EXISTS (SELECT 1 FROM decision_later WHERE ask_id = ?)
+      OR EXISTS (SELECT 1 FROM manager_deliveries WHERE escalation_id = ? AND kind = 'answer' AND state IN ${OPEN_STATES})`)
+      .get(id, id, id) !== undefined;
+  }
+
   // Answers taken back (E15, migration 47). The stored Decision goes in the same step, so no restart brings it back.
   takeBack(t: TakeBack) {
     this.transaction(() => {

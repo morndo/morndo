@@ -616,7 +616,7 @@ switch (cmd) {
     // made stay, for a stop in the middle of the start.
     shutdown.onStop(() => { observation.stop(); escalations.stop(); notifications.stop(); queue?.stop(); following.projector?.stop(); board.stop(); });
     await running(http.ready);                                    // report "on" only once the socket really listens
-    // What already waits when the hub starts raises no Notification: one complete look first, then only changes count. A
+    // Seed notifications from one complete look at startup. Button asks seen while the list is unreadable still count. A
     // look that fails, or isn't complete (the fleet not answering yet, a node's first round slower than a poll), is tried
     // again a few times, since an empty or partial first look would make everything waiting look new (review L4; N2).
     for (let i = 0; i < 5; i++) {
@@ -629,7 +629,8 @@ switch (cmd) {
       await running(new Promise(r => setTimeout(r, 2000)));
     }
     http.startBriefSchedule();
-    notifications.board(escalations.board().items);
+    const initialEscalations = escalations.board();
+    notifications.board(initialEscalations.items, initialEscalations.ledger.configured && !initialEscalations.ledger.ok);
     for (const w of observation.snapshot().workers) notifications.worker(w.id, w.needsYou, w.waitingOn, true);
     escalations.subscribe(b => notifications.board(b.items));
     observation.subscribe({
