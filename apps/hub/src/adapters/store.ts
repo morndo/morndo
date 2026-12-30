@@ -1411,7 +1411,8 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
       SELECT b.*, d.body AS decision FROM candidates c
       JOIN decision_briefs b ON b.id = c.id AND b.version = (SELECT MAX(version) FROM decision_briefs WHERE id = c.id)
       LEFT JOIN decisions d ON d.escalation_id = b.id AND json_extract(d.body, '$.at') >= b.filed_at
-      WHERE b.state IN ('open', 'settled', 'expired', 'task_open', 'task_settled', 'task_expired')`).all(since, since) as Row[];
+      WHERE b.state IN ('open', 'settled', 'expired', 'task_open', 'task_settled', 'task_expired')
+        OR (b.state IN ('withdrawn', 'task_withdrawn') AND d.escalation_id IS NOT NULL)`).all(since, since) as Row[];
     return rows.map(r => ({ row: briefFrom(r), decision: r.decision === null ? null : JSON.parse(r.decision as string) as Decision }));
   }
   openBriefCount(kind: "manager" | "worker", name: string): number {

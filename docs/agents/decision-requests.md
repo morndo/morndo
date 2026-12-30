@@ -364,6 +364,7 @@ morndo-decide show d-12            # where it stands, and the answer once given
 ```
 
 - **Already answered?** If `new` or `forward` shows an earlier answer, use it or pass `--again <id>` with one of the listed ids if the question is open again.
+- When a script that files a recurring notice is refused because the question was already answered, it must file again with `--again <id>` or nobody is told the second time.
 - **The answer comes to you** as a line in your conversation: `[tap d-12] b (Extend the triage script)` for an
   option, or `About d-12: …` when the principal answered in words. Act on it, then `morndo-decide settle d-12`.
 - **The answer taken back** arrives as `[untap d-12] …`. Do not act on it; the question is open again.

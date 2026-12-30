@@ -10,6 +10,7 @@ import {
 import { lintRequestForFiling, parseBriefMarkdown } from "../adapters/brief-template.ts";
 import { preparePictures } from "../adapters/brief-pictures.ts";
 import { log } from "../adapters/log.ts";
+import { wordsLinePrefix } from "../adapters/manager-protocol.ts";
 import type { BriefAudit, BriefRecord, BriefState, Store } from "../adapters/store.ts";
 import type { EscalationService } from "./escalation-service.ts";
 
@@ -151,7 +152,7 @@ export class BriefService {
       return { ok: "refused", problems: errors };
     }
     if (!previous) {
-      const earlier = this.#earlierRefusal(lint.brief, who, now, again);
+      const earlier = this.#earlierRefusal(lint.brief, who, again);
       if (earlier) return earlier;
     }
     const warnings = lint.problems.filter(p => p.level === "warning");
@@ -251,9 +252,9 @@ export class BriefService {
     const row = this.#store.brief(id);
     if (!row) return { ok: false, problem: "unknown" };
     if (row.state !== "draft") return { ok: false, problem: "not_open" };
-    const now = this.#now();
-    const earlier = this.#earlierRefusal(row.brief, who, now, again);
+    const earlier = this.#earlierRefusal(row.brief, who, again);
     if (earlier) return earlier;
+    const now = this.#now();
     if (row.brief.due <= now) return { ok: false, problem: "due_past" };
     const ref = row.brief.ref;
     if (ref !== null && !REF.test(ref)) return { ok: false, problem: "bad_ref" };
@@ -262,7 +263,7 @@ export class BriefService {
       const taken = this.#store.brief(ref);
       if (taken && this.#holdsRef(taken)) return { ok: false, problem: "ref_taken" };
     }
-    if (this.#openCount("manager", this.#managerName) >= MAX_OPEN) return { ok: false, problem: "too_many_open" };
+    if (this.#store.openBriefCount("manager", this.#managerName) >= MAX_OPEN) return { ok: false, problem: "too_many_open" };
     const claimed = this.#store.transaction(() => {
       const opened = ref === null ? { id, version: row.version }
         : this.#store.claimForward(id, row.version, ref, this.#managerName, who.token, row.askerName);
@@ -307,7 +308,10 @@ export class BriefService {
     return typeof z === "string" && z.trim() ? z.trim() : "UTC";
   }
 
-  #earlierRefusal<P>(brief: FiledBrief<P>, who: Filer, now: number, again: string | null): BriefRefusal | null {
+  #earlierRefusal<P>(brief: FiledBrief<P>, who: Filer, again: string | null): BriefRefusal | null {
+    // The manager's list can close an ask between requests, including during a dry run.
+    this.#refresh();
+    const now = this.#now();
     const since = now - EARLIER_ANSWER_MS;
     const task = isTaskBrief(brief);
     const matches = this.#store.answeredBriefs(since).flatMap(({ row, decision }) => {
@@ -318,19 +322,26 @@ export class BriefService {
       return score >= SAME_QUESTION ? [{ row, decision, at, score }] : [];
     }).sort((a, b) => b.score - a.score || b.at - a.at || a.row.id.localeCompare(b.row.id)).slice(0, 3);
 
-    if (!matches.length) return again === null ? null : { ok: "refused", problems: [{
-      level: "error", code: "bad_again", where: "again", text: "Use --again only when the hub names an earlier decision.",
-    }] };
+    if (!matches.length) {
+      if (again === null) return null;
+      log.info("brief refused (1): bad_again");
+      return { ok: "refused", problems: [{
+        level: "error", code: "bad_again", where: "again", text: "Use --again only when the hub names an earlier decision.",
+      }] };
+    }
     if (matches.some(({ row }) => row.id === again)) return null;
+    log.info(`brief refused (${matches.length}): already_answered (${matches.map(({ row }) => row.id).join(", ")})`);
     const zone = safeZone(this.#zone());
     const problems = matches.map(({ row, decision, at }): BriefProblem => {
       const { id, brief: earlier, resolution } = row;
       const { year, month, day } = zonedClock(at, zone);
       const date = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
       const choice = decision ? decidedChoice(decision.choice, isTaskBrief(earlier) ? [] : earlier.options) : null;
-      const answer = choice === null ? "settled" : choice.kind === "option" ? `${choice.key}: ${choice.label}`
-        : `answered in words, look for [${id}] in your conversation`;
-      const text = [id, date, earlier.headline, answer, resolution?.trim(), `If it is really open again, file it with --again ${id}`]
+      const words = who.kind === "manager" ? `look for "${wordsLinePrefix(id)}" in your conversation` : "ask the manager what was said";
+      const answer = choice === null ? "settled" : choice.kind === "option" ? `${choice.key}: ${choice.label}` : `answered in words, ${words}`;
+      const withoutRef = brief.ref === id && this.#holdsRef(row) ? "without the ref and " : "";
+      const advice = `If it is really open again, file it ${withoutRef}with --again ${id}`;
+      const text = [id, date, earlier.headline, answer, resolution?.trim(), advice]
         .filter(Boolean).join(" · ").replace(/\s+/g, " ");
       return { level: "error", code: "already_answered", where: "headline", text };
     });
@@ -342,7 +353,7 @@ export class BriefService {
     return row.state !== "draft" && row.state !== "withdrawn" && row.state !== "declined";
   }
 
-  // The checks filing and a dry run share. A dry run returns after them and writes nothing.
+  // The checks filing and a dry run share. A dry run returns without creating a brief.
   #filingRefusal(brief: FiledBrief, state: BriefState, ref: string | null, previous: BriefRecord | null, who: Filer): FileResult | null {
     if (brief.ref !== null && !REF.test(brief.ref)) return { ok: false, problem: "bad_ref" };
     if (brief.ref !== null && !this.#hasLedger) return { ok: false, problem: "no_ledger" };
@@ -351,13 +362,8 @@ export class BriefService {
     if (taken && this.#holdsRef(taken)) return { ok: false, problem: "ref_taken" };
     const askerKind = previous?.askerKind ?? who.kind;
     const askerName = previous?.askerName ?? who.name;
-    if (state === "open" && !previous && this.#openCount(askerKind, askerName) >= MAX_OPEN) return { ok: false, problem: "too_many_open" };
+    if (state === "open" && !previous && this.#store.openBriefCount(askerKind, askerName) >= MAX_OPEN) return { ok: false, problem: "too_many_open" };
     return null;
-  }
-
-  #openCount(kind: "manager" | "worker", name: string): number {
-    this.#refresh();
-    return this.#store.openBriefCount(kind, name);
   }
 
   #isAsker(row: BriefRecord, who: Filer): boolean {
