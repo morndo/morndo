@@ -136,11 +136,13 @@ export async function rig(t: TestContext, start = true, initialTime = day) {
   const dir = mkdtempSync(join(tmpdir(), "relay-talk-"));
   const logs: string[] = [];
   const runs: Run[] = [];
+  let hubRestart: Promise<void> | undefined;
   const cleanup: Array<() => Promise<void>> = [];
   const secrets: string[] = [];
   const texts = [reportBody.summary, reportBody.posts[0]!.words, free.text, answerBody.text];
   t.after(async () => {
     try {
+      await hubRestart?.catch(() => undefined);
       await Promise.all(runs.map(stop));
       await Promise.all(cleanup.map((close) => close()));
       for (const text of [...texts, ...secrets]) {
@@ -182,6 +184,13 @@ export async function rig(t: TestContext, start = true, initialTime = day) {
       res.writeHead(204).end();
       return;
     }
+    if (req.method === "POST" && path === "/test/restart-hub-after-answer") {
+      await stop(hub);
+      hubRestart = sleep(7000).then(serveHub);
+      void hubRestart.catch(() => undefined);
+      res.writeHead(204).end();
+      return;
+    }
     const raw = await body(req);
     if (disconnected && path.startsWith("/v1/")) {
       res.writeHead(503).end();
@@ -208,9 +217,14 @@ export async function rig(t: TestContext, start = true, initialTime = day) {
       signal: AbortSignal.timeout(2000),
     }).catch((error: unknown) => {
       // The control connection can be in flight when Relay shuts down.
-      if (!path.startsWith("/v1/")) throw error;
-      return new Response(null, { status: 503 });
+      if (path.startsWith("/v1/")) return new Response(null, { status: 503 });
+      if (!hubRestart) throw error;
+      return undefined;
     });
+    if (!response) {
+      res.destroy();
+      return;
+    }
     const data = await response.text();
     if (intercept?.when === "after" && await intercept.action() === false) {
       res.destroy();
@@ -247,12 +261,16 @@ export async function rig(t: TestContext, start = true, initialTime = day) {
     });
   }
   await serveRelay();
-  const hub = run(process.execPath, ["--import", preload, hubMain, "serve"], hubEnv, logs);
-  runs.push(hub);
-  await until("hub failed to start", async () => {
-    if (hub.child.exitCode !== null) throw new Error("hub exited before listening");
-    return !!(await fetch(hubURL).catch(() => undefined)) || false;
-  });
+  let hub: Run;
+  async function serveHub() {
+    hub = run(process.execPath, ["--import", preload, hubMain, "serve"], hubEnv, logs);
+    runs.push(hub);
+    await until("hub failed to start", async () => {
+      if (hub.child.exitCode !== null) throw new Error("hub exited before listening");
+      return !!(await fetch(hubURL).catch(() => undefined)) || false;
+    });
+  }
+  await serveHub();
 
   const openStore = () => new Store(hubDir, { keys: openKeyring({ path: hubEnv.MORNDO_RECORD_KEYS, create: false }) });
   const seed = openStore();
@@ -485,6 +503,10 @@ export async function rig(t: TestContext, start = true, initialTime = day) {
     setHook: (value: Hook) => { hook = value; },
     setModel: (value: ModelReply) => { modelReply = value; },
     duringModel: (fn: () => Promise<unknown>) => { duringModel = fn; },
+    waitHubRestart: async () => {
+      assert.ok(hubRestart, "model answer did not trigger a hub restart");
+      await hubRestart;
+    },
     disconnect: (value: boolean) => { disconnected = value; },
     removeModelKey: () => rmSync(join(creds, "model-key")),
     settings,

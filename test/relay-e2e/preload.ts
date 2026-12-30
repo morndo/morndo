@@ -26,6 +26,13 @@ globalThis.fetch = async (input, init) => {
       });
       if (stopped.status !== 204) throw new Error("test Stop was not confirmed");
     }
+    if (url.pathname === "/v1/messages" && process.env.RELAY_TEST_RESTART_HUB_AFTER_ANSWER) {
+      await response.clone().arrayBuffer();
+      const paused = await network(new URL("/test/restart-hub-after-answer", process.env.MORNDO_RELAY_ASKER_HUB), {
+        method: "POST",
+      });
+      if (paused.status !== 204) throw new Error("test hub was not stopped");
+    }
     return response;
   }
   if (url.protocol !== "http:" || url.hostname !== "127.0.0.1")

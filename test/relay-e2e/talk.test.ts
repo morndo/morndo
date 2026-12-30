@@ -140,8 +140,13 @@ for (const where of ["fetch", "call", "in-flight", "send"] as const) {
     assert.ok(!requests.includes("relay_ack"));
     if (where === "fetch") assert.ok(!requests.includes("relay_fetch"));
     assert.equal(r.generations.length, where === "in-flight" || where === "send" ? 1 : 0);
-    assert.notEqual((await r.talk())?.pending?.state, "waiting");
-    assert.equal((await r.talk())?.question, undefined);
+    const talk = await r.talk();
+    assert.notEqual(talk?.pending?.state, "waiting");
+    if (where === "in-flight") {
+      assert.ok(requests.includes("/api/agent/relay/submit"));
+      assert.equal(talk?.pending, undefined);
+    }
+    assert.equal(talk?.question, undefined);
   });
 }
 
@@ -159,6 +164,20 @@ void test("4: Stop after the token count prevents the message request", async (t
   const talk = await r.talk();
   assert.equal(talk?.pending, undefined);
   assert.equal(talk?.question, undefined);
+});
+
+void test("a paid question reaches the owner after the hub restarts", async (t) => {
+  const r = await rig(t);
+  await r.sendReport();
+  await r.pass({ RELAY_TEST_RESTART_HUB_AFTER_ANSWER: "1" });
+  await r.waitHubRestart();
+
+  const pending = (await r.talk())?.pending;
+  assert.equal(pending?.state, "waiting", "the paid question is missing after the hub restarted");
+  assert.equal(pending?.text, free.text);
+  assert.equal(r.generations.length, 1);
+  assert.equal(r.calls(), 1);
+  assert.ok(r.requests.filter((name) => name === "/api/agent/relay/submit").length > 1);
 });
 
 void test("5: the last lease permits actions only until the 120-second boundary", async (t) => {

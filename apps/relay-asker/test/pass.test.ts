@@ -15,15 +15,16 @@ const ok = { yes: true };
 
 function rig() {
   let now = start;
-  const hub = vi.fn(async (_op: string, _args: object): Promise<unknown> => ready);
+  const hub = vi.fn(async (_op: string, _args: object, _signal?: AbortSignal): Promise<unknown> => ready);
   const relay = vi.fn(async (op: string, _args: object): Promise<unknown> =>
     op === "relay_fetch"
       ? { message: { id: talk + "/report", kind: "report", from: "grok", delivery, body } }
       : { status: "confirmed", closed: false },
   );
   const model = vi.fn(async (_body: typeof body): Promise<{ question: object; instead?: object }> => ({ question: form }));
-  const deps = { hub, relay, model, now: () => now };
-  return { hub, relay, model, run: () => runPass(deps), set: (ms: number) => { now = ms; } };
+  const sleep = vi.fn(async (_ms: number, _signal?: AbortSignal) => {});
+  const deps = { hub, relay, model, sleep, now: () => now };
+  return { hub, relay, model, sleep, run: () => runPass(deps), set: (ms: number) => { now = ms; } };
 }
 
 test.each(["2027-02-01T06:29:59Z", "2027-02-01T10:30Z", "2027-07-01T17:00Z"])(
@@ -109,16 +110,117 @@ test("a broken report is confirmed closed before any call permission", async () 
   expect(r.relay).toHaveBeenLastCalledWith("relay_ack", { delivery, close: true });
 });
 
+test("a valid report the hub cannot accept is confirmed closed without a model call", async () => {
+  const r = rig();
+  r.hub.mockResolvedValueOnce({ ...unknown, next: "fetch" }).mockResolvedValueOnce(ok).mockResolvedValueOnce(ok);
+
+  expect(await r.run()).toEqual({ talk, step: "ack", code: "confirmed" });
+  expect(r.hub.mock.calls.map(([op, args]) => [op, args])).toEqual([
+    ["status", { talk }], ["may", { talk, step: "fetch" }], ["may", { talk, step: "fetch" }],
+  ]);
+  expect(r.model).not.toHaveBeenCalled();
+  expect(r.relay).toHaveBeenLastCalledWith("relay_ack", { delivery, close: true });
+});
+
 test("retries only an unanswered submission and preserves its form", async () => {
   const r = rig();
   r.hub.mockImplementation(async (op) => op === "submit" ? undefined : op === "status" ? ready : ok);
   await r.run();
-  expect(r.hub.mock.calls.filter(([op]) => op === "submit")).toEqual(
-    Array.from({ length: 4 }, () => ["submit", { talk, question: form }]),
+  expect(r.hub.mock.calls.filter(([op]) => op === "submit").map(([, args]) => args)).toEqual(
+    Array.from({ length: 4 }, () => ({ talk, question: form })),
   );
   expect(r.model).toHaveBeenCalledTimes(1);
   expect(r.relay).toHaveBeenCalledTimes(1);
   expect(r.hub.mock.calls.filter(([op]) => op === "status")).toHaveLength(5);
+});
+
+test.each([
+  ["the status has no reply", undefined],
+  ["status says none and nothing", { state: "none", report: false, called: true, next: "nothing" }],
+] as const)("retries a paid hand-in when %s", async (_reason, recovery) => {
+  const r = rig();
+  let submissions = 0;
+  let reads = 0;
+  r.hub.mockImplementation(async (op) => {
+    if (op === "status") return ++reads === 1 ? ready : recovery;
+    if (op === "submit") {
+      if (++submissions === 1) return undefined;
+      expect(r.sleep).toHaveBeenCalledTimes(1);
+      return { state: "waiting" };
+    }
+    return ok;
+  });
+
+  expect(await r.run()).toEqual({ talk, step: "ack", code: "confirmed" });
+  expect(r.hub.mock.calls.filter(([op]) => op === "submit").map(([, args]) => args))
+    .toEqual(Array.from({ length: 2 }, () => ({ talk, question: form })));
+  expect(r.sleep.mock.calls[0]?.[0]).toBeGreaterThan(0);
+  expect(r.model).toHaveBeenCalledTimes(1);
+  expect(r.relay).toHaveBeenLastCalledWith("relay_ack", { delivery });
+});
+
+test("a 409 with nothing saved spends four paced attempts and ends", async () => {
+  const r = rig();
+  let reads = 0;
+  let conflicts = 0;
+  r.hub.mockImplementation(async (op) => {
+    if (op === "status") return ++reads === 1 ? ready : { ...ready, next: "nothing" };
+    if (op !== "submit") return ok;
+    expect(r.sleep).toHaveBeenCalledTimes(conflicts++);
+    throw new Refused(409);
+  });
+
+  expect(await r.run()).toEqual({ talk, step: "submit", code: "unanswered" });
+  expect(conflicts).toBe(4);
+  expect(r.sleep).toHaveBeenCalledTimes(3);
+  expect(r.model).toHaveBeenCalledTimes(1);
+  expect(r.relay).toHaveBeenCalledExactlyOnceWith("relay_fetch", {});
+});
+
+test("Stop during the retry delay lets the hub refuse the next hand-in", async () => {
+  const r = rig();
+  let stopped = false;
+  let submissions = 0;
+  let saved = false;
+  r.sleep.mockImplementation(async () => { stopped = true; });
+  r.hub.mockImplementation(async (op) => {
+    if (op === "status") return ready;
+    if (op !== "submit") return ok;
+    if (++submissions === 1) return undefined;
+    if (stopped) throw new Refused(403);
+    saved = true;
+    return { state: "waiting" };
+  });
+
+  expect(await r.run()).toEqual({ talk, step: "submit", code: "denied" });
+  expect(submissions).toBe(2);
+  expect(saved).toBe(false);
+  expect(r.relay).toHaveBeenCalledExactlyOnceWith("relay_fetch", {});
+});
+
+test("the free and list hand-ins share a deadline under 60 seconds", async () => {
+  const r = rig();
+  const deadline = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+  r.model.mockResolvedValue({ question: form, instead: { class: "list", table: 1, item: 3, post: 1 } });
+  const omitted = { state: "dropped", reason: "asks_for_money", next: "fetch" };
+  let reads = 0;
+  let submissions = 0;
+  r.sleep.mockImplementation(async () => { deadline.abort(); });
+  r.hub.mockImplementation(async (op) => {
+    if (op === "status") return ++reads === 1 ? ready : omitted;
+    if (op !== "submit") return ok;
+    return ++submissions === 1 ? omitted : undefined;
+  });
+  try {
+    expect(await r.run()).toEqual({ talk, step: "submit", code: "unanswered" });
+    expect(timeout).toHaveBeenCalledTimes(1);
+    expect(timeout.mock.calls[0]?.[0]).toBeLessThan(60_000);
+    expect(r.hub.mock.calls.filter(([op]) => op === "submit").map(([, , signal]) => signal))
+      .toEqual([deadline.signal, deadline.signal]);
+    expect(r.sleep.mock.calls[0]?.[1]).toBe(deadline.signal);
+    expect(r.relay).toHaveBeenCalledExactlyOnceWith("relay_fetch", {});
+  } finally { timeout.mockRestore(); }
 });
 
 test("no hub answer at the first permission prevents fetch", async () => {
@@ -142,9 +244,9 @@ test.each(["asks_for_money", "owner", undefined])(
       return { state: "waiting" };
     });
     await r.run();
-    expect(r.hub.mock.calls.filter(([op]) => op === "submit")).toEqual([
-      ["submit", { talk, question: primary }],
-      ...(reason === "asks_for_money" ? [["submit", { talk, question: instead }]] : []),
+    expect(r.hub.mock.calls.filter(([op]) => op === "submit").map(([, args]) => args)).toEqual([
+      { talk, question: primary },
+      ...(reason === "asks_for_money" ? [{ talk, question: instead }] : []),
     ]);
     expect(r.model).toHaveBeenCalledTimes(1);
   },
