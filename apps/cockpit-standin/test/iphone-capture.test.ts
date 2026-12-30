@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-import type { BriefView, DecisionBlock, DecisionSide, DecisionView } from "@morndo/cockpit-api";
+import type { BriefView, DecisionBlock, DecisionSide, DecisionView, UsageView } from "@morndo/cockpit-api";
 import { lintExamples } from "@morndo/domain";
 import { expect, it } from "vitest";
 import { briefView } from "../../hub/src/application/cockpit-views/brief.ts";
@@ -98,6 +98,23 @@ it("serves the iPhone comparison drawings and only one inline answer", async () 
     const updated = await (await get("/brief")).json() as BriefView;
     expect(updated.decisions.map(row => row.id)).not.toContain(draft.id);
     expect(updated.openCount).toBe(2);
+  });
+});
+
+it("keeps the design readings after every original usage window has expired", async () => {
+  // The design clock is six weeks past the stand-in's opening, beyond even its monthly reset.
+  await withPhoneStandin("--design", async origin => {
+    const usage = await (await fetch(origin + "/api/cockpit/usage")).json() as UsageView;
+    expect(usage.subscriptions).toMatchObject([
+      { state: "near", meters: [{ used: 0.86 }, { used: 0.41 }] },
+      { state: "ok", meters: [{ used: 0.18 }, { used: 0.33 }] },
+      { state: "ok", meters: [{ used: 0.62, count: { used: 312, of: 500 } }] },
+    ]);
+    expect(usage.keys).toMatchObject([{
+      state: "standingBy", meters: [{
+        used: 0.64, spend: { amountMinor: 9600, currency: "EUR" }, cap: { amountMinor: 15000, currency: "EUR" },
+      }],
+    }]);
   });
 });
 

@@ -9,6 +9,11 @@ final class DecisionJourneyTests: XCTestCase {
         app.launch()
         let agents = app.buttons["Agents"]
         XCTAssertTrue(agents.waitForExistence(timeout: 20))
+        for word in ["Brief", "Agents", "Usage"] {
+            let buttons = app.buttons.matching(NSPredicate(format: "label == %@", word))
+            XCTAssertEqual(buttons.count, 1, word)
+        }
+        XCTAssertTrue(app.buttons["Brief"].isSelected)
         agents.tap()
         let row = app.buttons["agent-decision"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
@@ -20,6 +25,9 @@ final class DecisionJourneyTests: XCTestCase {
         let detail = app.descendants(matching: .any)["decision-title"]
         XCTAssertTrue(detail.waitForExistence(timeout: 10))
         XCTAssertTrue(detail.label.localizedCaseInsensitiveContains("workshop labels"))
+        let setup = app.staticTexts["Factor: Setup"]
+        XCTAssertTrue(setup.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Factor"].exists)
         XCTAssertFalse(agents.exists)
         app.buttons["decision-back"].tap()
         XCTAssertTrue(agents.waitForExistence(timeout: 10))
@@ -34,6 +42,12 @@ final class DecisionJourneyTests: XCTestCase {
         app.launch()
         let agents = app.buttons["Agents"]
         XCTAssertTrue(agents.waitForExistence(timeout: 20))
+        if app.frame.height >= 812 {
+            // The 50 pt button sits 5 pt inside the capsule, above the home indicator.
+            let gap = app.frame.maxY - agents.frame.maxY
+            XCTAssertGreaterThanOrEqual(gap, 24)
+            XCTAssertLessThanOrEqual(gap, 37)
+        }
         agents.tap()
         let row = app.buttons["agent-decision"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10))
@@ -55,6 +69,7 @@ final class DecisionJourneyTests: XCTestCase {
         let scrolled = marker.frame.minY
         app.buttons["Usage"].tap()
         XCTAssertTrue(app.staticTexts["Studio account"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Standing by"].exists)
         agents.tap()
         XCTAssertTrue(marker.waitForExistence(timeout: 10))
         XCTAssertEqual(marker.frame.minY, scrolled, accuracy: 3)

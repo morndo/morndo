@@ -115,6 +115,22 @@ import Testing
         #expect(Clock.agentChange("2026-12-27T15:03:00Z", now: midnight, zone: zone) == "00:03")
     }
 
+    @Test func unusedAccountsStandByUnlessTheyAreAtTheLimit() throws {
+        let usage = try JSONDecoder().decode(Cockpit.UsageView.self, from: PhoneHubFixtures.usage)
+        var account = try #require(usage.subscriptions.first)
+        account.lanes = 0
+        for state in [Cockpit.UsageState.ok, .standingBy, .unknown("paused")] {
+            account.state = state
+            #expect(PhoneUsage.agents(account) == "Standing by")
+        }
+        account.state = .limit
+        #expect(PhoneUsage.agents(account) == "0 agents")
+        account.lanes = 1
+        #expect(PhoneUsage.agents(account) == "1 agent")
+        account.lanes = 4
+        #expect(PhoneUsage.agents(account) == "4 agents")
+    }
+
     @Test func noReadingAndFutureStatesStayInWords() throws {
         let usage = try JSONDecoder().decode(Cockpit.UsageView.self, from: PhoneHubFixtures.usage)
         var account = try #require(usage.subscriptions.first)

@@ -59,6 +59,28 @@ private final class PhoneTestBundle: NSObject {}
         #expect(PhoneDue(due: due, now: now, zone: york).words == "Due today, 18:45")
     }
 
+    @Test func suggestedFitsBesideAShortOptionAtPhoneWidth() {
+        func height(_ suffix: String) -> CGFloat {
+            let source = """
+                | Factor | Keep | Trial\(suffix) |
+                | --- | --- | --- |
+                | Setup | Cards | Slips |
+                """
+            let table = PhoneDecisionMarkdown(source: source).dynamicTypeSize(.large)
+            return UIHostingController(rootView: table).sizeThatFits(in: CGSize(width: 343, height: 500)).height
+        }
+        #expect(height(" · recommended") == height(""))
+    }
+
+    @Test func agentTimesUseEqualDigitsAndANaturalColon() {
+        func width(_ words: String) -> CGFloat {
+            let stamp = PhoneAgentStamp(time: words).dynamicTypeSize(.large)
+            return UIHostingController(rootView: stamp).sizeThatFits(in: CGSize(width: 200, height: 100)).width
+        }
+        #expect(abs(width("11:11") - width("00:00")) < 1)
+        #expect(width("09:18") < width("09018") - 1)
+    }
+
     @Test func aFiledBriefShowsEveryComparisonCellWithoutMarkdownSource() throws {
         struct FiledWords: Decodable {
             struct Section: Decodable { let title: String; let text: String }
