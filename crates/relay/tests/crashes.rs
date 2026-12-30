@@ -6,7 +6,10 @@ use std::{
     os::unix::process::ExitStatusExt,
     path::Path,
     process::{Command, Stdio},
-    sync::{Arc, atomic::AtomicI64},
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering::SeqCst},
+    },
 };
 
 use common::*;
@@ -42,7 +45,7 @@ fn perform(core: &Relay, request: &Value) {
         "rotate" => {
             core.rotate(Agent::Grok).unwrap();
         }
-        "stop" => {
+        "stop" | "stop_before_fetch" | "stop_after_lending" => {
             core.stop(&common::stop(2, AM)).unwrap();
         }
         "lease" => {
@@ -139,16 +142,26 @@ fn run_crashes(case: &str, points: &[&str], page_limit: bool) {
             .unwrap()
             .into();
     }
+    let interrupted = matches!(case, "stop_before_fetch" | "stop_after_lending");
+    if interrupted {
+        t.send_report();
+        t.send_question();
+        if case == "stop_after_lending" {
+            assert_eq!(
+                t.relay.fetch(&t.grok).unwrap()["message"]["kind"],
+                "question"
+            );
+        }
+    }
+    let highest = interrupted.then(|| t.rows()["highest"].as_i64().unwrap());
     let key = if case == "answer" { &t.grok } else { &t.asker };
     let request = json!({"case":case,"key":key,"delivery":delivery,"page_limit":page_limit});
     drop(t.relay);
     let file = path.join("relay.sqlite3");
-    if page_limit {
-        fill_audit(&path);
-    }
+    let last = page_limit.then(|| fill_audit(&path));
     let baseline = fs::read(&file).unwrap();
     let before = snapshot(&path);
-    let core = relay(&path, settings, &t.time, |_| {});
+    let core = relay(&path, settings.clone(), &t.time, |_| {});
     perform(&core, &request);
     drop(core);
     let after = snapshot(&path);
@@ -179,6 +192,27 @@ fn run_crashes(case: &str, points: &[&str], page_limit: bool) {
             .clone(),
             "{case}/{point}"
         );
+        if interrupted {
+            if let Some((highest, last)) = highest.zip(last) {
+                remove_audit_fill(&path, highest, last);
+            }
+            let committed = point == "after_commit";
+            let now = AM + 600;
+            t.time.store(now, SeqCst);
+            let reopened = relay_with_seed(&path, settings.clone(), &t.time, 80, |_| {});
+            let number = if committed { 2 } else { 1 };
+            if committed {
+                reopened.start(&start(number, now), true).unwrap();
+            }
+            reopened.lease(&common::lease(number, 0, now, 120)).unwrap();
+            let received = reopened.fetch(&t.grok).unwrap();
+            if committed {
+                assert_eq!(received["message"], Value::Null, "{case}/{point}");
+            } else {
+                assert_eq!(received["message"]["kind"], "question", "{case}/{point}");
+            }
+            t.time.store(AM, SeqCst);
+        }
     }
 }
 
@@ -224,7 +258,8 @@ crash_case!(
     "write_ack_message",
     "write_row"
 );
-crash_case!(stop, "write_stop", "write_control_row");
+crash_case!(stop_before_fetch, "write_stop", "write_control_row");
+crash_case!(stop_after_lending, "write_stop", "write_control_row");
 crash_case!(lease, "write_lease");
 crash_case!(
     old_copy,
@@ -235,10 +270,11 @@ crash_case!(
 );
 
 #[test]
-fn emergency_stop() {
+fn emergency_stop_after_lending() {
     run_crashes(
-        "stop",
+        "stop_after_lending",
         &[
+            "write_stop",
             "write_emergency_state",
             "write_emergency_sequence",
             "write_control_row",
