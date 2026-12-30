@@ -218,7 +218,7 @@ final class AppModel {
         if chat.hasUnsentInput || !directionDraft.isEmpty || comments.hasUnsentInput
             || decision?.questions.draft.isEmpty == false || (paletteOpen && !palette.query.isEmpty)
             || lane?.hasUnsentInput == true || managerLane?.hasUnsentInput == true
-            || keptDrafts.values.contains(where: { !$0.text.isEmpty }) {
+            || keptDrafts.contains(where: { $0.key != lane?.id && !$0.value.text.isEmpty }) {
             reasons.insert(.unsentInput)
         }
         if addressSheetOpen || laneCloseConfirmation != nil || cliSignIn != nil || workspaceMenuOpen
@@ -1146,7 +1146,7 @@ final class AppModel {
         if case .lane(let id) = next {
             let opened = LaneModel(hub: hub, id: id, onUnavailable: { [weak self] in self?.laneUnavailable($0) },
                                    people: { [weak self] in self?.people ?? PersonNames() })
-            if let kept = keptDrafts.removeValue(forKey: id) { opened.draft = kept }
+            if let kept = keptDrafts[id] { opened.draft = kept }
             lane = opened
         } else {
             lane = nil

@@ -51,6 +51,13 @@ final class SparkleUpdates: NSObject, UpdateChecking, SPUUpdaterDelegate {
         return true
     }
 
+    func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem,
+                 untilInvokingBlock resume: @escaping () -> Void) -> Bool {
+        guard updates?.shouldPostponeRelaunch(resume: resume) == true else { return false }
+        controller.userDriver.dismissUpdateInstallation()
+        return true
+    }
+
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {
         // Accepting the handoff keeps the automatic driver alive until this cycle completes.
         // On completion Sparkle releases that driver, so its weak install callback can no longer install.

@@ -272,7 +272,7 @@ final class CommentModel {
         recipient = nil
         failure = nil
         box = .draft(spot, words: nil)
-        draft = drafts.removeValue(forKey: draftKey(spot.key, page: source?.page)) ?? ""
+        draft = drafts[draftKey(spot.key, page: source?.page)] ?? ""
         keyed = spot.key
         if byKey { lastInput = .keyboard }
         fieldRequest += 1
@@ -285,7 +285,7 @@ final class CommentModel {
         recipient = nil
         failure = nil
         box = .thread(id)
-        draft = drafts.removeValue(forKey: draftKey("thread.\(id.rawValue)", page: source?.page)) ?? ""
+        draft = drafts[draftKey("thread.\(id.rawValue)", page: source?.page)] ?? ""
         if let thread = thread(id) {
             seen[id] = thread.messages.count
             if !isWords(thread) { keyed = CommentAnchors.key(of: thread.target) }
@@ -431,7 +431,7 @@ final class CommentModel {
         recipient = nil
         failure = nil
         box = .draft(selection.spot, words: selection.words)
-        draft = drafts.removeValue(forKey: boxKey ?? "") ?? ""
+        draft = drafts[boxKey ?? ""] ?? ""
         self.selection = nil
         if byKey { lastInput = .keyboard }
         fieldRequest += 1

@@ -59,15 +59,19 @@ final class AppUpdates {
             if updater.canCheckForUpdates { updater.checkForUpdates() }
             return
         }
+        if allowsRestart() { install?() }
+    }
+
+    private func allowsRestart() -> Bool {
         let reasons = busyReasons()
-        if reasons.contains(.unsentInput) || reasons.contains(.command) {
-            guard confirmRestart() else { return }
-        }
-        install?()
+        return reasons.isDisjoint(with: [.unsentInput, .command]) || confirmRestart()
     }
 
     func shouldPostponeRelaunch(resume: @escaping () -> Void) -> Bool {
-        false
+        // A staged install reaches this hook through the menu or the idle check, which already gated it.
+        guard install == nil, !allowsRestart() else { return false }
+        stageInstallation(resume)
+        return true
     }
 
     func stageInstallation(_ install: @escaping () -> Void) {
