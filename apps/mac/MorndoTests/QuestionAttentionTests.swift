@@ -187,7 +187,7 @@ struct QuestionAttentionTests {
         let signIn = SignInModel(store: tokens, sheet: UnavailableSheet(), device: "Orchard Mac", install: "orchard-install")
         let model = AppModel(options: LaunchOptions.parse(["--hub-url", address]), store: store,
                              makeHub: { _ in QuestionQueueHub(base: hub, queue: queue) }, signIn: signIn, display: .plain)
-        let attention = LaneAttention(store: store)
+        let attention = LaneAttention(store: store, authorize: { _ in false })
         attention.observe(model)
         await model.start()
         let read = try #require(attention.questionQueueRead)

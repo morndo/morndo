@@ -62,6 +62,19 @@ struct LaneReviewTests {
         #expect(after == [.dev: ["lane-b"]])
     }
 
+    @Test func theBadgeCanRequestPermissionBeforeThereIsANewNotice() {
+        let badge = AttentionLedger.dockBadge(count: 2, isolated: false, signedIn: true)
+        #expect(badge.label == "2")
+        #expect(badge.requestsPermission)
+        #expect(AttentionLedger.authorizationOptions == [.alert, .badge])
+
+        #expect(!AttentionLedger.dockBadge(count: 2, isolated: true, signedIn: true).requestsPermission)
+        #expect(!AttentionLedger.dockBadge(count: 2, isolated: false, signedIn: false).requestsPermission)
+        let empty = AttentionLedger.dockBadge(count: 0, isolated: false, signedIn: true)
+        #expect(empty.label == nil)
+        #expect(!empty.requestsPermission)
+    }
+
     @Test(arguments: [AppModel.Module.gtm, .dev])
     func signingOutOrSwitchingToASignedOutHubStillRemovesLaneNotices(module: AppModel.Module) {
         let change = AttentionLedger.laneNotices([.gtm: ["gtm/pear"]], module: module, lanes: ["dev/plum"],
