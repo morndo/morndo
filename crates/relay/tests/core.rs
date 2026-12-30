@@ -56,7 +56,7 @@ fn direction_order_and_deadlines_use_the_relay_clock() {
         .send(&t.grok, "answer", json!({"text":"Blue."}), None)
         .unwrap();
     assert_eq!(t.relay.fetch(&t.grok).unwrap()["message"], Value::Null);
-    t.advance(3 * 3600 + 60 * 20);
+    t.advance(4 * 3600);
     refused(t.relay.fetch(&t.asker), "window");
 
     let t = Talk::new();
