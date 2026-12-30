@@ -7,7 +7,8 @@ import { expect, it } from "vitest";
 
 function filingSide(side: DecisionSide) {
   if (side.kind === "text") return side;
-  return { kind: side.kind, file: side.id + ".png", caption: side.caption, alt: side.alt };
+  const { id, width: _width, height: _height, ...fields } = side;
+  return { ...fields, file: id + ".png" };
 }
 
 function filingBlock(block: DecisionBlock) {
@@ -37,6 +38,11 @@ it("serves the iPhone comparison drawings and only one inline answer", async () 
     const [price] = details;
     expect(details.map(detail => detail.approveLabel)).toEqual(["", "", "Send the draft"]);
     for (const detail of details) {
+      for (const block of detail.blocks ?? []) {
+        if (block.kind !== "comparison") continue;
+        expect(block.today.figure?.value).toBeTruthy();
+        expect(block.after.figure?.value).toBeTruthy();
+      }
       // The wire can return an empty array, but filing omits an empty Examples section.
       if (!detail.blocks?.length) continue;
       const blocks = detail.blocks.map(filingBlock);
@@ -46,6 +52,10 @@ it("serves the iPhone comparison drawings and only one inline answer", async () 
     expect(comparison?.kind).toBe("comparison");
     if (comparison?.kind !== "comparison") return;
     const drawings = [comparison.today, comparison.after];
+    expect(drawings.map(drawing => drawing.figure)).toEqual([
+      { value: "52 of 100 leave", note: "Last 14 days" },
+      { value: "About 38 leave", note: "Estimate, small test" },
+    ]);
     expect(drawings.map(drawing => drawing.kind)).toEqual(["picture", "picture"]);
     expect(drawings.map(drawing => drawing.kind === "picture" && drawing.caption))
       .toEqual(["The form asks first", "The price comes first"]);

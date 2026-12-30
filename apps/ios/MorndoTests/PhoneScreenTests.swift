@@ -48,6 +48,37 @@ import UIKit
         #expect(PhoneDecisionBlock(roundTrip).fallbackText == "Keep this line as filed.")
     }
 
+    @Test func aComparisonShowsFiguresOnItsTextAndPictureSides() {
+        let before = Cockpit.DecisionFigure(note: "Last 14 days", value: "52 of 100 leave")
+        let after = Cockpit.DecisionFigure(note: "Estimate, small test", value: "About 38 leave")
+        func height(today: Cockpit.DecisionFigure?, after: Cockpit.DecisionFigure?) -> CGFloat {
+            let pair = Cockpit.DecisionBlockComparison(
+                after: .picture(.init(id: "sample", alt: "An outline", caption: "Price page",
+                                      figure: after, height: 100, width: 200)),
+                today: .text(.init(figure: today, text: "The form asks first."))
+            )
+            let content = PhoneDecisionBlock(.comparison(pair))
+                .content(hub: OfflineHub(), decision: "sample", includeTitle: true)
+            return UIHostingController(rootView: content.dynamicTypeSize(.xxxLarge))
+                .sizeThatFits(in: CGSize(width: 350, height: 1500)).height
+        }
+
+        let both = height(today: before, after: after)
+        #expect(both > height(today: nil, after: after) + 35)
+        #expect(both > height(today: before, after: nil) + 35)
+    }
+
+    @Test func aLoneOpenBriefButtonIsCompactUntilTheLargestSizes() {
+        let card = CGSize(width: 330, height: 100)
+        let label = PhoneOpenBriefLabel()
+        let regular = UIHostingController(rootView: label.dynamicTypeSize(.large)).sizeThatFits(in: card)
+        let largest = UIHostingController(rootView: label.dynamicTypeSize(.xxxLarge)).sizeThatFits(in: card)
+
+        #expect(regular.width >= 44 && regular.width < card.width / 2)
+        #expect(regular.height >= 44)
+        #expect(largest.width == card.width)
+    }
+
     @Test func answerBarChoosesAtTheLargestRequestedTextSize() {
         #expect(PhoneAnswerLayout.arrangement(width: 350, labels: ["No", "Yes"], size: .xxxLarge) == .row)
         #expect(PhoneAnswerLayout.arrangement(width: 350, labels: [
@@ -65,10 +96,10 @@ import UIKit
         }.dynamicTypeSize(.large)).sizeThatFits(in: screen)
 
         // The list and the bottom-aligned panel share a stack with zero spacing.
-        // Any height the viewport reserves beyond the panel and its bottom inset
-        // is the gap between the list and the visible panel.
-        let gap = reserved.height - visible.height - 5
-        #expect(gap >= 0 && gap <= 10)
+        // The visible panel ends at the safe area, with just the top inset
+        // separating it from the list.
+        let gap = reserved.height - visible.height
+        #expect(abs(gap - 5) < 0.5)
     }
 
     @Test func tenLongAnswersFitInAScrollableViewportAtXXXLarge() {
