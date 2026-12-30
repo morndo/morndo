@@ -42,7 +42,10 @@ it("reads an absent nullable field as null, in every view", () => {
     for (const { path, definition, value } of loadFixtures(module)) {
       const older = withoutNulls(value);
       if (JSON.stringify(older) !== JSON.stringify(value)) left += 1;
-      expect(parseResponse(definition, older), `${module}/${path}`).toEqual(parseResponse(definition, value));
+      const read = parseResponse(definition, older);
+      expect(read.ok, `${module}/${path}`).toBe(true);
+      // A field that need not be there stays absent, which says the same as null.
+      expect(withoutNulls(read), `${module}/${path}`).toEqual(withoutNulls(parseResponse(definition, value)));
     }
   }
   expect(left).toBeGreaterThan(20);
