@@ -241,6 +241,9 @@ export async function start(
           }
           const audience = world.notificationAudience(command);
           const effect = world.act(command, viewer);
+          if (command.type === "message.send" && effect.message?.delivery?.state === "waiting") {
+            sessions.sendManager(world, effect.message);
+          }
           for (const event of effect.events) {
             if (event.type === "lane.filed") sessions.file(world, event.laneId);
             if (event.type === "lane.removed") sessions.remove(world, event.laneId);
@@ -333,7 +336,8 @@ export async function start(
       if (route.path === `${BASE}/sessions`) {
         relay.handleUpgrade(req, socket, head, client => {
           if (auth && session) auth.track(session, client);
-          const check = relaySessions(client, host?.socketPath, viewer.id, sessionId => sessions.canUse(worldOf(), sessionId, viewer.id), session && (() => session.stepUpNeeded));
+          const check = relaySessions(client, host?.socketPath, viewer.id, sessionId => sessions.canUse(worldOf(), sessionId, viewer.id),
+            session && (() => session.stepUpNeeded), (sessionId, frame) => sessions.managerFrame(worldOf(), viewer.id, sessionId, frame));
           checkRelayAccess.add(check);
           client.once("close", () => checkRelayAccess.delete(check));
         });

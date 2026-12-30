@@ -358,8 +358,10 @@ export class World {
         { id: "orchard-latch", sender: "Orchard", kind: "peer", at: this.now, text: "The gate latch is ready." },
         { id: "orchard-check", sender: "Fleet", kind: "lane-event", at: this.now, text: "Orchard finished its check." },
       ];
+      const gate = this.message(sender, "The orchard gate is ready to check.", null);
       const second = this.message(sender, "1 note between agents", null);
       second.notes = [{ id: "orchard-checklist", sender: "Forge", kind: "peer", at: this.now, text: "I left the checklist with Orchard." }];
+      const checklist = this.message(sender, "I’ll read the checklist.", null);
       const tools = this.message(sender, "4 notes between agents", null);
       tools.notes = [
         { id: "spruce-bash-one", sender: "Manager", kind: "activity", at: this.now, text: "Bash" },
@@ -367,8 +369,7 @@ export class World {
         { id: "spruce-read", sender: "Manager", kind: "activity", at: this.now, text: "Read" },
         { id: "spruce-checklist", sender: "Manager", kind: "lane-event", at: this.now, text: "The checklist is ready." },
       ];
-      manager.messages.push(first, this.message(sender, "The orchard gate is ready to check.", null), second,
-        this.message(sender, "I’ll read the checklist.", null), tools);
+      manager.messages.push(first, gate, second, checklist, tools);
       general.messages = manager.messages;
     }
     this.seedOwnerAsks();
@@ -437,6 +438,11 @@ export class World {
     lane.title = "manager";
     this.managerSessionLane = id;
     return laneUpdate(id, null);
+  }
+
+  get managerSession(): LaneSession | null {
+    const id = this.managerSessionLane;
+    return id && !this.removed.has(id) ? this.lanes.get(id)?.session ?? null : null;
   }
 
   /** A session is part of its lane's work, including the transcript and any pending actions. */
@@ -3524,8 +3530,14 @@ export class World {
       reply.decisionId = sent.decisionId;
     }
     if (scope.kind === "manager" || scope.kind === "general") {
-      sent.delivery = { state: "arrived", at: this.now, reason: null, echoId: null };
-      reply ??= this.message(blankActor("Manager"), "I’ll check that.", null);
+      if (this.managerSession) {
+        // Session items use the runtime's clock, so place a live send on that clock as well.
+        sent.at = new Date().toISOString();
+        sent.delivery = { state: "waiting", at: null, reason: null, echoId: null, receiptTag: randomUUID().replaceAll("-", "") };
+      } else {
+        sent.delivery = { state: "arrived", at: this.now, reason: null, echoId: null };
+        reply ??= this.message(blankActor("Manager"), "I’ll check that.", null);
+      }
     }
     if (reply) reply.audience = sent.audience;
     for (const message of reply ? [sent, reply] : [sent]) {

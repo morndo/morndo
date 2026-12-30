@@ -654,9 +654,11 @@ extension LaneModel {
             if let message = byEcho[item.id], joined.insert(message.id).inserted { return row(message) }
             guard let tag = item.managerReceiptTag, let message = byTag[tag],
                   joined.insert(message.id).inserted else { return item }
-            // The relay can arrive before the thread update. Show the echoed entry once, under the send's row id.
+            // The relay can arrive before the thread update. Keep its words with the known receipt and owner.
             var echo = item
             echo.id = message.id.rawValue
+            echo.by = me ?? item.by
+            echo.managerMessage = message
             return echo
         }
         let last = source.last { $0.parent == nil }
@@ -668,10 +670,14 @@ extension LaneModel {
                 guard let at, let newest, at > newest, sessionStart.map({ at >= $0 }) ?? true else { continue }
             }
             let entry = row(message)
+            // A local send made in this session follows its opening even if the two clocks disagree.
+            let positionAt: Date? = if locallySent.contains(message.id), let at, let sessionStart {
+                max(at, sessionStart)
+            } else { at }
             let position = items.firstIndex { item in
-                guard item.parent == nil, let at,
+                guard item.parent == nil, let positionAt,
                       let other = item.managerMessage?.at.date ?? time(item) else { return false }
-                return other > at
+                return other > positionAt
             } ?? items.endIndex
             items.insert(entry, at: position)
         }
