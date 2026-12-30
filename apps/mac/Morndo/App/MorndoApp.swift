@@ -74,7 +74,11 @@ struct MorndoApp: App {
                     .motionScope()
                     // Give every external link to the main window when it is already open.
                     .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
-                    .onOpenURL { url in Task { await model.open(url: url) } }
+                    .onOpenURL { url in
+                        // The app may be running without a window. The link's page has to come to the front.
+                        NSApp.activate()
+                        Task { await model.open(url: url) }
+                    }
                     .onChange(of: model.waitingLanes, initial: true) { _, _ in attention.update(model) }
                     .onChange(of: model.brief.view?.written, initial: true) { _, _ in attention.updateBrief(model) }
                     .onAppear(perform: startOnce)

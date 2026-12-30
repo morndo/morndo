@@ -21,6 +21,7 @@ final class SingleMainWindowTests: XCTestCase {
         app.open(try XCTUnwrap(URL(string: "morndo://decision/d1")))
         waitExists(app.el("decision.page"))
         XCTAssertEqual(app.windows.count, 1)
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5), "a link brings the app to the front")
 
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(app.windows.firstMatch.waitForNonExistence(timeout: 5))
