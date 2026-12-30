@@ -111,6 +111,8 @@ const plain = item("ny-400", {
   context: "Sent on a weekday the team already works.",
 });
 
+const quote = { ...plain, id: "sample-quote" as DecisionItem["id"], context: "The print quote is $42." };
+
 const SAMPLE = [
   "Approve **$2,400** and the [sample](https://example.com/sample).",
   "",
@@ -152,7 +154,7 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"></head><body>
   window.__html = renderBriefMarkdown(${JSON.stringify(SAMPLE)});
   window.__tags = BRIEF_MARKDOWN_TAGS;
   mount(DecisionsPanel, { target: document.getElementById("panel"), props: {
-    items: ${JSON.stringify([spend, plain])},
+    items: ${JSON.stringify([spend, plain, quote])},
     ledger: { configured: false, ok: true, at: null },
     now: ${NOW},
     verifiedFresh: true,
@@ -223,6 +225,9 @@ describe("desktop decision briefs", () => {
     await tab.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden" });
     expect(await open.evaluate(el => el === document.activeElement)).toBe(true);
+    const quoteCard = tab.locator('[data-decision="sample-quote"]');
+    expect(await quoteCard.getByRole("button", { name: /Read and decide/ }).count()).toBe(1);
+    expect(await quoteCard.getByRole("button", { name: "Tuesday", exact: true }).count()).toBe(0);
     const plainCard = tab.locator('[data-decision="ny-400"]');
     await plainCard.getByText("Filed without a brief").waitFor();
     await plainCard.getByRole("button", { name: "Tuesday", exact: true }).waitFor();

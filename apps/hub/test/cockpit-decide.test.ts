@@ -196,9 +196,20 @@ describe("cockpit decisions from the escalation board", () => {
     accepted(await s.post({ type: "decision.approve", decisionId: decision.id }, "sample-approve-quote"));
   });
 
-  it.each(["title", "summary", "details"] as const)("requires reading a plain ask with money in its %s", async field => {
-    const s = await start({ items: [{ ...pricing, [field]: "The sample quote is $42." }], firstHistory: [] });
-    const decision = await s.detail(await s.idFor(pricing.shortTitle!));
+  it.each(["title", "summary", "details", "shortTitle"] as const)("requires reading a plain ask with money in its %s", async field => {
+    const item = { ...pricing, [field]: "The sample quote is $42." };
+    const s = await start({ items: [item], firstHistory: [] });
+    const decision = await s.detail(await s.idFor(item.shortTitle!));
+    expect(decision.approveLabel).toBe("");
+  });
+
+  it("requires reading a button message with a price below its headline", async () => {
+    const s = await start({ items: [], firstHistory: [{
+      id: "sample-quote-message", at: NOW - 60_000, author: { kind: "agent", name: "manager" }, kind: "text",
+      text: "Send the sample?\nThe quote is $42.\n\n[buttons sample-quote] send=Send | wait=Wait",
+    }] });
+    const decision = await s.detail(await s.idFor("Send the sample?"));
+    expect(decision.context).toContain("$42");
     expect(decision.approveLabel).toBe("");
   });
 
@@ -486,6 +497,17 @@ const task: LedgerItem = {
   ...colour, id: "ny-print", need: "time", title: "Call the sample print shop", options: [], deadline: null,
   ifNoAnswer: "The print slot goes to the next customer.",
 };
+
+it.each([
+  ["Print", "Wait"],
+  ["Print for $42", ""],
+])("checks the other task option %s before offering the first", async (second, expected) => {
+  const item = { ...task, options: [{ key: "wait", label: "Wait" }, { key: "print", label: second }] };
+  const s = await start({ items: [item], firstHistory: [] });
+  const detail = await s.detail(await s.idFor(task.title));
+  expect(detail.options).toHaveLength(2);
+  expect(detail.approveLabel).toBe(expected);
+});
 
 it("keeps Done on an owner task with money in the instructions", async () => {
   const s = await start({ items: [{ ...task, details: "Bring the $42 receipt." }], firstHistory: [] });

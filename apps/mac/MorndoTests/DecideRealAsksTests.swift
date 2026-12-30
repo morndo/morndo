@@ -173,12 +173,14 @@ final class DecideRealAsksTests: XCTestCase {
     @MainActor
     func testTaskOptionsReplaceTheDoneActionAndKeepWords() async throws {
         let hub = MockHub()
-        hub.reply("/decisions/sample-print", fixture: "decision-d1") { reply in
+        hub.reply("/decisions/sample-print", fixture: "decision-dev-d1") { reply in
             reply["id"] = "sample-print"
             reply["state"] = "open"
             reply["canDecide"] = true
             reply["need"] = "task"
             reply["doneLabel"] = "I called"
+            reply["approveLabel"] = "Small"
+            reply["context"] = "Choose a print size."
             reply["options"] = [
                 ["key": "small", "label": "Small", "recommended": true],
                 ["key": "large", "label": "Large", "recommended": false]
@@ -188,8 +190,15 @@ final class DecideRealAsksTests: XCTestCase {
         await decision.load()
         XCTAssertEqual(decision.actions, [.change])
         XCTAssertEqual(decision.options.map(\.key), ["small", "large"])
-        let detail = try XCTUnwrap(decision.view)
+        var detail = try XCTUnwrap(decision.view)
         XCTAssertEqual(DecisionModel.inlineLabel(for: detail), "Small")
+        detail.blocks = [.example(.init(text: "Sample cover"))]
+        XCTAssertEqual(DecisionModel.inlineLabel(for: detail), "")
+        detail.blocks = []
+        detail.context = "The print run costs $42."
+        detail.approveLabel = ""
+        XCTAssertEqual(DecisionModel.inlineLabel(for: detail), "")
+        XCTAssertEqual(detail.options?.count, 2)
         await decision.completeTask()
         XCTAssertTrue(hub.sent.isEmpty)
         await decision.choose(try XCTUnwrap(decision.options.last))
