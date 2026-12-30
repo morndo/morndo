@@ -44,6 +44,20 @@ final class DecisionJourneyTests: XCTestCase {
         back.tap()
         XCTAssertTrue(agents.waitForExistence(timeout: 10))
         XCTAssertTrue(agents.isSelected)
+        let marker = app.staticTexts["Quiet"]
+        XCTAssertTrue(marker.waitForExistence(timeout: 10))
+        let start = marker.frame.minY
+        app.swipeUp()
+        let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            marker.frame.minY < start - 60
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 5), .completed)
+        let scrolled = marker.frame.minY
+        app.buttons["Usage"].tap()
+        XCTAssertTrue(app.staticTexts["Studio account"].waitForExistence(timeout: 10))
+        agents.tap()
+        XCTAssertTrue(marker.waitForExistence(timeout: 10))
+        XCTAssertEqual(marker.frame.minY, scrolled, accuracy: 3)
         app.buttons["Brief"].tap()
         let first = app.staticTexts["What got done"]
         XCTAssertTrue(first.waitForExistence(timeout: 10))

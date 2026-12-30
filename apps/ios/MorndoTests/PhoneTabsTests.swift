@@ -7,6 +7,22 @@ import Testing
         try JSONDecoder().decode(Cockpit.SidebarView.self, from: PhoneHubFixtures.sidebar)
     }
 
+    @Test func usageReadAndResetUseOneOfficeClock() throws {
+        let berlin = try #require(TimeZone(identifier: "Europe/Berlin"))
+        let york = try #require(TimeZone(identifier: "America/New_York"))
+        var view = try JSONDecoder().decode(Cockpit.UsageView.self, from: PhoneHubFixtures.usage)
+        view.at = "2026-12-29T22:41:00Z"
+        let now = try #require(view.at.date)
+        let meter = try JSONDecoder().decode(Cockpit.Meter.self, from: Data("""
+            {"what":"Day","used":0.41,"note":null,"resetsAt":"2026-12-29T23:41:00Z",
+             "spend":null,"cap":null,"count":null}
+            """.utf8))
+        #expect(UsageWords.intro(view, zone: berlin).hasSuffix("23:41"))
+        #expect(UsageWords.intro(view, zone: york).hasSuffix("17:41"))
+        #expect(UsageWords.meterState(meter, now: now, zone: berlin) == "resets Wed 00:41")
+        #expect(UsageWords.reset(meter, now: now, zone: york) == "resets 18:41")
+    }
+
     @Test func anEmptyOfficeHasNoSections() throws {
         var view = try thin()
         view.managerLanes = []

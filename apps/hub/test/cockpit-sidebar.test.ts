@@ -1,6 +1,6 @@
 // Sidebar and lane views (H4.3, H4.4). One lane per roster lane, a stable cockpit id, the roster's own state words.
 // A tmux lane has no session. An id the roster does not have is 404.
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { LaneView, SidebarLane, SidebarView } from "@morndo/cockpit-api";
 import { workerId, type RosterEntry } from "@morndo/domain";
 import { redactKeyMaterial } from "@morndo/protocol";
@@ -187,6 +187,31 @@ describe("owner sidebar activity", () => {
     };
     return sidebarView([lane], "manager", undefined, undefined, question).managerLanes[0];
   }
+
+  it("resolves the owner's live question through the sidebar route and workViews", async () => {
+    const { observation } = live();
+    const snapshot = observation.snapshot();
+    const worker = snapshot.workers.find(entry => entry.name === "builder");
+    if (!worker) throw new Error("Missing sample worker");
+    const roster = vi.spyOn(observation, "snapshot").mockReturnValue({
+      ...snapshot, workers: [{ ...worker, needsYou: true, waitingOn: "q:proof" }],
+    });
+    const questions = vi.spyOn(observation, "openQuestions").mockReturnValue([{
+      id: "ask", at: 1234, author: { kind: "agent", name: "builder" },
+      kind: "question", text: "Send the draft?", questionId: "proof",
+    }]);
+    try {
+      expect((await sidebar()).managerLanes[0]).toMatchObject({ title: "builder", doing: "Send the draft?" });
+      expect(questions).toHaveBeenCalledWith(worker.id);
+    } finally {
+      questions.mockRestore();
+      roster.mockRestore();
+    }
+  });
+
+  it.each(["menu: rework the header", "q: open points"])("keeps a working title %s", title => {
+    expect(row({ title })?.doing).toBe(title);
+  });
 
   it.each([
     [{ needsYou: true, waitingOn: "Check the proof" }, "Check the proof"],

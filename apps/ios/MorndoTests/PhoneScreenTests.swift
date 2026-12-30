@@ -7,6 +7,57 @@ import UIKit
 private final class PhoneTestBundle: NSObject {}
 
 @MainActor struct PhoneScreenTests {
+    @Test func officeHeaderStaysOnThe24HourClock() throws {
+        let office = try #require(TimeZone(identifier: "Europe/Berlin"))
+        let device = try #require(TimeZone(identifier: "America/New_York"))
+        let american = Date.FormatStyle(locale: Locale(identifier: "en_US"), timeZone: device)
+            .hour(.twoDigits(amPM: .wide)).minute()
+        let midnight = try #require(Cockpit.Timestamp("2026-12-29T23:00:00Z").date)
+        let afternoon = try #require(Cockpit.Timestamp("2026-12-30T15:41:00Z").date)
+        #expect(afternoon.formatted(american).contains("AM"))
+        #expect(PhonePage.stamp(midnight, zone: office) == "30 Dec, 00:00")
+        #expect(PhonePage.stamp(afternoon, zone: office) == "30 Dec, 16:41")
+        #expect(Clock.localTime(afternoon, zone: device) == "10:41")
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = Locale(identifier: "en_US")
+        calendar.timeZone = office
+        #expect(Clock.stepWhen(afternoon, now: midnight, calendar: calendar) == "16:41")
+    }
+
+    @Test func tabWordsFitFourAcrossAtTheLargestSetting() {
+        Fonts.register()
+        let width: CGFloat = (375 - 32 - 10 - 6) / 4
+        let words = PhoneTabs.Tab.allCases.map(\.rawValue) + ["Manager"]
+        for word in words {
+            for selected in [true, false] {
+                let label = PhoneTabWord(word: word, selected: selected).dynamicTypeSize(.accessibility5)
+                let host = UIHostingController(rootView: label)
+                let natural = host.sizeThatFits(in: CGSize(width: 500, height: 500))
+                #expect(natural.width <= width, "\(word) needs \(natural.width) points")
+                let narrow = host.sizeThatFits(in: CGSize(width: width, height: 500))
+                #expect(narrow.height == natural.height)
+            }
+        }
+    }
+
+    @Test func briefAndDecisionUseTheOfficeDay() throws {
+        let berlin = try #require(TimeZone(identifier: "Europe/Berlin"))
+        let york = try #require(TimeZone(identifier: "America/New_York"))
+        var brief = try JSONDecoder().decode(Cockpit.BriefView.self, from: PhoneHubFixtures.brief())
+        brief.at = "2026-12-29T23:01:00Z"
+        brief.nextBriefAt = "2026-12-30T09:00:00-05:00"
+        let now = try #require(brief.at.date)
+        #expect(PhoneBriefMasthead(brief, zone: berlin).nextBriefLine?.contains("15:00") == true)
+        #expect(PhoneBriefMasthead(brief, zone: york).nextBriefLine?.contains("09:00") == true)
+        #expect(Clock.dayMonthYear(brief.at, zone: berlin) == "30 Dec 2026")
+        #expect(Clock.longDay(brief.at, zone: york) == "Tuesday 29 December")
+        let rows = PhoneBriefRows(decisions: [], overnight: [overnight("ink", text: "Sorted.", time: brief.at.rawValue)], zone: berlin)
+        #expect(rows.overnight.first?.time == "00:01")
+        let due: Cockpit.Timestamp = "2026-12-29T23:45:00+00:00"
+        #expect(PhoneDue(due: due, now: now, zone: berlin).words == "Due today, 00:45")
+        #expect(PhoneDue(due: due, now: now, zone: york).words == "Due today, 18:45")
+    }
+
     @Test func aFiledBriefShowsEveryComparisonCellWithoutMarkdownSource() throws {
         struct FiledWords: Decodable {
             struct Section: Decodable { let title: String; let text: String }
