@@ -7,6 +7,8 @@
 import type { Asker, Ask } from "./escalation.ts";
 import { escalationId } from "./escalation.ts";
 
+export const BRIEF_REF = /^ny-[A-Za-z0-9_-]{1,29}$/;
+
 export type Md = string;              // prose in the brief's markdown subset (DB7)
 
 export type BriefOption = { key: string; label: string };            // the manager protocol's grammar, so a tap line answers
