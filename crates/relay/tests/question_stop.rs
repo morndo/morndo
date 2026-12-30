@@ -161,7 +161,7 @@ fn assert_old_state_recovery(at_limit: bool) {
     let last = if at_limit { fill_audit(&path) } else { highest };
     assert_eq!(
         t.relay
-            .lease(&lease(1, highest + 1, AM, 120))
+            .lease(&lease(1, last + 1, AM, 120))
             .unwrap_err()
             .code(),
         "old_state"
@@ -170,6 +170,18 @@ fn assert_old_state_recovery(at_limit: bool) {
         latest(&t.relay.read(&read(last, AM)).unwrap())["reason"],
         "old_state"
     );
+    // Check the closure itself, before the recovery stop can end the question.
+    let db = rusqlite::Connection::open(path.join("relay.sqlite3")).unwrap();
+    let ended: bool = db
+        .query_row(
+            "SELECT messages.confirmed=0 AND messages.question_epoch<>state.question_epoch
+         FROM messages CROSS JOIN state WHERE messages.kind='question'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(ended);
+    drop(db);
     if at_limit {
         remove_audit_fill(&path, highest, last);
     }
