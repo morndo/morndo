@@ -1,8 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { managerEchoId, markManagerSend, stripManagerMark } from "../../hub/src/adapters/claude-sessions.ts";
-import { redactSessionFrame } from "../../hub/src/adapters/view-redact.ts";
 import type { Event, LaneSession, Message } from "@morndo/cockpit-api";
+import { managerEchoId, markManagerSend, redactSessionFrame, stripManagerMark } from "@morndo/protocol";
 import type { CreateParams, InitializeParams, SessionResult, SessionState, SubscribeResult } from "@morndo/session-api";
 import { SessionRpc, type SessionNotice } from "./session-rpc.ts";
 import type { World } from "./world.ts";

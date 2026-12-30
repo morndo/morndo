@@ -135,7 +135,7 @@ export const CONTROLS: Control[] = [
     find: "  if (!page.length && at > 0) {", replace: "  if (false) {",
     run: ["apps/hub/test/transcript-long-lines.test.ts"], expect: "never asking twice" },
   { id: "t3-follow-keeps-place", task: "3", file: "apps/hub/src/adapters/claude-sessions.ts",
-    find: "    delete cursor.sends; delete cursor.latest; delete cursor.carry; delete cursor.skip;\n    Object.assign(cursor, before);\n", replace: "",
+    find: "    delete cursor.generation; delete cursor.skippedHeadAt; delete cursor.sends; delete cursor.latest; delete cursor.carry; delete cursor.skip;\n    Object.assign(cursor, before);\n", replace: "",
     run: ["apps/hub/test/transcript-long-lines.test.ts"], expect: "leaves the cursor as it was" },
 
   // ---- Tasks 4 and 5: the hub's async ports and keys (02-hub-async.md; each step's "Then check that it bites").
@@ -1812,7 +1812,7 @@ export const CONTROLS: Control[] = [
     find: "      if (m.author.kind !== \"principal\" || echoes.has(m.id)) continue;", replace: "      if (m.author.kind !== \"principal\") continue;",
     run: ["apps/hub/test/escalation-queue.test.ts"], expect: "ADR-0010 H1" },
   { id: "fc12-command-typed-directly", task: "fc12", file: "apps/hub/src/application/steering-service.ts",
-    find: "    if (this.#manager?.queue.on && (workerId === this.#absent || this.#manager.isManager(workerId))) return this.#queueCommand(a, key, workerId, prepared.body, uploads.length, now, createdAt);\n", replace: "",
+    find: "    if (this.#manager?.queue.on && (workerId === this.#absent || this.#manager.isManager(workerId))) return this.#queueCommand(a, key, workerId, prepared.body, uploads.length, now, createdAt, undefined, receipt);\n", replace: "",
     run: ["apps/hub/test/steering-queue.test.ts"], expect: "is queued under the key" },
   { id: "fc12-off-command-in-doubt-typed", task: "fc12", file: "apps/hub/src/application/steering-service.ts",
     find: "    if (queued?.kind === \"command\" && queued.state === \"sending\" && this.#manager && !this.#manager.queue.on) {", replace: "    if (false) {",
@@ -1890,7 +1890,7 @@ export const CONTROLS: Control[] = [
     run: ["apps/fleet/test/deliveries.test.ts"], expect: "text is empty" },
   // The manager always on the list, the fleet's alerts in the app, and the outbox fixes of the rage QA (2026-10-12).
   { id: "port-manager-absent-queued", task: "port", file: "apps/hub/src/application/steering-service.ts",
-    find: "    return this.send(a, this.#absent, text, requestId, [], undefined, undefined, createdAt, again, hubStore);", replace: "    return { ok: false, problem: \"no_pane\" };",
+    find: "    return this.send(a, this.#absent, text, requestId, [], undefined, undefined, createdAt, again, hubStore, receipt);", replace: "    return { ok: false, problem: \"no_pane\" };",
     run: ["apps/hub/test/http-manager-send.test.ts"], expect: "queued for its sticky lane" },
   { id: "port-manager-absent-no-files", task: "port", file: "apps/hub/src/application/steering-service.ts",
     find: "if (!this.#manager?.queue.on || uploads.length) return", replace: "if (!this.#manager?.queue.on) return",

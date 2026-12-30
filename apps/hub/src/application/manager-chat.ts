@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Command, CommandResult, ManagerChatDelivery, ManagerChatNote, Message, ThreadView } from "@morndo/cockpit-api";
-import { redactKeyMaterial } from "@morndo/protocol";
+import { managerEchoId, redactKeyMaterial, stripManagerMark } from "@morndo/protocol";
 import type { Message as ObservedMessage } from "@morndo/domain";
-import { managerChatSource, managerEchoId, stripManagerMark } from "../adapters/claude-sessions.ts";
+import { managerChatSource } from "../adapters/claude-sessions.ts";
 import { redactFeed } from "../adapters/view-redact.ts";
 import type { Store } from "../adapters/store.ts";
 import type { PersonSession } from "./access-service.ts";

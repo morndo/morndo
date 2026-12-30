@@ -9,9 +9,8 @@
 import { createHash } from "node:crypto";
 import { DEFAULT_POLICY, attachable, commandText, endpointId, hubAnswerAfterRestore, mayCommand, sessionId, type AccessEvent, type AccessPolicy, type AttachRefusal } from "@morndo/domain";
 import type { SendProblem } from "@morndo/node-ops";
-import { LIMITS, type ErrorCode, type QueuedCommand } from "@morndo/protocol";
+import { LIMITS, markManagerSend, type ErrorCode, type QueuedCommand } from "@morndo/protocol";
 import { ownerFileNote } from "../adapters/attachment-note.ts";
-import { markManagerSend } from "../adapters/claude-sessions.ts";
 import { localUploads } from "../adapters/local-node.ts";
 import type { Inbox } from "../adapters/uploads.ts";
 import type { Store } from "../adapters/store.ts";
