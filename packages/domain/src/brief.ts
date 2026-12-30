@@ -838,7 +838,7 @@ export function briefNumbersTable(numbers: readonly BriefNumber[]): string {
   ].join("\n");
 }
 
-// Display markdown (§4.5) for older apps and CLI show, with the guide's headings in order.
+// The brief's text for older apps and CLI show (§4.5), with each form's headings in order.
 export function briefMarkdown(brief: FiledBrief<BriefPicture | PictureFile>): string {
   function literal(label: string, text: string, title?: string): string {
     const longest = Math.max(2, ...Array.from(text.matchAll(/`+/g), m => m[0].length));
@@ -859,6 +859,9 @@ export function briefMarkdown(brief: FiledBrief<BriefPicture | PictureFile>): st
     return literal(b.kind === "copy" ? "Copy" : "Example", b.text, b.title);
   });
   if (isTaskBrief(brief)) return [
+    ["---", "kind: task", `topic: ${brief.topic}`, `due: ${new Date(brief.due).toISOString()}`, `minutes: ${brief.minutes}`,
+      `done: ${brief.doneLabel}`, ...(brief.blocking ? ["blocking: true"] : []),
+      ...(["project", "task", "ref"] as const).flatMap(key => brief[key] === null ? [] : [`${key}: ${brief[key]}`]), "---"],
     [`# ${brief.headline}`],
     ...briefSections(brief).sections.map(({ title, text }) => [`## ${title}`, text]),
     ...(examples.length ? [["## Examples", examples.join("\n\n")]] : []),

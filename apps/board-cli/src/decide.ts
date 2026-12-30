@@ -5,7 +5,7 @@
 // Exit codes, as morndo-board: 0 done, 1 the hub (or the lint) refused, 2 usage, 3 the hub can't be reached.
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { briefPictures, pictureName, pictureHeader, PICTURE_LIMIT, PICTURE_TOTAL, briefMarkdown, isTaskBrief, lintCard, cardText, type BriefProblem, type DecisionBrief, type FiledBrief, type PictureFile } from "@morndo/domain";
+import { briefPictures, pictureName, pictureHeader, PICTURE_LIMIT, PICTURE_TOTAL, briefMarkdown, lintCard, cardText, type BriefProblem, type DecisionBrief, type FiledBrief, type PictureFile } from "@morndo/domain";
 import { lintExamplesForFiling, lintRequestForFiling, BRIEF_TEMPLATE, TASK_TEMPLATE, parseBriefMarkdown, CARD_TEMPLATE, parseCardMarkdown } from "@morndo/protocol";
 import { parseArgs } from "./cli.ts";
 import { decidePromptFor } from "./prompt.ts";
@@ -263,7 +263,6 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
       io.out(`${request.id}  v${request.version}  ${request.status}${drafted}`);
       io.out(request.topic);
       io.out(request.headline);
-      if (request.brief && isTaskBrief(request.brief)) io.out(`done: ${request.brief.doneLabel}`);
       if (request.resolution) io.out(`  ${request.resolution}`);
       if (request.brief) { io.out(""); io.out(briefMarkdown(request.brief)); }
       if (request.picturesRemoved) io.out("picture no longer stored");

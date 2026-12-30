@@ -161,6 +161,15 @@ Main uncertainty: the saving comes from a two-week sample of 310 tickets.
 - The contractor who wrote the script has a free slot from 2026-10-20 to 2026-11-07; the next one is in January.
 - A decision by 2026-10-14 keeps that slot.
 
+## Numbers
+| Number | Value | Checked by | Where |
+|---|---|---|---|
+| Contractor cost | $2,400 | Aster Vale | Contractor quote |
+| Internal effort | 6 agent-days | | |
+| Time to benefit | 3 weeks | | |
+| Estimated weekly savings | 5 staff hours a week | | |
+| Hosted add-on price | $180 a month | | |
+
 ## Options compared
 | Factor | A · Keep manual triage | B · Extend the triage script | C · Buy a hosted add-on |
 |---|---|---|---|
