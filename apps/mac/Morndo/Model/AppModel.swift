@@ -378,12 +378,15 @@ final class AppModel {
         await openPending()
     }
 
-    private func startSession(_ module: Module) async {
+    private func startSession(_ module: Module, opening link: UUID? = nil) async {
         // A sign-in with a phone that waits on another hub (the address or the module changed) ends there, and no approval of
         // it stores anything.
         await auth.endPhoneRequests(except: origin(for: module))
         connect(module)
         guard !needsAddress, !needsSignIn else { return }
+        if let link, let request = currentLink(link) {
+            navigate(to: request.place.page)
+        }
         let session = self.session
         await refresh(.all)
         // A hub that refused this Mac shows the signed-out state, and nothing follows its feed.
@@ -470,9 +473,9 @@ final class AppModel {
         paletteOpen = false
     }
 
-    private func activateModule(_ next: Module) async {
+    private func activateModule(_ next: Module, opening link: UUID? = nil) async {
         store.set(next.rawValue, for: .module)
-        await startSession(next)
+        await startSession(next, opening: link)
     }
 
     /// Saves the hub addresses (Settings) and starts again with them.
@@ -1137,6 +1140,11 @@ final class AppModel {
         guard currentLink(id) != nil else { return }
         guard ContinuousClock.now < started + Self.linkCheckWindow else { dropUncheckedLink(); return }
         if target != module {
+            // The target hub already verified the record. Open it as its session connects so unrelated reads cannot hold the link.
+            if !servesBothModules, place.checkPath != nil {
+                await activateModule(target, opening: id)
+                return
+            }
             await activateModule(target)
             guard currentLink(id) != nil else { return }
         }

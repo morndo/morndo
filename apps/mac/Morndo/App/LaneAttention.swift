@@ -2,6 +2,12 @@ import AppKit
 import UserNotifications
 
 enum AttentionLedger {
+    static let authorizationOptions: UNAuthorizationOptions = [.alert, .badge]
+
+    static func dockBadge(count: Int, isolated: Bool, signedIn: Bool) -> (label: String?, requestsPermission: Bool) {
+        (count > 0 ? String(count) : nil, count > 0 && !isolated && signedIn)
+    }
+
     static func laneNotices(_ waiting: [AppModel.Module: Set<String>], module: AppModel.Module, lanes: Set<String>,
                             isolated: Bool, signedIn: Bool)
         -> (waiting: [AppModel.Module: Set<String>], removed: Set<String>, added: Set<String>) {
@@ -25,15 +31,21 @@ enum AttentionLedger {
     private var waiting: [AppModel.Module: Set<String>] = [:]
     private weak var model: AppModel?
     private var permission: Task<Bool, Never>?
+    private var dockPermissionRefreshQueued = false
     private let store: any SettingsStore
+    private let authorize: @MainActor (UNAuthorizationOptions) async -> Bool
     private lazy var questions = QuestionAttention(saved: store.string(for: .questionNotices))
     private var deferredQuestions: Set<String> = []
     private(set) var questionQueueRead: Task<Void, Never>?
     private var questionQueueRevision = 0
     var showWindow: (() -> Void)?
 
-    init(store: any SettingsStore = DefaultsStore()) {
+    init(store: any SettingsStore = DefaultsStore(),
+         authorize: @escaping @MainActor (UNAuthorizationOptions) async -> Bool = { options in
+             (try? await UNUserNotificationCenter.current().requestAuthorization(options: options)) == true
+         }) {
         self.store = store
+        self.authorize = authorize
         super.init()
     }
 
@@ -66,7 +78,7 @@ enum AttentionLedger {
         let center = UNUserNotificationCenter.current()
         if !change.removed.isEmpty { center.removeDeliveredNotifications(withIdentifiers: Array(change.removed)) }
         guard !change.added.isEmpty else { return }
-        let permission = requestPermission(center)
+        let permission = requestPermission()
         guard !NSApp.isActive else { return }
         Task {
             guard await permission.value, !NSApp.isActive else { return }
@@ -86,13 +98,27 @@ enum AttentionLedger {
     }
 
     private func updateDock(_ model: AppModel) {
-        let count = QuestionAttention.badgeCount(lanes: Set(model.waitingLanes.map(\.id)), rows: model.attentionDecisions ?? [])
-        NSApp.dockTile.badgeLabel = count == 0 ? nil : String(count)
+        let badge = dockBadge(model)
+        NSApp.dockTile.badgeLabel = badge.label
+        guard badge.requestsPermission, !dockPermissionRefreshQueued else { return }
+        dockPermissionRefreshQueued = true
+        let permission = requestPermission()
+        Task { [weak self, weak model] in
+            _ = await permission.value
+            guard let self, let model else { return }
+            // Authorization may have enabled badges since the label was first set.
+            NSApp.dockTile.badgeLabel = self.dockBadge(model).label
+        }
     }
 
-    private func requestPermission(_ center: UNUserNotificationCenter) -> Task<Bool, Never> {
+    private func dockBadge(_ model: AppModel) -> (label: String?, requestsPermission: Bool) {
+        let count = QuestionAttention.badgeCount(lanes: Set(model.waitingLanes.map(\.id)), rows: model.attentionDecisions ?? [])
+        return AttentionLedger.dockBadge(count: count, isolated: model.options.defaultsSuite != nil, signedIn: model.signedIn)
+    }
+
+    private func requestPermission() -> Task<Bool, Never> {
         if let permission { return permission }
-        let request = Task { (try? await center.requestAuthorization(options: [.alert])) == true }
+        let request = Task { [authorize] in await authorize(AttentionLedger.authorizationOptions) }
         permission = request
         return request
     }
@@ -156,7 +182,7 @@ enum AttentionLedger {
         let center = UNUserNotificationCenter.current()
         removeQuestions(change.removed, center: center)
         guard !change.notices.isEmpty else { return }
-        let permission = requestPermission(center)
+        let permission = requestPermission()
         let module = model.module.rawValue
         Task {
             guard await permission.value else { return }
@@ -183,13 +209,13 @@ enum AttentionLedger {
     }
 
     func updateBrief(_ model: AppModel) {
-        guard model.options.defaultsSuite == nil, !model.needsSignIn,
+        guard model.options.defaultsSuite == nil, model.signedIn,
               let edition = model.brief.view?.written, let address = model.briefNoticeAddress,
               briefTitle(model, edition: edition, address: address) != nil else { return }
         let center = UNUserNotificationCenter.current()
-        let permission = requestPermission(center)
+        let permission = requestPermission()
         Task {
-            guard await permission.value, model.briefNoticeAddress == address,
+            guard await permission.value, model.signedIn, model.briefNoticeAddress == address,
                   model.brief.view?.written?.slot == edition.slot,
                   let title = briefTitle(model, edition: edition, address: address) else { return }
             var posted = briefNotices()

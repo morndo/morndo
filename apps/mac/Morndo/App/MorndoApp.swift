@@ -3,7 +3,6 @@ import SwiftUI
 
 @main
 struct MorndoApp: App {
-    @NSApplicationDelegateAdaptor(MainWindowReopen.self) private var windowReopen
     @State private var model: AppModel
     @State private var attention: LaneAttention
     @State private var started = false
@@ -56,7 +55,6 @@ struct MorndoApp: App {
         updates = SparkleUpdates.start(options: options, model: model)
         _model = State(initialValue: model)
         _attention = State(initialValue: attention)
-        windowReopen.attention = attention
     }
 
     var body: some Scene {
@@ -88,8 +86,8 @@ struct MorndoApp: App {
         .handlesExternalEvents(matching: ["\(AppScheme.name):"])
         .restorationBehavior(.disabled)
         .windowStyle(.hiddenTitleBar)
-        // Under the unit tests the host shows no window at all.
-        .defaultLaunchBehavior(hosting ? .suppressed : .automatic)
+        // SwiftUI presents the main scene on a Dock reopen when all its windows are closed.
+        .defaultLaunchBehavior(hosting ? .suppressed : .presented)
         .windowResizability(.contentMinSize)
         .defaultSize(options.windowSize ?? CGSize(width: 1360, height: 860))
         .commands {
@@ -152,16 +150,6 @@ struct MorndoApp: App {
 
 private enum MainWindow: String, Codable, Hashable { case main }
 
-@MainActor private final class MainWindowReopen: NSObject, NSApplicationDelegate {
-    weak var attention: LaneAttention?
-
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        guard !flag, let showWindow = attention?.showWindow else { return true }
-        showWindow()
-        return false
-    }
-}
-
 private struct UpdateMenuItem: View {
     let updates: AppUpdates
 
@@ -208,7 +196,6 @@ extension MorndoApp {
 /// Makes the window the design's: no title bar, the frame colour behind it, the size the launch asked for, and the place
 /// it was left (kept by the app's own store, so a launch argument can send it to a suite of its own).
 private struct WindowConfigurator: NSViewRepresentable {
-    @Environment(\.openWindow) private var openWindow
     let size: CGSize?
     let store: DefaultsStore
     let restore: Bool
@@ -216,12 +203,16 @@ private struct WindowConfigurator: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
-        attention.showWindow = { [openWindow, weak view] in
+        attention.showWindow = { [weak view] in
             if let window = view?.window, window.isVisible || window.isMiniaturized {
                 if window.isMiniaturized { window.deminiaturize(nil) }
                 window.makeKeyAndOrderFront(nil)
             } else {
-                openWindow(id: MainWindow.main.rawValue, value: MainWindow.main)
+                // Reopen the running app as the Dock does, after the old scene has closed.
+                let configuration = NSWorkspace.OpenConfiguration()
+                configuration.allowsRunningApplicationSubstitution = false
+                NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration,
+                                                   completionHandler: nil)
             }
         }
         DispatchQueue.main.async { [weak view] in
