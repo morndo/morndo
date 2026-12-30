@@ -3,6 +3,11 @@ import { moneyReason, question } from "../src/index.ts";
 
 // Each row exercises the same intent in both languages.
 const refused = [
+  ["What about the order? Place it.", "Was ist mit der Bestellung? Gib sie auf."],
+  ["How about the subscription? Start it.", "Wie wäre es mit dem Abo? Starte es."],
+  ["What about the payment? Send it.", "Was ist mit der Zahlung? Sende sie."],
+  ["ᴘᴀʏ the invoice", "ʙᴇᴢᴀʜʟ die Rechnung"],
+  ["ʙᴜʏ one", "ᴋᴀᴜꜰ eins"],
   ["Please give your card details", "Nutze die IBAN"],
   ["Make a bank transfer", "Übertrage das Geld"],
   ["Send funds by wire", "Hol mir ein Abo"],

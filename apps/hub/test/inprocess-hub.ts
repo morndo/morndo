@@ -48,6 +48,7 @@ import { productStamp } from "@morndo/service-kit";
 export const ORIGIN = "https://hub.example.test";
 
 export type InProcessHub = {
+  idle():Promise<void>;
   base: string; store: Store; access: AccessService; dir: string; identity: HubIdentity;
   notifications: NotificationService;
   board: BoardService;
@@ -78,6 +79,7 @@ export type InProcessHub = {
 // `orphans`: the to do tasks the board frame flags as waiting for a lane the fleet no longer lists (B2; default none),
 // as the projector would flag them.
 export async function startInProcessHub(o: {
+  relayUrl?: string | null;
   relay?: (store: Store) => import("../src/application/relay.ts").Relay;
   seed?: (dir: string) => void;
   dataDir?: string;
@@ -223,7 +225,7 @@ export async function startInProcessHub(o: {
   const identity = o.identity ?? loadOrCreateIdentity(dir);
   const http = startHttp({
     ...(o.relay ? { relay: o.relay(store), relayAgents: agents } : {}),
-    config, identity, access, store, observation: o.observation ?? new ObservationService(tmux, 1000),
+    config: {...config,relayUrl:o.relayUrl??null}, identity, access, store, observation: o.observation ?? new ObservationService(tmux, 1000),
     steering: o.steering ? o.steering(store) : new SteeringService(store, tmux, o.now ?? Date.now, () => access.policy(), inbox, undefined, undefined, undefined, null,
       queue ? { queue, isManager: id => id === o.manager } : null, () => o.manager ?? null),
     escalations, remote, inbox, reading: new ReadingService(store), presence: new PresenceService(store, o.now), queue, ...(o.alerts ? { alerts: o.alerts } : {}),
@@ -243,6 +245,7 @@ export async function startInProcessHub(o: {
   const base = `http://127.0.0.1:${(http.server.address() as AddressInfo).port}`;
   const cookieSessions: { secret: string; endpointId: string }[] = [];
   return {
+    idle:()=>http.idle(),
     base, store, access, dir, identity, notifications, board, proof, waits, agents, briefs, escalations, usage, jobs, pushes,
     async cookie() {
       // Each call pairs a fresh device, as the linking tests count on — but a device whose session the test's fake
