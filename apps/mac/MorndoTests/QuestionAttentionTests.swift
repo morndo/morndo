@@ -166,6 +166,54 @@ struct QuestionAttentionTests {
         #expect(hub.reads.filter { $0 == Path.decisions }.isEmpty)
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func aQueueReadThatOverlapsPuttingAQuestionAsideIsDiscardedAndRetried() async throws {
+        let pear = question("pear")
+        let plum = question("plum")
+        var ledger = baseline(address: address)
+        _ = ledger.update(address: address, rows: [pear, plum], page: .brief, front: true)
+        let store = MemoryStore()
+        store.set(ledger.saved, for: .questionNotices)
+        let hub = MockHub.gtm()
+        hub.fail(Path.sidebar, HubFailure.http(status: 404, problem: nil))
+        let plumRow = try JSONSerialization.jsonObject(with: JSONEncoder().encode(plum))
+        hub.reply(Path.brief, fixture: "brief") { $0["decisions"] = [plumRow] }
+        let queue = HeldQuestionQueue(before: try queueWithPlum(later: nil),
+                                      after: try queueWithPlum(later: "2026-01-02T00:00:00.000Z"))
+        let tokens = MemoryTokenStore()
+        let url = try #require(URL(string: address))
+        let origin = try #require(HubOrigin(url))
+        try await tokens.save(DeviceToken("fixture-session"), for: origin)
+        let signIn = SignInModel(store: tokens, sheet: UnavailableSheet(), device: "Orchard Mac", install: "orchard-install")
+        let model = AppModel(options: LaunchOptions.parse(["--hub-url", address]), store: store,
+                             makeHub: { _ in QuestionQueueHub(base: hub, queue: queue) }, signIn: signIn, display: .plain)
+        let attention = LaneAttention(store: store)
+        attention.observe(model)
+        await model.start()
+        let read = try #require(attention.questionQueueRead)
+        await queue.waitForFirstRead()
+
+        hub.reply(Path.brief, fixture: "brief") { $0["decisions"] = [] }
+        let frame = try JSONDecoder().decode(Cockpit.FeedFrame.self, from: Data(
+            #"{"type":"decision.changed","decisionId":"plum","state":"open","seq":1,"at":"2026-01-01T00:00:00.000Z"}"#.utf8
+        ))
+        await Task.detached { hub.emit(.frame(frame)) }.value
+        await queue.releaseFirstRead()
+        await read.value
+
+        #expect(await queue.reads == 2)
+        var saved = QuestionAttention(saved: store.string(for: .questionNotices))
+        #expect(saved.missing(address: address, rows: []) == ["plum"])
+        #expect(saved.update(address: address, rows: [plum], page: .brief, front: false).notices.isEmpty)
+    }
+
+    private func queueWithPlum(later: Cockpit.Timestamp?) throws -> Data {
+        let row = Cockpit.QueueItem(id: "plum", canDecide: true, goalChange: nil, laterUntil: later, proposer: nil,
+                                    state: .open, target: .init(kind: .decision, id: "plum"),
+                                    title: "Which basket?", topicName: "Orchard")
+        return try JSONEncoder().encode(Cockpit.DecisionQueueView(items: [row], open: later == nil ? 1 : 0, total: 1))
+    }
+
     private func recorded(rows: [Cockpit.BriefDecision], notice: String) throws -> QuestionAttention {
         let entries = Dictionary(uniqueKeysWithValues: rows.map { ($0.id.rawValue, ["noticeID": notice]) })
         let data = try JSONEncoder().encode([address: entries])
@@ -185,4 +233,52 @@ struct QuestionAttentionTests {
               dueAt: "2026-01-01T00:00:00.000Z", laneId: lane, minutes: 0, need: need, proposer: nil,
               rule: nil, state: state, title: "Which basket?", topicId: "orchard", topicName: topic, whyYours: "")
     }
+}
+
+private actor HeldQuestionQueue {
+    let before: Data
+    let after: Data
+    private(set) var reads = 0
+    private var started: CheckedContinuation<Void, Never>?
+    private var firstRead: CheckedContinuation<Data, Never>?
+
+    init(before: Data, after: Data) {
+        self.before = before
+        self.after = after
+    }
+
+    func get() async -> Data {
+        reads += 1
+        guard reads == 1 else { return after }
+        return await withCheckedContinuation {
+            firstRead = $0
+            started?.resume()
+            started = nil
+        }
+    }
+
+    func waitForFirstRead() async {
+        if firstRead == nil { await withCheckedContinuation { started = $0 } }
+    }
+
+    func releaseFirstRead() {
+        firstRead?.resume(returning: before)
+        firstRead = nil
+    }
+}
+
+private struct QuestionQueueHub: Hub {
+    let base: MockHub
+    let queue: HeldQuestionQueue
+    var actionKeys: ActionKeys { base.actionKeys }
+    var clockOffset: TimeInterval? { base.clockOffset }
+
+    func get(_ path: String) async throws -> Data {
+        if path == Path.decisions { return await queue.get() }
+        return try await base.get(path)
+    }
+
+    func act(_ command: Data, key: String) async throws -> Data { try await base.act(command, key: key) }
+    func subscribe(_ receive: @escaping @Sendable (FeedSignal) -> Void) -> any FeedSubscription { base.subscribe(receive) }
+    func close() { base.close() }
 }

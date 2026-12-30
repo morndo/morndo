@@ -62,6 +62,18 @@ struct LaneReviewTests {
         #expect(after == [.dev: ["lane-b"]])
     }
 
+    @Test(arguments: [AppModel.Module.gtm, .dev])
+    func signingOutOrSwitchingToASignedOutHubStillRemovesLaneNotices(module: AppModel.Module) {
+        let change = AttentionLedger.laneNotices([.gtm: ["gtm/pear"]], module: module, lanes: ["dev/plum"],
+                                                  isolated: false, signedIn: false)
+        #expect(change.removed == ["gtm/pear"])
+        #expect(change.added.isEmpty)
+        let isolated = AttentionLedger.laneNotices([.gtm: ["gtm/pear"]], module: .dev, lanes: ["dev/plum"],
+                                                  isolated: true, signedIn: true)
+        #expect(isolated.removed.isEmpty)
+        #expect(isolated.added.isEmpty)
+    }
+
     @Test func theNotificationDelegateIsSetWhenTheAppIsPrepared() {
         let attention = LaneAttention()
         let model = AppModel(
