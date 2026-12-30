@@ -71,7 +71,8 @@ prepare() {
     fi
     git rev-parse HEAD > "$work/commit"
     mkdir -p "$work/source"
-    git archive "$(cat "$work/commit")" | tar -xf - -C "$work/source"
+    # Fresh dates: with the commit's own, Cargo can take an older cached core for current.
+    git archive "$(cat "$work/commit")" | tar -xmf - -C "$work/source"
     cd "$work"
     sh "$mac/scripts/version.sh" source/package.json > settings
     awk '/MARKETING_VERSION/ {print $3}' settings > version
