@@ -147,6 +147,7 @@ private actor ConversationHub: Hub {
         }
         let writer = window(first)
         writer.draft = "Fold\nIndex"
+        writer.flushDraft()
         let restored = window(first)
         let matches = restored.draft == writer.draft
         #expect(matches)
@@ -158,10 +159,76 @@ private actor ConversationHub: Hub {
         restored.suggest("What is stuck?")
         restored.draft = ""
         #expect(!FileManager.default.fileExists(atPath: first.url.path))
-        restored.draft = "Index"
-        restored.signOut()
-        restored.draft = "Late edit"
-        #expect(window(first).draft.isEmpty)
+    }
+
+    @Test func onlyTheLastEditReachesDiskAfterTypingRests() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = PhoneDraftFile(origin: "https://fold.example", root: root)
+        let manager = PhoneManager(hub: ConversationHub(), draftFile: file)
+        manager.adopt(.init(kind: .window, laneId: "paper"))
+        manager.draft = "Fold"
+        try await Task.sleep(for: .milliseconds(150))
+        manager.draft = "Index"
+        #expect(!FileManager.default.fileExists(atPath: file.url.path))
+        try await Task.sleep(for: .milliseconds(750))
+        let latest = try file.read() == manager.draft
+        #expect(latest)
+        manager.draft = "Page"
+        manager.draft = ""
+        try await Task.sleep(for: .milliseconds(650))
+        #expect(!FileManager.default.fileExists(atPath: file.url.path))
+    }
+
+    @Test func leavingTheFrontFlushesTheLastKey() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = PhoneDraftFile(origin: "https://board.example", root: root)
+        let space = PhoneWorkspace(hub: ConversationHub(), draftFile: file)
+        space.manager.adopt(.init(kind: .window, laneId: "paper"))
+        space.manager.draft = "Sample"
+        await space.sceneChanged(.inactive)
+        let inactive = try file.read() == space.manager.draft
+        #expect(inactive)
+        space.manager.draft += "s"
+        await space.sceneChanged(.background)
+        let background = try file.read() == space.manager.draft
+        #expect(background)
+    }
+
+    @Test func expiryDuringSendRestoresTheDraftAfterSignIn() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = PhoneDraftFile(origin: "https://river.example", root: root)
+        let expired = HubFailure.http(status: 401, problem: .init(type: "about:blank", code: .unauthorized,
+            detail: "Session ended.", errors: [], status: 401, title: "Sign in"))
+        var space: PhoneWorkspace?
+        let hub = SignedInHub(base: ConversationHub(failure: expired), events: HubAuthEvents(signedOut: {
+            space?.pause()
+            space = nil
+        }, stepUp: {}))
+        space = PhoneWorkspace(hub: hub, draftFile: file)
+        let writer = try #require(space?.manager)
+        writer.adopt(.init(kind: .window, laneId: "paper"))
+        writer.draft = "Check the fold"
+        #expect(!(await writer.send()))
+        #expect(space == nil)
+        let next = PhoneWorkspace(hub: ConversationHub(), draftFile: file)
+        next.manager.adopt(.init(kind: .window, laneId: "paper"))
+        let matches = next.manager.draft == writer.draft && !writer.draft.isEmpty
+        #expect(matches)
+    }
+
+    @Test func aRefusalFlushesBeforeReturningToTheField() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = PhoneDraftFile(origin: "https://reed.example", root: root)
+        let manager = PhoneManager(hub: ConversationHub(failure: .stepUp(.cancelled)), draftFile: file)
+        manager.adopt(.init(kind: .window, laneId: "paper"))
+        manager.draft = "Index"
+        #expect(!(await manager.send()))
+        let retained = try file.read() == manager.draft
+        #expect(retained)
     }
 
     @Test func onlyAWindowHasAComposer() async {
