@@ -585,11 +585,12 @@ extension LaneModel {
     /// The conversation as the chat draws it, its authors named as the workspace names them; the one built last while
     /// nothing it is built from changed (typing in the composer draws the chat again, and builds nothing).
     func conversation(me: Cockpit.Actor?, people: PersonNames, managerMessages: [Cockpit.Message] = [],
-                      localManagerSends: Set<Cockpit.MessageId> = []) -> LaneConversation {
+                      localManagerSends: Set<LocalManagerSend> = []) -> LaneConversation {
         let inputs = ConversationInputs(revision: transcript.revision, me: me, people: people, view: view, folder: folder,
                                         active: state == .running || state == .waiting, times: times.count, older: older,
                                         started: session?.createdAt, waiting: waitingNotes.map(\.id), managerMessages: managerMessages,
-                                        localManagerSends: localManagerSends, snapshotSeenAt: snapshotSeenAt)
+                                        localManagerSends: localManagerSends, snapshotSeenAt: snapshotSeenAt,
+                                        snapshotReceivedAt: snapshotReceivedAt)
         if let kept = conversationKept, kept.inputs == inputs { return kept.conversation }
         let built = buildConversation(me: me, people: people, managerMessages: managerMessages, localManagerSends: localManagerSends)
         conversationKept = (inputs, built)
@@ -597,7 +598,7 @@ extension LaneModel {
     }
 
     private func buildConversation(me: Cockpit.Actor?, people: PersonNames, managerMessages: [Cockpit.Message],
-                                   localManagerSends: Set<Cockpit.MessageId>) -> LaneConversation {
+                                   localManagerSends: Set<LocalManagerSend>) -> LaneConversation {
         let agent = self.agent
         let names = PersonNames(me: me, members: [], more: (view?.crew ?? []) + [view?.waitsFor].compactMap { $0 })
         let requester: ConversationAuthor = {
@@ -619,8 +620,18 @@ extension LaneModel {
             if let by, PersonNames.looksLikePerson(by) { return .person(people.name(by)) }
             return requester
         }
+        let local = Dictionary(uniqueKeysWithValues: localManagerSends.map { ($0.id, $0) })
+        let settled = Set(managerMessages.compactMap { message -> Cockpit.MessageId? in
+            guard let send = local[message.id], let delivery = message.delivery else { return nil }
+            if let echo = delivery.echoId, seenRelayUserIds.contains(echo) { return message.id }
+            if let tag = delivery.receiptTag, seenRelayReceiptTags.contains(tag) { return message.id }
+            // These are both observations on this Mac's monotonic clock.
+            if let arrived = send.arrivalSeenAt, let snapshotReceivedAt, snapshotReceivedAt > arrived { return message.id }
+            return nil
+        })
         let items = Self.withManagerSends(transcript.items, messages: managerMessages, me: me?.id.rawValue,
-                                          locallySent: localManagerSends, sessionStart: session.flatMap { Self.date($0.createdAt) },
+                                          locallySent: Set(local.keys).subtracting(settled), omitMissing: settled,
+                                          sessionStart: session.flatMap { Self.date($0.createdAt) },
                                           snapshotSeenAt: snapshotSeenAt, time: { [weak self] in self?.time(of: $0) })
         return LaneConversation(items, folder: folder, agent: agent, person: author,
                                 time: { [weak self] entry in (entry.managerMessage?.at.date ?? self?.time(of: entry)).map(Clock.localTime) },
@@ -632,7 +643,7 @@ extension LaneModel {
 
     /// The hub owns the row for each send. The relay continues to supply the surrounding conversation.
     static func withManagerSends(_ source: [LaneTranscript.Entry], messages: [Cockpit.Message], me: String?,
-                                 locallySent: Set<Cockpit.MessageId> = [], sessionStart: Date? = nil,
+                                 locallySent: Set<Cockpit.MessageId> = [], omitMissing: Set<Cockpit.MessageId> = [], sessionStart: Date? = nil,
                                  snapshotSeenAt: Date? = nil, time: (LaneTranscript.Entry) -> Date? = { _ in nil }) -> [LaneTranscript.Entry] {
         guard !messages.isEmpty else { return source }
         var byEcho: [String: Cockpit.Message] = [:]
@@ -664,7 +675,7 @@ extension LaneModel {
         let last = source.last { $0.parent == nil }
         // Snapshot entries have no individual timestamps. A send after the snapshot is still newer than its entries.
         let newest = last == nil ? sessionStart : last.flatMap(time) ?? snapshotSeenAt
-        for message in messages where !joined.contains(message.id) {
+        for message in messages where !joined.contains(message.id) && !omitMissing.contains(message.id) {
             let at = message.at.date
             if message.delivery?.state == "arrived", !locallySent.contains(message.id) {
                 guard let at, let newest, at > newest, sessionStart.map({ at >= $0 }) ?? true else { continue }

@@ -2,6 +2,11 @@ import AppKit
 import Foundation
 import Observation
 
+struct LocalManagerSend: Hashable {
+    let id: Cockpit.MessageId
+    let arrivalSeenAt: ContinuousClock.Instant?
+}
+
 @MainActor @Observable
 final class ChatModel {
     private let hub: any Hub
@@ -9,7 +14,10 @@ final class ChatModel {
     private(set) var thread: Cockpit.ThreadView?
     private var expandedNotes: [Cockpit.ThreadId: Set<Cockpit.MessageId>] = [:]
     private var expandedNoteIds: [Cockpit.ThreadId: Set<String>] = [:]
-    private struct TrimBoundary { let cursor: String? }
+    private struct TrimBoundary {
+        let cursor: String?
+        let echoes: Set<Cockpit.MessageId>
+    }
     private var kept: [Cockpit.Message] = []
     private var trimBoundaries: [Cockpit.MessageId: TrimBoundary] = [:]
     private var historyEpoch = 0
@@ -24,7 +32,17 @@ final class ChatModel {
     private(set) var nextCursor: String?
     private(set) var paging = false
     private(set) var sentMessage: Cockpit.MessageId?
-    private var localSessionSends: [Cockpit.MessageId: (session: String, message: Cockpit.Message)] = [:]
+    private struct SessionSend {
+        let session: String
+        var message: Cockpit.Message
+        var arrivalSeenAt: ContinuousClock.Instant?
+
+        mutating func update(_ message: Cockpit.Message) {
+            self.message = message
+            arrivalSeenAt = message.delivery?.state == "arrived" ? arrivalSeenAt ?? .now : nil
+        }
+    }
+    private var localSessionSends: [Cockpit.MessageId: SessionSend] = [:]
     private var sendAttempts: [Cockpit.ThreadId: (text: String, key: String)] = [:]
     private var retryKeys: [Cockpit.MessageId: String] = [:]
     private(set) var readFailure: String?
@@ -179,9 +197,9 @@ final class ChatModel {
     }
 
     private func touchesKept(_ incoming: [Cockpit.Message]) -> Bool {
-        let ids = Set(kept.map(\.id))
+        let ids = Set(kept.lazy.filter { $0.delivery == nil }.map(\.id))
         let notes = Set(kept.flatMap { $0.notes?.compactMap(\.id) ?? [] })
-        return incoming.contains { ids.contains($0.id) || !notes.isDisjoint(with: $0.notes?.compactMap(\.id) ?? []) }
+        return incoming.contains { ($0.delivery == nil && ids.contains($0.id)) || !notes.isDisjoint(with: $0.notes?.compactMap(\.id) ?? []) }
     }
 
     func setNearBottom(_ value: Bool) {
@@ -199,10 +217,13 @@ final class ChatModel {
         }
         if earlier || previous.isEmpty { nextCursor = page.nextCursor }
 
-        // A send still awaiting an echo can sort before the transcript rows of any page. Only those
-        // transcript rows can mark a safe cut when we drop the older pages.
-        if let first = page.messages.first(where: { $0.delivery == nil || $0.delivery?.state == "arrived" }) {
-            trimBoundaries[first.id] = TrimBoundary(cursor: page.nextCursor)
+        // A send record can be attached to a page independently of where it falls in the transcript.
+        if let first = page.messages.first(where: { $0.delivery == nil }) {
+            let echoes = Set(page.messages.lazy.filter { $0.delivery?.echoId != nil }.map(\.id))
+            trimBoundaries[first.id] = TrimBoundary(cursor: page.nextCursor, echoes: echoes)
+        }
+        for message in page.messages where message.delivery != nil {
+            localSessionSends[message.id]?.update(message)
         }
 
         let first = earlier ? page.messages : previous
@@ -219,14 +240,20 @@ final class ChatModel {
 
     /// Keep a full page boundary so its cursor always reaches the rows being trimmed.
     private func trimKept() -> Bool {
-        guard nearBottom, kept.count > 500,
-              let start = kept.indices.dropFirst(kept.count - 500).first(where: { trimBoundaries[kept[$0].id] != nil }),
-              let boundary = trimBoundaries[kept[start].id] else { return false }
-        nextCursor = boundary.cursor
-        kept.removeFirst(start)
-        let remaining = Set(kept.map(\.id))
-        trimBoundaries = trimBoundaries.filter { remaining.contains($0.key) }
-        return true
+        guard nearBottom, kept.count > 500 else { return false }
+        for start in kept.indices.dropFirst(kept.count - 500) {
+            let row = kept[start]
+            guard row.delivery == nil, let boundary = trimBoundaries[row.id] else { continue }
+            // The cursor skips this page's echoes as well, even when their send time puts them before its anchor.
+            let echoes = kept[..<start].filter { boundary.echoes.contains($0.id) }
+            guard kept.count - start + echoes.count <= 500 else { continue }
+            nextCursor = boundary.cursor
+            kept = echoes + kept[start...]
+            let remaining = Set(kept.map(\.id))
+            trimBoundaries = trimBoundaries.filter { remaining.contains($0.key) }
+            return true
+        }
+        return false
     }
 
     func notesOpen(_ id: Cockpit.MessageId) -> Bool { openGroups.contains(id) }
@@ -256,16 +283,21 @@ final class ChatModel {
 
     var managerMessages: [Cockpit.Message] { messages.filter { $0.delivery != nil } }
 
-    func managerSends(for session: String?) -> (messages: [Cockpit.Message], local: Set<Cockpit.MessageId>) {
+    func managerSends(for session: String?) -> (messages: [Cockpit.Message], local: Set<LocalManagerSend>) {
         let local = localSessionSends.filter { $0.value.session == session }
         let observed = managerMessages
         let observedIds = Set(observed.map(\.id))
-        return (observed + local.values.map(\.message).filter { !observedIds.contains($0.id) }, Set(local.keys))
+        return (observed + local.values.map(\.message).filter { !observedIds.contains($0.id) },
+                Set(local.map { LocalManagerSend(id: $0.key, arrivalSeenAt: $0.value.arrivalSeenAt) }))
     }
 
     private func rememberSessionSend(_ message: Cockpit.Message?, session: String?) {
         guard let session, let message, message.delivery != nil else { return }
-        localSessionSends[message.id] = (session, message)
+        let arrived = thread?.messages.first { $0.id == message.id && $0.delivery?.state == "arrived" }
+        let latest = arrived ?? message
+        var send = SessionSend(session: session, message: latest)
+        send.update(latest)
+        localSessionSends[message.id] = send
     }
 
     func retry(_ message: Cockpit.Message, managerSession: String? = nil) async {
