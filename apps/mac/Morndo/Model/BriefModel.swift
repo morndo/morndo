@@ -26,12 +26,7 @@ final class BriefModel {
         do {
             let loaded = try await hub.read(Cockpit.BriefView.self, "/brief")
             let receivedAt = Date()
-            let open = loaded.decisions.filter { $0.state == .open && $0.canDecide }
-            #if os(macOS)
-            let ids = open.filter { $0.rule == nil }.map(\.id)
-            #else
-            let ids = open.map(\.id)
-            #endif
+            let ids = loaded.decisions.filter { $0.state == .open && $0.canDecide && $0.rule == nil }.map(\.id)
             details = await DecisionModel.readDetails(for: ids, hub: hub)
             view = loaded
             readAt = receivedAt

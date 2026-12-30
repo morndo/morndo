@@ -438,6 +438,10 @@ pub struct DecisionOption {
     pub key: String,
     /// The words on the button.
     pub label: String,
+    /// Optional explanation of what happens when this answer is chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub detail: Option<String>,
     /// Whether the asker recommends this one.
     pub recommended: bool,
 }

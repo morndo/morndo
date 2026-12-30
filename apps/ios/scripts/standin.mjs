@@ -79,7 +79,9 @@ function projectView(definition, view) {
     return {
       ...view, state: "open", canDecide: true, canUndo: false, context: null, sections: [],
       blocks: [], numbers: [], opportunity: null, risk: null, proof: null, rule: null,
-      goalChange: null, release: null, laterUntil: null, nextSteps: [], ...words,
+      goalChange: null, release: null, laterUntil: null, nextSteps: [],
+      approveLabel: words.options.find(option => option.recommended)?.label ?? "",
+      ...words,
     };
   }
   return view;

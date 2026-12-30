@@ -39,6 +39,46 @@ import Testing
         #expect(await hub.briefReads == 2)
     }
 
+    @Test func blocksAndSpendRequireOpeningTheBrief() async throws {
+        let hub = TestHub()
+        let model = DecisionModel(hub: hub, id: "sample")
+        await model.load()
+        var detail = try #require(model.view)
+        detail.approveLabel = "Send the draft"
+        #expect(PhoneWorkspace.quickAnswerLabel(for: detail) == DecisionModel.inlineLabel(for: detail))
+        #expect(PhoneWorkspace.quickAnswerLabel(for: detail) == "Send the draft")
+
+        detail.blocks = [.example(.init(text: "Read this first."))]
+        #expect(PhoneWorkspace.quickAnswerLabel(for: detail) == nil)
+
+        detail.blocks = []
+        detail.numbers = [.init(label: "Budget", money: .init(amountMinor: 2400, currency: "EUR"), sub: nil, value: "")]
+        #expect(PhoneWorkspace.quickAnswerLabel(for: detail) == nil)
+    }
+
+    @Test func aChangedQuickAnswerSendsNothingAndExplainsWhy() async throws {
+        let hub = TestHub(holdFirstChoice: false)
+        let workspace = PhoneWorkspace(hub: hub)
+        let model = DecisionModel(hub: hub, id: "sample")
+        await model.load()
+        let detail = try #require(model.view)
+        let shownLabel = try #require(PhoneWorkspace.quickAnswerLabel(for: detail))
+
+        await hub.changeApproveLabel(to: "Wait for the next brief")
+        let problem = await workspace.answerQuickly("sample", shownLabel: shownLabel)
+        #expect(problem == "This answer changed. Open the brief to review it.")
+        #expect(await hub.commands.isEmpty)
+    }
+
+    @Test func anUnchangedQuickAnswerSendsTheOptionNamedOnTheButton() async {
+        let hub = TestHub(holdFirstChoice: false)
+        let workspace = PhoneWorkspace(hub: hub)
+        let problem = await workspace.answerQuickly("sample", shownLabel: "Ship the sample")
+        #expect(problem == nil)
+        #expect(await hub.commands == ["decision.choose"])
+        #expect(await hub.chosenOption == "ship")
+    }
+
     @Test func doubleTapSendsOnceAndTakeBackReopensTheDecision() async throws {
         let hub = TestHub()
         let workspace = PhoneWorkspace(hub: hub)
@@ -74,6 +114,15 @@ private actor TestHub: Hub {
     private var waiting: CheckedContinuation<Void, Never>?
     private var started: CheckedContinuation<Void, Never>?
     private var answered = false
+    private var approveLabel = "Ship the sample"
+    private let holdFirstChoice: Bool
+    private(set) var chosenOption: String?
+
+    init(holdFirstChoice: Bool = true) {
+        self.holdFirstChoice = holdFirstChoice
+    }
+
+    func changeApproveLabel(to label: String) { approveLabel = label }
 
     func get(_ path: String) async throws -> Data {
         if path == "/brief" {
@@ -82,11 +131,11 @@ private actor TestHub: Hub {
         }
         let state = answered ? "answered" : "open"
         return Data("""
-            {"id":"sample","approveLabel":"Ship","canDecide":true,"canUndo":\(answered),
+            {"id":"sample","approveLabel":"\(approveLabel)","canDecide":true,"canUndo":\(answered),
             "cardContext":"The sample is ready.","changeRequest":null,"context":null,"contextLine":"Ready to send.",
             "doneNote":"Answer recorded.","dueAt":"2026-12-30T18:00:00Z","goalChange":null,"guardrail":null,
             "ifNoAnswer":null,"laneId":null,"minutes":2,"nextSteps":[],"numbers":[],"opportunity":null,
-            "options":[{"key":"ship","label":"Ship","recommended":true}],"position":{"index":1,"of":1,"open":1},
+            "options":[{"key":"ship","label":"Ship the sample","recommended":true}],"position":{"index":1,"of":1,"open":1},
             "proof":null,"proposer":null,"provenance":null,"release":null,"risk":null,"rule":null,"shortTitle":"Ship",
             "state":"\(state)","suggestion":null,"title":"Ship the sample","topicId":"sample","topicName":"Samples","whyYours":null}
             """.utf8)
@@ -95,9 +144,10 @@ private actor TestHub: Hub {
     func act(_ data: Data, key: String) async throws -> Data {
         let command = try JSONDecoder().decode(Cockpit.Command.self, from: data)
         switch command {
-        case .decisionChoose:
+        case .decisionChoose(let choice):
+            chosenOption = choice.option
             commands.append("decision.choose")
-            if commands.count == 1 {
+            if holdFirstChoice && commands.count == 1 {
                 await withCheckedContinuation { continuation in
                     waiting = continuation
                     started?.resume()

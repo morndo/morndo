@@ -1,8 +1,8 @@
 use std::{fs, path::PathBuf};
 
 use cockpit_api::{
-    ApiKeyRules, BriefDecision, Command, CommandResult, DecisionView, ErrorCode, Event, FeedEvent,
-    GoalChange, GoalDecision, ModuleId, QueueItem, SignInState, WorkspaceView,
+    ApiKeyRules, BriefDecision, Command, CommandResult, DecisionOption, DecisionView, ErrorCode,
+    Event, FeedEvent, GoalChange, GoalDecision, ModuleId, QueueItem, SignInState, WorkspaceView,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -223,6 +223,18 @@ fn an_invitation_link_is_optional_on_a_command_result() {
         serde_json::to_value(parsed).unwrap()["invitation"]["code"],
         "246810"
     );
+}
+
+#[test]
+fn an_answer_explanation_round_trips_and_can_be_absent() {
+    let old = json!({"key": "wait", "label": "Wait", "recommended": true});
+    let option: DecisionOption = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(serde_json::to_value(option).unwrap(), old);
+
+    let mut explained = old;
+    explained["detail"] = json!("The workshop stays as it is.");
+    let option: DecisionOption = serde_json::from_value(explained.clone()).unwrap();
+    assert_eq!(serde_json::to_value(option).unwrap(), explained);
 }
 
 #[test]

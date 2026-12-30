@@ -170,6 +170,9 @@ describe("filing a brief", () => {
     const result = await readCockpit(hub, "/api/cockpit/decisions/" + id, cookie);
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({
+      // This case commits contractor spend. Keep its choices on the decision page.
+      approveLabel: "",
+      options: expect.arrayContaining([expect.objectContaining({ recommended: true })]),
       contextKind: "markdown",
       context: [brief.ask.text, "**Alternative:** " + brief.ask.alternative, "**Main uncertainty:** " + brief.ask.uncertainty].join("\n\n"),
       blocks: [{ kind: "example", text: "  **check** [redacted]" }, blocks[1]],

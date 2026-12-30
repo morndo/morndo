@@ -175,7 +175,8 @@ struct PhoneBrief: View {
     }
 
     private func decisionRow(_ row: Cockpit.BriefDecision, at: Cockpit.Timestamp) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let recommendation = recommendation(row)
+        return VStack(alignment: .leading, spacing: 4) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 7) {
                     project(row.topicName)
@@ -215,10 +216,11 @@ struct PhoneBrief: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Open brief, \(row.title)")
                 .accessibilityIdentifier("open-decision")
+                .layoutPriority(recommendation == nil ? 1 : 0)
 
-                if let recommendation = recommendation(row) {
+                if let recommendation {
                     Button {
-                        Task { await answer(row) }
+                        Task { await answer(row, shownLabel: recommendation) }
                     } label: {
                         PhonePill(title: recommendation, emphasized: true, fullWidth: true, inset: 18)
                     }
@@ -232,28 +234,16 @@ struct PhoneBrief: View {
     }
 
     private func recommendation(_ row: Cockpit.BriefDecision) -> String? {
-        guard row.canDecide, row.state == .open, let detail = workspace.brief.detail(for: row.id) else { return nil }
-        if let options = detail.options, !options.isEmpty {
-            return options.first(where: \.recommended)?.label
-        }
-        let label = DecisionModel.completionWord(for: detail) ?? detail.approveLabel
-        return label.isEmpty ? nil : label
+        guard row.canDecide, row.state == .open, row.rule == nil,
+              let detail = workspace.brief.detail(for: row.id) else { return nil }
+        return PhoneWorkspace.quickAnswerLabel(for: detail)
     }
 
-    private func answer(_ row: Cockpit.BriefDecision) async {
+    private func answer(_ row: Cockpit.BriefDecision, shownLabel: String) async {
         guard sending.insert(row.id).inserted else { return }
         defer { sending.remove(row.id) }
         failedRows[row.id] = nil
-        let model = DecisionModel(hub: workspace.hub, id: row.id)
-        await model.load()
-        guard model.view?.state == .open else {
-            failedRows[row.id] = model.failure ?? model.stateWord
-            await workspace.refresh()
-            return
-        }
-        if let option = model.options.first(where: \.recommended) { await model.choose(option) }
-        else if model.actions.contains(.approve) { await model.approve() }
-        failedRows[row.id] = model.failure
+        failedRows[row.id] = await workspace.answerQuickly(row.id, shownLabel: shownLabel)
         await workspace.refresh()
     }
 

@@ -71,5 +71,32 @@ final class PhoneWorkspace {
         return model
     }
 
+    static func quickAnswerLabel(for detail: Cockpit.DecisionView) -> String? {
+        // A rule, budget change or monetary figures belong on the full decision page.
+        // For owner asks the hub also clears the approval label when the filed case includes spend.
+        guard detail.state == .open, detail.canDecide, detail.rule == nil,
+              detail.blocks?.isEmpty != false, detail.goalChange?.budget == nil,
+              !detail.numbers.contains(where: { $0.money != nil }),
+              detail.options?.isEmpty != false || !detail.approveLabel.isEmpty else { return nil }
+        let label = DecisionModel.inlineLabel(for: detail)
+        return label.isEmpty ? nil : label
+    }
+
+    func answerQuickly(_ id: Cockpit.DecisionId, shownLabel: String) async -> String? {
+        let model = DecisionModel(hub: hub, id: id)
+        await model.load()
+        if let failure = model.failure { return failure }
+        guard let detail = model.view, Self.quickAnswerLabel(for: detail) == shownLabel else {
+            return "This answer changed. Open the brief to review it."
+        }
+        let matchingOptions = model.options.filter { $0.label == shownLabel }
+        if let option = matchingOptions.first(where: \.recommended) ?? matchingOptions.first {
+            await model.choose(option)
+        } else {
+            await model.approve()
+        }
+        return model.failure
+    }
+
     func closeDecision() { currentDecision = nil }
 }
