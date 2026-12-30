@@ -33,6 +33,8 @@ final class SignedInHub: Hub, @unchecked Sendable {
     func getLane(_ id: Cockpit.LaneId) async throws -> Data { try await watched { try await self.base.getLane(id) } }
 
     func act(_ command: Data, key: String) async throws -> Data {
+        ActionKeys.beginCommand()
+        defer { ActionKeys.endCommand() }
         do {
             return try await watched { try await self.base.act(command, key: key) }
         } catch let failure as HubFailure where failure.needsStepUp {
@@ -125,9 +127,12 @@ struct SignedInLaneRelay: LaneRelay {
     }
 
     private func withStepUp(_ method: String, byPerson: Bool, _ work: () async throws -> Data) async throws -> Data {
+        let acting = byPerson && Self.personMade.contains(method)
+        if acting { ActionKeys.beginCommand() }
+        defer { if acting { ActionKeys.endCommand() } }
         do {
             return try await watched(work)
-        } catch SessionRelayError.StepUpRequired where byPerson && Self.personMade.contains(method) {
+        } catch SessionRelayError.StepUpRequired where acting {
             try await events.stepUp()
             return try await watched(work)
         }

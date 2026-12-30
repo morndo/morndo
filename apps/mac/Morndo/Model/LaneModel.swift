@@ -134,6 +134,25 @@ final class LaneModel {
     var ending: Bool { state == .exited || state == .failed }
     var canInterrupt: Bool { attached && !terminal && (state == .running || state == .waiting) }
 
+    var updateBusyReasons: Set<UpdateBusyReason> {
+        var reasons: Set<UpdateBusyReason> = []
+        if !draft.text.isEmpty || terminalTyped { reasons.insert(.unsentInput) }
+        if draft.sending || lifecyclePending || sendingInput || !answering.isEmpty { reasons.insert(.command) }
+        if stepUpWaiting || !actions.isEmpty { reasons.insert(.question) }
+        guard let view else { return reasons.union([.unavailable]) }
+        if view.waitsFor != nil { reasons.insert(.question) }
+        if view.session != nil {
+            if !attached || isOffline || relayState != .connected { reasons.insert(.unavailable) }
+            switch state {
+            case .starting, .running: reasons.insert(.command)
+            case .waiting: reasons.insert(.question)
+            case .idle, .exited, .failed: break
+            case nil, .unknown: reasons.insert(.unavailable)
+            }
+        }
+        return reasons
+    }
+
     var closeNeedsConfirmation: Bool {
         if let state { return state == .running || state == .waiting }
         if let session = view?.session { return session.state == .running || session.state == .waiting }

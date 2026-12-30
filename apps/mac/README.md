@@ -325,3 +325,14 @@ for each kind of motion (`rm-<kind>-<mode>-NN.png`) with `MorndoUITests/LookMoti
 The brief's composer files its lane the way the palette does: its model menu lists Auto and the hub's models, the ones
 the lanes cannot run greyed ("Not in lanes yet"), and `lane.file` carries the agent engine and the chosen model (none for
 Auto).
+
+## Updates
+
+Release builds with `SU_FEED_URL` and `SU_PUBLIC_ED_KEY` set check a signed
+Sparkle feed every six hours. Use Check for Updates in the Morndo menu to check
+now. A downloaded update installs on quit, with Restart to Update, or after
+30 minutes of Mac inactivity when Morndo has no unsaved work or active operation.
+
+The feed URL and public key default to empty. Debug and test launches leave the
+updater and its menu item off. Debug's ad-hoc signature permits loading Sparkle
+with the hardened runtime on. Release builds keep library validation.

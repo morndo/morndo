@@ -70,6 +70,8 @@ final class ChatModel {
         set { drafts[key] = newValue }
     }
 
+    var hasUnsentInput: Bool { drafts.values.contains { !$0.isEmpty } }
+
     var canSend: Bool {
         place != nil && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }

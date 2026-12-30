@@ -142,6 +142,7 @@ final class AppModel {
     private var linkRequest: LinkRequest?
     private var linkRetry: Task<Void, Never>?
     private var linkExpiry: Task<Void, Never>?
+    let updatePrompts = UpdatePrompts()
     private let linkNow: () -> Date
     private let linkRetryDelays: [Duration]
     /// The waits between the tries to tell a hub of a sign-out it has not heard; the last repeats.
@@ -209,6 +210,37 @@ final class AppModel {
         palette = PaletteModel(hub: offline)
         comments = CommentModel(hub: offline)
         if !options.resetState, let saved = store.string(for: .module), let module = Module(rawValue: saved) { self.module = module }
+    }
+
+    var updateBusyReasons: Set<UpdateBusyReason> {
+        var reasons: Set<UpdateBusyReason> = []
+        if chat.hasUnsentInput || !directionDraft.isEmpty || !comments.draft.isEmpty
+            || decision?.questions.draft.isEmpty == false || (paletteOpen && !palette.query.isEmpty)
+            || keptDrafts.values.contains(where: { !$0.text.isEmpty }) {
+            reasons.insert(.unsentInput)
+        }
+        if addressSheetOpen || laneCloseConfirmation != nil || linkSheet != nil || cliSignIn != nil {
+            reasons.insert(.sheet)
+        }
+        if updatePrompts.isPresenting || directionSignIn != nil { reasons.insert(.question) }
+        if let decision {
+            switch decision.view?.state {
+            case .open: reasons.insert(.question)
+            case nil, .unknown: reasons.insert(.unavailable)
+            case .answered, .approved, .declined, .expired: break
+            }
+        }
+        if auth.hasActiveSignIn || cliSignIn != nil { reasons.insert(.signIn) }
+        if ActionKeys.hasCommandsInFlight || filingDirection || chat.sending || comments.sending
+            || palette.running || !closingLanes.isEmpty || themeSends > 0 || chatDockSends > 0 {
+            reasons.insert(.command)
+        }
+        if url(for: module) != nil, !needsSignIn, connection != .connected || sidebar.view == nil {
+            reasons.insert(.unavailable)
+        }
+        if let lane { reasons.formUnion(lane.updateBusyReasons) }
+        if let managerLane { reasons.formUnion(managerLane.updateBusyReasons) }
+        return reasons
     }
 
     // MARK: Hubs

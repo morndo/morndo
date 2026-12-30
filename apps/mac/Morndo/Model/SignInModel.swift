@@ -139,6 +139,11 @@ final class SignInModel {
         installID = install
     }
 
+    var hasActiveSignIn: Bool {
+        states.values.contains(.signingIn) || !steppingUp.isEmpty || !phoneSheets.isEmpty
+            || phoneActive.values.contains { $0 > 0 }
+    }
+
     func state(_ origin: HubOrigin) -> State { states[origin] ?? .unknown }
 
     /// The token kept for a hub, only for one that may be sent it (https, or this Mac): nothing goes to plain http beyond.

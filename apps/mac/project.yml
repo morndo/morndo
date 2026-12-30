@@ -7,6 +7,10 @@ options:
     macOS: "26.0"
   createIntermediateGroups: true
   generateEmptyDirectories: true
+  preGenCommand: mkdir -p .build && sh scripts/version.sh ../../package.json > .build/Version.xcconfig
+configFiles:
+  Debug: .build/Version.xcconfig
+  Release: .build/Version.xcconfig
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -18,11 +22,12 @@ settings:
     CODE_SIGN_STYLE: Manual
     CODE_SIGN_IDENTITY: "-"
     DEVELOPMENT_TEAM: ""
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
 packages:
   MorndoCore:
     path: MorndoCore
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.11.2
   SwiftTerm:
     url: https://github.com/migueldeicaza/SwiftTerm
     exactVersion: 1.99.1
@@ -40,10 +45,12 @@ targets:
     dependencies:
       - package: MorndoCore
         product: MorndoCore
+      - package: Sparkle
+        product: Sparkle
       - package: SwiftTerm
         product: SwiftTerm
     info:
-      path: .build/Info.plist
+      path: .build/Info.plist.in
       properties:
         CFBundleDisplayName: Morndo
         CFBundleShortVersionString: $(MARKETING_VERSION)
@@ -52,15 +59,45 @@ targets:
         LSApplicationCategoryType: public.app-category.productivity
         NSHumanReadableCopyright: Morndo
         NSPrincipalClass: NSApplication
+        SUFeedURL: $(SU_FEED_URL)
+        SUPublicEDKey: $(SU_PUBLIC_ED_KEY)
+        SUEnableAutomaticChecks: true
+        SUAutomaticallyUpdate: true
+        SUScheduledCheckInterval: 21600
+        SURequireSignedFeed: true
+        SUSignedFeedFailureExpirationInterval: 0
+        SUVerifyUpdateBeforeExtraction: true
+        SURequireFeedBundleIdentifier: true
+        SUEnableSystemProfiling: false
         CFBundleURLTypes:
           - CFBundleURLName: com.morndo.link
             CFBundleURLSchemes:
               - morndo
+    preBuildScripts:
+      - name: Stamp bundle version
+        inputFiles:
+          - $(SRCROOT)/../../package.json
+          - $(SRCROOT)/.build/Info.plist.in
+          - $(SRCROOT)/scripts/version.sh
+        outputFiles:
+          - $(DERIVED_FILE_DIR)/Morndo-Info.plist
+        script: |
+          /bin/sh "$SCRIPT_INPUT_FILE_2" "$SCRIPT_INPUT_FILE_0" "$SCRIPT_INPUT_FILE_1" "$SCRIPT_OUTPUT_FILE_0"
     settings:
+      configs:
+        Debug:
+          CODE_SIGN_ENTITLEMENTS: Debug.entitlements
+        Release:
+          CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
       base:
+        INFOPLIST_FILE: $(DERIVED_FILE_DIR)/Morndo-Info.plist
+        SU_FEED_URL: ""
+        SU_PUBLIC_ED_KEY: ""
         PRODUCT_BUNDLE_IDENTIFIER: com.morndo.Morndo
         PRODUCT_NAME: Morndo
         ENABLE_APP_SANDBOX: NO
+        # Xcode omits the runtime flag for ad-hoc signing even with the setting enabled.
+        OTHER_CODE_SIGN_FLAGS: $(inherited) --options=runtime
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_EMIT_LOC_STRINGS: NO
   MorndoTests:

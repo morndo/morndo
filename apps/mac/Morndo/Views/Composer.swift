@@ -134,6 +134,8 @@ struct AddLinkButton: View {
         .accessibilityLabel(words ?? "Add a link")
         .accessibilityIdentifier(id)
         .help("Add a link to the message")
+        // Dismissing the popover keeps the link for the next time it opens.
+        .blocksIdleUpdate(open || !link.isEmpty)
         .popover(isPresented: $open, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Add a link").font(Fonts.sans(Tokens.FontSize.fsUi, weight: 600)).foregroundStyle(Palette.text)
