@@ -6421,6 +6421,10 @@ extension Cockpit {
     struct SidebarLane: Codable, Hashable, Sendable {
         /// Stable identifier for this record.
         var id: LaneId
+        /// Last change in the owner's roster. Added in 1.23.0.
+        var changedAt: Timestamp? = nil
+        /// One line of current work for the owner. Added in 1.23.0.
+        var doing: String? = nil
         /// Fresh for this record.
         var fresh: Bool
         /// Lead name for this record.

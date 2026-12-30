@@ -9622,6 +9622,14 @@ export interface SidebarGroup {
  */
 export interface SidebarLane {
   /**
+   * Last change in the owner's roster. Added in 1.23.0.
+   */
+  changedAt?: Timestamp | null;
+  /**
+   * One line of current work for the owner. Added in 1.23.0.
+   */
+  doing?: string;
+  /**
    * Fresh for this record.
    */
   fresh: boolean;

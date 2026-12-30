@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{LaneId, PinId, Target, TopicId};
+use crate::{LaneId, PinId, Target, Timestamp, TopicId};
 
 use crate::lane::LaneState;
 use crate::present::Present;
@@ -36,6 +36,13 @@ pub enum PinKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SidebarLane {
+    /// Last change in the owner's roster. Added in 1.23.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_at: Option<Timestamp>,
+    /// One line of current work for the owner. Added in 1.23.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub doing: Option<String>,
     /// Fresh for this record.
     pub fresh: bool,
     /// Stable identifier for this record.

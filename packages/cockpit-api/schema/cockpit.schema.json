@@ -12771,6 +12771,21 @@
     "SidebarLane": {
       "description": "Sidebar lane for the cockpit.",
       "properties": {
+        "changedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Last change in the owner's roster. Added in 1.23.0."
+        },
+        "doing": {
+          "description": "One line of current work for the owner. Added in 1.23.0.",
+          "type": "string"
+        },
         "fresh": {
           "description": "Fresh for this record.",
           "type": "boolean"
@@ -15364,5 +15379,5 @@
   },
   "$id": "urn:morndo:cockpit-api:1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-contract-version": "1.22.0"
+  "x-contract-version": "1.23.0"
 }

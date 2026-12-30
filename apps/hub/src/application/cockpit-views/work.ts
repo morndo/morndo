@@ -21,6 +21,7 @@ export function workViews(input: {
   /** A person by id, for the name of a lane's lead and the faces on a topic. */
   people: (id: string) => Person | null;
   roster: () => readonly RosterEntry[];
+  question?: (id: string) => string | undefined;
   sessionOf: (id: string) => SessionLaneListing | null;
   laneOf: (id: string) => LaneIdentity | null;
   conflicted: (id: string) => boolean;
@@ -109,7 +110,7 @@ export function workViews(input: {
       const unplaced = manager ? placed.filter(row => (row.record?.module ?? "dev") === module && row.record?.topic == null).map(row => row.lane) : [];
       return sidebarView(manager ? lanes : [], managerWindow, sessionOf, {
         kindWord: modules[module].kindWord, groups, unplaced, pins: prefs.pins(person, module), pinnable: prefs.pinnable(person, module),
-      });
+      }, input.question);
     },
     history,
     topic,

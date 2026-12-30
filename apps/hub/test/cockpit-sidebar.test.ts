@@ -179,13 +179,13 @@ function slug(id: string): string {
 }
 
 describe("owner sidebar activity", () => {
-  function row(overrides: Partial<RosterEntry>) {
+  function row(overrides: Partial<RosterEntry>, question?: () => string) {
     const lane: RosterEntry = {
       id: workerId("desk.1"), node: "desk", name: "paper", location: "desk", offline: false,
       state: "active", changedAt: 1234, title: "Sort notes", lastMessageAt: null, needsYou: false, waitingOn: null,
       ...overrides,
     };
-    return sidebarView([lane]).managerLanes[0];
+    return sidebarView([lane], "manager", undefined, undefined, question).managerLanes[0];
   }
 
   it.each([
@@ -201,6 +201,13 @@ describe("owner sidebar activity", () => {
 
   it("folds a line break and caps the displayed line at 120 characters", () => {
     expect(row({ title: "Read\n  " + "x".repeat(300) })?.doing).toBe("Read " + "x".repeat(115));
+  });
+
+  it("keeps menu and question identities out of owner text", () => {
+    expect(row({ needsYou: true, waitingOn: "menu:sample" })?.doing).toBeUndefined();
+    const waiting = { needsYou: true, waitingOn: "q:proof" };
+    expect(row(waiting)?.doing).toBeUndefined();
+    expect(row(waiting, () => "Send the draft?")?.doing).toBe("Send the draft?");
   });
 
   it("redacts agent words before clipping", () => {

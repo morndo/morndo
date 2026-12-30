@@ -44,7 +44,8 @@ fn sidebar_activity_round_trips_with_and_without_the_optional_fields() {
         "id": "paper", "fresh": false, "leadName": "You", "state": "ok",
         "stateWord": "working", "title": "Paper"
     });
-    let old: SidebarView = serde_json::from_value(sidebar(json!({"managerLanes": [lane]}))).unwrap();
+    let old: SidebarView =
+        serde_json::from_value(sidebar(json!({"managerLanes": [lane]}))).unwrap();
     assert_eq!(serde_json::to_value(old).unwrap()["managerLanes"][0], lane);
     lane["doing"] = json!("Sorting pages");
     lane["changedAt"] = json!("2026-12-30T09:10:00Z");
