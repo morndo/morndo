@@ -375,3 +375,66 @@ void test("a Drop decision never leaves for Grok", async (t) => {
   assert.equal(r.generations.length, 1);
   assert.ok(!r.requests.includes("relay_send"));
 });
+
+void test("two minute-by-minute days stay under the real Relay action limit", async (t) => {
+  const r = await rig(t, true, Date.parse("2032-02-02T06:30Z") / 1000);
+  const completed: boolean[] = [];
+  const count = () => r.requests.filter((name) => name.startsWith("relay_")).length;
+  const totals: number[] = [];
+  for (let day = 0; day < 2; day++) {
+    const before = count();
+    for (const [offset, length] of [[0, 240], [450, 240]] as const) {
+      await r.freshOwner();
+      for (let minute = 0; minute < length; minute++) {
+        const disconnected = day === 0 && offset === 450 && minute >= 65 && minute < 125;
+        r.disconnect(disconnected);
+        if (!disconnected) await r.waitLease();
+        if (minute === 0 && (day === 0 || offset === 450)) {
+          r.setModel(day === 0 ? { form: free } : { form: null });
+          await r.sendReport();
+        }
+        const tapMinute = offset === 0 ? 10 : 205;
+        if (day === 0 && minute === tapMinute) await r.tap();
+        await r.fastPass();
+        if (day === 0 && minute === tapMinute) {
+          const message = (await r.grok.fetch()).message as Message | undefined | null;
+          completed.push(message?.id === (await r.view()).current + "/question");
+          if (message) {
+            assert.equal((await r.grok.send("answer", answerBody)).status, "accepted");
+            await until("hub did not read the answer", async () => !!(await r.talk())?.answer || false);
+          }
+        }
+        r.advance(60);
+      }
+      if (!offset) r.advance(210 * 60);
+    }
+    totals.push(count() - before);
+    r.advance(750 * 60);
+  }
+  t.diagnostic("asker Relay actions per day: " + totals.join(", "));
+  assert.deepEqual(completed, [true, true], "each approved question, including the 18:25 tap, must reach Grok");
+  assert.ok(totals.every((total) => total < 60), "the asker must use fewer than 60 Relay actions per day");
+  assert.deepEqual(totals, [6, 2]);
+  assert.equal(r.generations.length, 3);
+});
+
+for (const persisted of [false, true]) {
+  void test(`recovers a lost money refusal and a lost list reply (${persisted ? "list written" : "list not written"})`, async (t) => {
+    const r = await rig(t);
+    r.setModel({ form: spending, instead: list });
+    await r.sendReport();
+    r.setHook({
+      name: "/api/agent/relay/submit", when: "after",
+      action: async () => {
+        r.setHook({ name: "/api/agent/relay/submit", when: persisted ? "after" : "before", action: async () => false });
+        return false;
+      },
+    });
+    await r.pass();
+    assert.equal((await r.talk())?.omitted?.reason, "asks_for_money");
+    assert.equal((await r.talk())?.pending?.text, question(list, 1).body.text);
+    assert.equal(r.requests.filter((name) => name === "/api/agent/relay/submit").length, persisted ? 2 : 3);
+    assert.equal(r.generations.length, 1);
+    assert.equal(r.requests.filter((name) => name === "relay_ack").length, 1);
+  });
+}

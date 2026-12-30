@@ -13,6 +13,10 @@ import { type Envelope, type question, report, sha } from "@morndo/relay";
 import { relayKeys, rotateRelayToken } from "../../apps/hub/src/adapters/relay.ts";
 import { Store } from "../../apps/hub/src/adapters/store.ts";
 import { openKeyring } from "../../apps/hub/src/adapters/record-keys.ts";
+import { runPass } from "../../apps/relay-asker/src/pass.ts";
+import { connections } from "../../apps/relay-asker/src/http.ts";
+import { makeModel } from "../../apps/relay-asker/src/model.ts";
+import { settings as readSettings } from "../../apps/relay-asker/src/settings.ts";
 import { AccessService } from "../../apps/hub/src/application/access-service.ts";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -126,7 +130,7 @@ type View = {
 };
 type ModelReply = { form?: unknown; instead?: unknown; stop?: string; raw?: string; silent?: boolean; count?: number; model?: string };
 
-export async function rig(t: TestContext, start = true) {
+export async function rig(t: TestContext, start = true, initialTime = day) {
   assert.ok(existsSync(relayTest), "missing test-clock Relay program");
   assert.ok(existsSync(relayRelease), "missing released Relay program");
   const dir = mkdtempSync(join(tmpdir(), "relay-talk-"));
@@ -145,7 +149,7 @@ export async function rig(t: TestContext, start = true) {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
   const clock = join(dir, "clock");
-  let time = day;
+  let time = initialTime;
   const advance = (seconds: number) => {
     time += seconds;
     writeFileSync(clock + ".next", String(time), { mode: 0o600 });
@@ -203,7 +207,10 @@ export async function rig(t: TestContext, start = true) {
       return new Response(null, { status: 503 });
     });
     const data = await response.text();
-    if (intercept?.when === "after") await intercept.action();
+    if (intercept?.when === "after" && await intercept.action() === false) {
+      res.destroy();
+      return;
+    }
     res.writeHead(response.status, json).end(data);
   });
   cleanup.push(gate.close);
@@ -380,6 +387,20 @@ export async function rig(t: TestContext, start = true) {
     assert.deepEqual(gate.errors, []);
     assert.deepEqual(model.errors, []);
   };
+  // The day-long test uses the same clients and pass without a Node
+  // startup per minute. Hub and Relay are still separate processes.
+  const fastPass = async () => {
+    const config = readSettings(askerEnv);
+    const ask = makeModel(config.modelKey, (input, init) => {
+      const original = new URL(input instanceof Request ? input.url : input);
+      assert.equal(original.origin, "https://api.anthropic.com");
+      return fetch(new URL(original.pathname, model.url), init);
+    });
+    const result = await runPass({ ...connections(config), model: ask, now: () => time * 1000, sleep });
+    assert.deepEqual(gate.errors, []);
+    assert.deepEqual(model.errors, []);
+    return result;
+  };
   async function mcp(name: string, args = {}, key = grokKey) {
     const response = await fetch(relayURL + "/mcp", {
       method: "POST", headers: {
@@ -453,7 +474,7 @@ export async function rig(t: TestContext, start = true) {
     finally { store.close(); }
   };
   return {
-    advance, calls, counts, dir, downloadStart, framed, generations, grok, hubURL, launch, localStart,
+    advance, calls, counts, dir, downloadStart, fastPass, framed, freshOwner, generations, grok, hubURL, launch, localStart,
     mcp, owner, pass, requests, restart, rotate, sendReport, snapshot, stopHub, talk, tap, view, waitLease,
     askerKey: () => askerKey, grokKey: () => grokKey, time: () => time,
     setHook: (value: Hook) => { hook = value; },

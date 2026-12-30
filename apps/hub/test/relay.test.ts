@@ -233,6 +233,7 @@ test("keys are exclusive, private and separate, token rotates and has no owner r
   expect((await asker("submit", { talk, question: free })).status).toBe(200);
   expect(await (await asker("status", { talk })).json()).toEqual({
     state: "waiting",
+    next: "fetch",
   });
   expect((await hub.post("/api/agent/relay/may", { talk, step: "call" })).status).toBe(401);
   const member = await addPerson(hub, {
@@ -250,7 +251,7 @@ test("keys are exclusive, private and separate, token rotates and has no owner r
       (await hub.post("/api/relay/tap", { ...tap, action: "send" }, { authorization: "Bearer " + secret })).status,
     ).toBeGreaterThanOrEqual(400);
   expect((await agent("stop", manager)).status).toBe(200);
-  expect(relay.status(talk)).toEqual({ state: "dropped", reason: "stopped" });
+  expect(relay.status(talk)).toEqual({ state: "dropped", reason: "stopped", next: "nothing" });
   expect((await owner("tap", { ...tap, action: "send" })).status).toBe(409);
   await relay.tick();
   await relay.tick();
@@ -283,7 +284,7 @@ test("stopping survives a failed delivery and a restart, blocks each step and vo
   for (const step of ["fetch", "call", "send"]) expect(relay.may(talk, step)).toBe(false);
   await relay.tick();
   const again = open();
-  expect(again.status(talk)).toEqual({ state: "dropped", reason: "stopped" });
+  expect(again.status(talk)).toEqual({ state: "dropped", reason: "stopped", next: "nothing" });
   await again.tick();
   advance(70);
   await again.tick();
@@ -319,13 +320,13 @@ test("status distinguishes absent, eligible and already charged reports", async 
   await relay.tick();
   const absent = await status();
   expect(absent.status).toBe(200);
-  expect(await absent.json()).toEqual({ state: "none", report: false, called: false });
+  expect(await absent.json()).toEqual({ state: "none", report: false, called: false, next: "nothing" });
   peer.page.rows = [row];
   peer.page.highest = 1;
   await relay.tick();
-  expect(await (await status()).json()).toEqual({ state: "none", report: true, called: false });
+  expect(await (await status()).json()).toEqual({ state: "none", report: true, called: false, next: "fetch" });
   expect(relay.may(talk, "call")).toBe(true);
-  expect(open().status(talk)).toEqual({ state: "none", report: true, called: true });
+  expect(open().status(talk)).toEqual({ state: "none", report: true, called: true, next: "nothing" });
 });
 
 test("a call before the first report read spends nothing", async () => {
@@ -349,7 +350,7 @@ test.each([
   peer.page.rows = [{ ...row, ...change }];
   await relay.tick();
   expect(relay.may(talk, "call")).toBe(false);
-  expect(relay.status(talk)).toEqual({ state: "none", report: false, called: false });
+  expect(relay.status(talk)).toEqual({ state: "none", report: false, called: false, next: "fetch" });
 });
 
 test("each call is charged before returning, across service reconstruction", async () => {
@@ -406,7 +407,7 @@ test("form limits and deadlines apply to our report", async () => {
   expect(pending.text).toContain("Post 1:");
 
   advance(10801);
-  expect(relay.status(talk)).toEqual({ state: "dropped", reason: "expired" });
+  expect(relay.status(talk)).toEqual({ state: "dropped", reason: "expired", next: "nothing" });
 });
 test("changed cursor quarantines the page and requires owner recovery", async () => {
   const { peer, relay, advance } = await setup();
@@ -535,10 +536,10 @@ test("the asker gets a durable refusal before a money request can wait", async (
     );
   const submitted = await agent("submit");
   expect(await submitted.json()).toEqual(denied);
-  expect(await (await agent("status")).json()).toEqual(denied);
+  expect(await (await agent("status")).json()).toEqual({ ...denied, next: "fetch" });
   expect(JSON.stringify(relay.view())).not.toContain(payment);
   expect(JSON.stringify(relay.view())).toContain(omission);
-  expect(open().status(talk)).toEqual(denied);
+  expect(open().status(talk)).toEqual({ ...denied, next: "nothing" });
   expect(() => relay.tap({ ...tap, hash: sha(payment), action: "send" })).toThrow();
 });
 test("a question saved by an earlier build is screened again at signature time", async () => {
@@ -560,7 +561,7 @@ test("a question saved by an earlier build is screened again at signature time",
   });
   expect(send.status).toBe(409);
   expect(await send.json()).toEqual({ error: "asks_for_money" });
-  expect(restarted.status(talk)).toEqual(denied);
+  expect(restarted.status(talk)).toEqual({ ...denied, next: "fetch" });
   expect(JSON.stringify(restarted.view())).not.toContain(payment);
   expect(restarted.submit(talk, list)).toEqual({ state: "waiting" });
 });
@@ -707,7 +708,7 @@ test.each([
   expect(again.view().talks).toHaveLength(1);
   expect(again.view().talks[0]?.question).toBeUndefined();
   expect(again.view().talks[0]?.report?.body).toEqual(body);
-  expect(again.status(talk)).toEqual({ state: "none", report: true, called: false });
+  expect(again.status(talk)).toEqual({ state: "none", report: true, called: false, next: "fetch" });
   expect(again.may(talk, "fetch")).toBe(true);
   expect(afters).toContain(0);
   advance(8 * 3600);
@@ -939,7 +940,7 @@ test("sending alone requires the owner command window", async () => {
   const r = await owner("tap", { ...tap, action: "send" });
   expect(r.status).toBe(403);
   expect(await r.json()).toEqual({ error: "step_up" });
-  expect(relay.status(talk)).toEqual({ state: "waiting" });
+  expect(relay.status(talk)).toEqual({ state: "waiting", next: "fetch" });
   expect((await owner("tap", { ...tap, action: "drop" })).status).toBe(200);
   expect((await owner("stop")).status).toBe(200);
   await relay.idle();
@@ -1177,4 +1178,36 @@ test.each(["normal", "old"])("a timely start seen late belongs to us in %s state
   expect(relay.view()).toMatchObject({ running: true, stop: 2, old: false, recover: scenario === "old" });
   if (scenario === "old") await relay.tick();
   expect(relay.may(talk, "fetch")).toBe(true);
+});
+
+test.each(["grok", "answer"])("work hints follow the Relay rows and retain confirmation by %s", async (by) => {
+  const { relay, peer, open, advance } = await setup();
+  const add = async (event: object) => {
+    const row = ++peer.page.highest;
+    peer.page.rows.push({ ...event, row, mark: mark(row), time: now });
+    await relay.tick();
+  };
+  expect(relay.status(talk).next).toBe("nothing");
+  await relay.tick();
+  expect(relay.status(talk).next).toBe("fetch");
+  await add({ event: "fetched", id: talk + "/report", by: "asker" });
+  expect(relay.status(talk).next).toBe("fetch");
+  await add({ event: "confirmed", id: talk + "/report", by: "grok" });
+  expect(relay.status(talk).next).toBe("fetch");
+  await add({ event: "confirmed", id: talk + "/report", by: "asker" });
+  expect(open().view().talks[0]?.report).toMatchObject({ confirmed: now });
+  expect(relay.status(talk).next).toBe("nothing");
+
+  relay.submit(talk, list);
+  relay.tap({ ...tap, hash: sha(question(list, 1).body.text), action: "send" });
+  expect(relay.status(talk).next).toBe("send");
+  advance(31);
+  expect(relay.status(talk).next).toBe("nothing");
+  await relay.tick();
+  expect(relay.status(talk).next).toBe("send");
+  const parsed = question(list, 1);
+  await add({ event: "message", kind: "question", from: "asker", id: talk + "/question", body: parsed.body, hash: parsed.hash });
+  expect(relay.status(talk).next).toBe("nothing");
+  await add({ event: "confirmed", id: talk + "/question", by });
+  expect(open().view().talks[0]?.question).toMatchObject({ confirmed: now });
 });

@@ -1,6 +1,7 @@
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { report, sha, sign } from "@morndo/relay";
 import { expect, test, vi } from "vitest";
+import { Refused } from "../src/http.ts";
 import { runPass } from "../src/pass.ts";
 
 const talk = "2027-02-01/am";
@@ -9,7 +10,7 @@ const body = { summary: "Grüne Laterne 🪲", posts: [{ url: "https://post.exam
 const form = { class: "free", post: 0, text: "Wie hell war die Laterne?" };
 const delivery = "sample-delivery";
 const unknown = { state: "none", report: false, called: false };
-const ready = { ...unknown, report: true };
+const ready = { ...unknown, report: true, next: "fetch" };
 const ok = { yes: true };
 
 function rig() {
@@ -21,9 +22,8 @@ function rig() {
       : { status: "confirmed", closed: false },
   );
   const model = vi.fn(async (_body: typeof body): Promise<{ question: object; instead?: object }> => ({ question: form }));
-  const sleep = vi.fn(async (ms: number) => { now += ms; });
-  const deps = { hub, relay, model, sleep, now: () => now };
-  return { hub, relay, model, sleep, run: () => runPass(deps), set: (ms: number) => { now = ms; } };
+  const deps = { hub, relay, model, now: () => now };
+  return { hub, relay, model, run: () => runPass(deps), set: (ms: number) => { now = ms; } };
 }
 
 test.each(["2027-02-01T06:29:59Z", "2027-02-01T10:30Z", "2027-07-01T17:00Z"])(
@@ -37,27 +37,24 @@ test.each(["2027-02-01T06:29:59Z", "2027-02-01T10:30Z", "2027-07-01T17:00Z"])(
   },
 );
 
-test("waits for the hub to read the report and hands in before confirming", async () => {
+test("fetches a report the hub has read and hands in before confirming", async () => {
   const r = rig();
-  r.hub.mockResolvedValueOnce(unknown).mockResolvedValueOnce(ok)
-    .mockResolvedValueOnce(unknown).mockResolvedValueOnce(ready)
+  r.hub.mockResolvedValueOnce(ready).mockResolvedValueOnce(ok)
     .mockResolvedValueOnce(ok).mockResolvedValueOnce({ state: "waiting" }).mockResolvedValueOnce(ok);
   expect(await r.run()).toEqual({ talk, step: "ack", code: "confirmed" });
-  expect(r.sleep).toHaveBeenCalledTimes(1);
-  expect(r.sleep.mock.calls[0]?.[0]).toBeGreaterThan(9900);
   expect(r.hub.mock.calls.map(([op, args]) => [op, args])).toEqual([
     ["status", { talk }], ["may", { talk, step: "fetch" }],
-    ["status", { talk }], ["status", { talk }], ["may", { talk, step: "call" }],
+    ["may", { talk, step: "call" }],
     ["submit", { talk, question: form }], ["may", { talk, step: "fetch" }],
   ]);
   expect(r.model).toHaveBeenCalledExactlyOnceWith(body, expect.any(Function));
   expect(r.relay.mock.calls).toEqual([["relay_fetch", {}], ["relay_ack", { delivery }]]);
-  expect(r.hub.mock.invocationCallOrder[5]).toBeLessThan(r.relay.mock.invocationCallOrder[1]!);
+  expect(r.hub.mock.invocationCallOrder[3]).toBeLessThan(r.relay.mock.invocationCallOrder[1]!);
 });
 
 test.each(["waiting", "dropped"])("a %s hand-in only needs confirmation", async (state) => {
   const r = rig();
-  r.hub.mockResolvedValueOnce({ state }).mockResolvedValueOnce(ok).mockResolvedValueOnce(ok);
+  r.hub.mockResolvedValueOnce({ state, next: "fetch" }).mockResolvedValueOnce(ok).mockResolvedValueOnce(ok);
   await r.run();
   expect(r.model).not.toHaveBeenCalled();
   expect(r.relay).toHaveBeenLastCalledWith("relay_ack", { delivery });
@@ -71,27 +68,40 @@ test("approval is forwarded unchanged using its signed form", async () => {
     text: Buffer.from(form.text).toString("base64url"), text_sha256: sha(form.text),
     stop: 1, issued: start / 1000, until: start / 1000 + 100, nonce: randomBytes(16).toString("base64url"),
   }, generateKeyPairSync("ed25519").privateKey);
-  r.hub.mockResolvedValueOnce({ state: "approved", approval }).mockResolvedValueOnce(ok);
+  r.hub.mockResolvedValueOnce({ state: "approved", approval, next: "send" }).mockResolvedValueOnce(ok);
   await r.run();
   expect(r.hub).toHaveBeenLastCalledWith("may", { talk, step: "send" });
   expect(r.relay).toHaveBeenCalledExactlyOnceWith("relay_send", { kind: "question", body: form, approval });
   expect(r.model).not.toHaveBeenCalled();
 });
 
-test("an unread report can wait at most 40 seconds before call permission", async () => {
+test("two days of idle minutes only ask the hub once per pass", async () => {
   const r = rig();
-  r.hub.mockImplementation(async (op, args) =>
-    op === "status" ? unknown : Reflect.get(args, "step") === "fetch" ? ok : { yes: false },
-  );
-  await r.run();
-  expect(r.sleep).toHaveBeenCalledTimes(4);
+  r.hub.mockImplementation(async (op) => op === "status" ? { ...ready, next: "nothing" } : ok);
+  for (let day = 0; day < 2; day++) {
+    for (const [offset, length] of [[0, 240], [450, 240]] as const) {
+      for (let minute = 0; minute < length; minute++) {
+        r.set(start + (day * 1440 + offset + minute) * 60_000);
+        await r.run();
+      }
+    }
+  }
+  expect(r.relay).not.toHaveBeenCalled();
   expect(r.model).not.toHaveBeenCalled();
-  expect(r.relay).toHaveBeenLastCalledWith("relay_ack", { delivery, close: true });
+  expect(r.hub.mock.calls).toEqual(Array.from({ length: 960 }, () => ["status", { talk: expect.any(String) }]));
+});
+
+test("an approved question already read by the hub is not sent again", async () => {
+  const r = rig();
+  r.hub.mockResolvedValueOnce({ state: "approved", next: "nothing" });
+  await r.run();
+  expect(r.hub).toHaveBeenCalledExactlyOnceWith("status", { talk });
+  expect(r.relay).not.toHaveBeenCalled();
 });
 
 test("a broken report is confirmed closed before any call permission", async () => {
   const r = rig();
-  r.hub.mockResolvedValueOnce(unknown).mockResolvedValueOnce(ok).mockResolvedValueOnce(ok);
+  r.hub.mockResolvedValueOnce({ ...unknown, next: "fetch" }).mockResolvedValueOnce(ok).mockResolvedValueOnce(ok);
   r.relay.mockResolvedValueOnce({ message: { id: talk + "/report", kind: "report", from: "grok", delivery, body: {} } });
   await r.run();
   expect(r.hub.mock.calls.flatMap(([, arg]) => Reflect.get(arg, "step"))).not.toContain("call");
@@ -108,6 +118,7 @@ test("retries only an unanswered submission and preserves its form", async () =>
   );
   expect(r.model).toHaveBeenCalledTimes(1);
   expect(r.relay).toHaveBeenCalledTimes(1);
+  expect(r.hub.mock.calls.filter(([op]) => op === "status")).toHaveLength(5);
 });
 
 test("no hub answer at the first permission prevents fetch", async () => {
@@ -128,7 +139,7 @@ test.each(["asks_for_money", "owner", undefined])(
       if (op === "status") return ready;
       if (op !== "submit") return ok;
       if (++sent === 1) return reason ? { state: "dropped", reason } : { state: "waiting" };
-      return undefined;
+      return { state: "waiting" };
     });
     await r.run();
     expect(r.hub.mock.calls.filter(([op]) => op === "submit")).toEqual([
@@ -138,3 +149,30 @@ test.each(["asks_for_money", "owner", undefined])(
     expect(r.model).toHaveBeenCalledTimes(1);
   },
 );
+
+test.each([false, true])("a lost refusal recovers the list and reads its lost receipt (409: %s)", async (conflict) => {
+  const r = rig();
+  const instead = { class: "list", table: 1, item: 3, post: 1 };
+  const omitted = { state: "dropped", reason: "asks_for_money", next: "fetch" };
+  let reads = 0;
+  let submissions = 0;
+  r.model.mockResolvedValue({ question: form, instead });
+  r.hub.mockImplementation(async (op) => {
+    if (op === "status") {
+      reads++;
+      if (reads <= 1 + Number(conflict)) return ready;
+      if (reads === 2 + Number(conflict)) return omitted;
+      return { state: "waiting", next: "fetch" };
+    }
+    if (op !== "submit") return ok;
+    submissions++;
+    if (conflict && submissions === 2) throw Object.assign(new Refused(), { status: 409 });
+    return undefined;
+  });
+  await r.run();
+  expect(r.hub.mock.calls.filter(([op]) => op === "submit").map(([, args]) => args)).toEqual(
+    [...Array.from({ length: 1 + Number(conflict) }, () => ({ talk, question: form })), { talk, question: instead }],
+  );
+  expect(r.relay).toHaveBeenLastCalledWith("relay_ack", { delivery });
+  expect(r.model).toHaveBeenCalledTimes(1);
+});
