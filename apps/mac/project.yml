@@ -18,7 +18,8 @@ settings:
     # No target declares App Intents.
     LM_SKIP_METADATA_EXTRACTION: YES
     MACOSX_DEPLOYMENT_TARGET: "26.0"
-    ENABLE_HARDENED_RUNTIME: YES
+    # Signed by nobody, a hardened app refuses to load Sparkle. scripts/release.sh signs releases with it on.
+    ENABLE_HARDENED_RUNTIME: NO
     CODE_SIGN_STYLE: Manual
     CODE_SIGN_IDENTITY: "-"
     DEVELOPMENT_TEAM: ""
