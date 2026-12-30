@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BriefDecision, DecisionQueueView, DecisionState, DecisionView, Event } from "@morndo/cockpit-api";
-import { briefPictures, briefSections, isTaskBrief, readableBlocks, stripInlineMarkdown, TAKE_BACK_NOT_TOLD, type Ask } from "@morndo/domain";
+import { briefPictures, briefSections, cardOf, isTaskBrief, readableBlocks, stripInlineMarkdown, TAKE_BACK_NOT_TOLD, type Ask } from "@morndo/domain";
 import type { EscalationService, EscalationView } from "../escalation-service.ts";
 import { cockpitLaneId, stamp } from "./common.ts";
 import { laterOffers } from "@morndo/cockpit-api";
@@ -110,7 +110,9 @@ function decisionView(open: readonly EscalationView[], index: number, ask: Escal
     sections: details && details !== context?.trim() ? [{ title: "Details", text: details }] : [],
   };
   const due = ask.deadline === null ? "No deadline" : `Due ${dueWords.format(ask.deadline)} UTC`;
-  const numbers = ask.brief && !isTaskBrief(ask.brief) ? ask.brief.numbers ?? [] : [];
+  const brief = ask.brief && !isTaskBrief(ask.brief) ? ask.brief : null;
+  const numbers = brief?.numbers ?? [];
+  const { quickAnswers } = cardOf({ ...ask, brief });
   return {
     ...card, ...detail, ...(index >= 0 ? laterOffers(ask, now, zone) : {}), shortTitle: card.title, state: decisionState(ask),
     canDecide: card.canDecide && ask.decision === null, doneNote: answerNote(ask),
@@ -120,7 +122,8 @@ function decisionView(open: readonly EscalationView[], index: number, ask: Escal
     contextLine: `${card.topicName} · ${due}`,
     // The cockpit shows no notice of its own: this one goes where the decision's bar is read.
     ifNoAnswer: ask.notice === TAKE_BACK_NOT_TOLD ? [ask.notice, ask.ifNoAnswer].filter(Boolean).join(" ") : ask.ifNoAnswer,
-    approveLabel: recommendedOption(ask)?.label ?? "", options: choices(ask), canUndo: ask.canUndo === true,
+    approveLabel: quickAnswers.length ? recommendedOption(ask)?.label ?? "" : "",
+    options: choices(ask), canUndo: ask.canUndo === true,
     goalChange: null, release: null, changeRequest: null, provenance: null,
     numbers: numbers.map(({ label, value, checkedBy, where }) => ({
       label: numberText(label), value: numberText(value),
