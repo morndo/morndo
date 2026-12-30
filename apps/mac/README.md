@@ -336,7 +336,7 @@ commands are clear. Restart to Update asks for confirmation if you have unsent
 text or a command is still waiting for a reply.
 
 The feed URL and public key default to empty. Debug and test launches skip the
-updater and its menu item. Local Xcode builds use the hardened runtime with library validation
+updater and its menu item. Local Release builds use the hardened runtime with library validation
 disabled so the ad-hoc app can load Sparkle. Published builds use Developer ID signing with the hardened
 runtime and library validation enabled.
 
