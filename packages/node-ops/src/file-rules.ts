@@ -149,9 +149,11 @@ export function confine(path: string, opts: { home: string; dataDir: string; roo
   return j.ok ? { ok: true, real: j.real, size: j.size } : j;
 }
 
-// confine()'s rules, plus the identity (st_dev, st_ino) of the file they judged, so openConfined can prove the handle it
-// opens is that same file (CERT FIO05-C: "The st_ino and st_dev fields, taken together, uniquely identify the file").
-function judge(path: string, opts: { home: string; dataDir: string; roots?: string[]; deny?: DenyConfig }): { ok: true; real: string; size: number; dev: number; ino: number } | Refusal {
+type FileRules = { home: string; dataDir: string; roots?: string[]; deny?: DenyConfig };
+type OpenRules = FileRules & { exactPath?: boolean; maxBytes?: number };
+
+// Include the file's identity (st_dev, st_ino) so openConfined can verify the handle it opens.
+function judge(path: string, opts: OpenRules): { ok: true; real: string; size: number; dev: number; ino: number } | Refusal {
   if (!isAbsolute(path)) return { ok: false, reason: "denied" };
   const deny = resolvedRoots(denyRoots(opts.home, opts.dataDir, opts.deny));
   const asked = normalize(path);                                      // "a/../.ssh" judged as ".ssh", before the disk
@@ -159,12 +161,16 @@ function judge(path: string, opts: { home: string; dataDir: string; roots?: stri
   if (deniedBy(asked, deny)) return { ok: false, reason: "denied" };
   let real: string;
   let st: Stats;
-  try { real = realpathSync.native(path); st = statSync(real); } catch { return { ok: false, reason: "missing" }; }
+  try {
+    real = realpathSync.native(path);
+    if (opts.exactPath && real !== asked) return { ok: false, reason: "denied" };
+    st = statSync(real);
+  } catch { return { ok: false, reason: "missing" }; }
   if (!st.isFile()) return { ok: false, reason: "not_file" };
   if (SECRET_NAME.test(basename(real))) return { ok: false, reason: "secret" };
   if (deniedBy(real, deny)) return { ok: false, reason: "denied" };
   if (opts.roots && !deniedBy(real, resolvedRoots(opts.roots))) return { ok: false, reason: "denied" };
-  if (st.size > MAX_FILE_BYTES) return { ok: false, reason: "too_large" };
+  if (st.size > Math.min(opts.maxBytes ?? MAX_FILE_BYTES, MAX_FILE_BYTES)) return { ok: false, reason: "too_large" };
   return { ok: true, real, size: st.size, dev: st.dev, ino: st.ino };
 }
 
@@ -185,8 +191,10 @@ const O_NOFOLLOW_ANY = 0x20000000;
 // path of the open file (openedAt) catches one swapped in before that stat too. Elsewhere that one window remains: a
 // parent swapped for a link between confine()'s realpath and its stat (the stat already follows the link, so the
 // identity judged is the link target's and the dev/ino check agrees with the open).
-function openResolved(real: string): Promise<FileHandle> {
-  return process.platform === "darwin" ? open(real, constants.O_RDONLY | O_NOFOLLOW_ANY) : openNoFollow(real);
+function openResolved(real: string, exactPath: boolean): Promise<FileHandle> {
+  const noFollow = process.platform === "darwin" ? O_NOFOLLOW_ANY : constants.O_NOFOLLOW;
+  // A file swapped for a pipe after the stat must never hold a background scan.
+  return open(real, constants.O_RDONLY | noFollow | (exactPath ? constants.O_NONBLOCK : 0));
 }
 
 // Linux: the path the kernel opened. /proc/self/fd/<fd> "is a symbolic link to the actual file" (proc_pid_fd(5)), so an
@@ -199,20 +207,21 @@ function openedAt(fh: FileHandle): string | null {
 // confine(), then the file opened with openNoFollow and checked again on the open file (a regular file, at most
 // MAX_FILE_BYTES): something swapped in after confine() looked is refused, never read. Every read a node does for
 // someone else goes through here; the caller reads from `fh` and closes it.
-export async function openConfined(path: string, opts: { home: string; dataDir: string; roots?: string[]; deny?: DenyConfig }):
+export async function openConfined(path: string, opts: OpenRules):
   Promise<{ ok: true; fh: FileHandle; real: string; size: number } | Refusal> {
   const c = judge(path, opts);
   if (!c.ok) return c;
   let fh: FileHandle;
-  try { fh = await openResolved(c.real); }
+  try { fh = await openResolved(c.real, opts.exactPath === true); }
   catch (e) { return { ok: false, reason: (e as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "denied" }; }   // ELOOP: a link now
-  const st = await fh.stat();
+  const st = await fh.stat().catch(() => null);
+  if (!st) { await fh.close(); return { ok: false, reason: "denied" }; }
   if (st.dev !== c.dev || st.ino !== c.ino) { await fh.close(); return { ok: false, reason: "denied" }; }   // a parent swapped between check and open
   if (process.platform === "linux") {                       // fails closed: another path, an unlinked file, no /proc
     const at = openedAt(fh);
     if (at === null || at !== c.real || at.endsWith(" (deleted)")) { await fh.close(); return { ok: false, reason: "denied" }; }
   }
-  const reason = !st.isFile() ? "not_file" : st.size > MAX_FILE_BYTES ? "too_large" : null;
+  const reason = !st.isFile() ? "not_file" : st.size > Math.min(opts.maxBytes ?? MAX_FILE_BYTES, MAX_FILE_BYTES) ? "too_large" : null;
   if (reason) { await fh.close(); return { ok: false, reason }; }
   return { ok: true, fh, real: c.real, size: st.size };
 }

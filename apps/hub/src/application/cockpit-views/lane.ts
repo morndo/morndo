@@ -1,5 +1,6 @@
-import type { LaneSession, LaneView } from "@morndo/cockpit-api";
+import type { LaneSession, LaneView, Step } from "@morndo/cockpit-api";
 import { OWNER_ID, type Person, type RosterEntry } from "@morndo/domain";
+import type { PaneRun } from "@morndo/protocol";
 import type { LaneLead, LaneRecords } from "../lane-records.ts";
 import type { SessionLaneListing } from "../ports.ts";
 import { leadForEngine, leadOf, managerActor, memberActor, owner } from "./actors.ts";
@@ -23,18 +24,57 @@ export function laneLead(
   return leadOf(session, ownerName, self);
 }
 
+function runSteps(run: PaneRun): Step[] {
+  const kinds = { todo: "todo", running: "now", done: "ok", failed: "todo" } as const;
+  const steps: Step[] = run.steps.map(step => ({
+    kind: kinds[step.state],
+    text: step.state === "failed" ? `${step.name} — failed: ${step.note}` : step.name,
+    who: "",
+    doneAt: null,
+  }));
+  const review = run.review;
+  if (review) {
+    const serious = review.p0 + review.p1;
+    const findings = serious === 0 ? "nothing serious open" : `${serious} serious finding${serious === 1 ? "" : "s"} open`;
+    const rounds = `${review.rounds} round${review.rounds === 1 ? "" : "s"}`;
+    steps.push({ kind: serious === 0 ? "ok" : "todo", text: `Fresh review: ${rounds}, ${findings}`, who: "", doneAt: serious === 0 ? stamp(Date.parse(review.at)) : null });
+  }
+  for (const check of run.checks) {
+    if (check.kind !== "probe") steps.push({ kind: "ok", text: `Checked: ${check.text}`, who: check.result, doneAt: stamp(Date.parse(check.at)) });
+  }
+  return steps;
+}
+
+function runWords(run: PaneRun | undefined, waiting: boolean): Pick<LaneView, "standing" | "doneNote"> {
+  const finished = run?.finished;
+  const running = run?.steps.find(step => step.state === "running");
+  const headline = finished ? "Finished" : running?.name ?? "";
+  const note = finished ? "" : running?.note ?? "";
+  const wait = waiting && (finished || running) ? "Waiting for the owner." : "";
+  const reviewed = finished && run?.review?.head === finished.head && /^[\da-f]{7,64}$/i.test(finished.head)
+    ? ` Reviewed at ${finished.head.slice(0, 7)}.` : "";
+  return {
+    standing: { headline, detail: [note, wait].filter(Boolean).join(" ") },
+    doneNote: finished ? ["Done.", finished.text].filter(Boolean).join(" ") + reviewed : "",
+  };
+}
+
 // Agent-led sessions still need an owner's answer when they wait on a person.
 export function laneView(
   lane: RosterEntry, ownerName: string, session: SessionLaneListing | null = null,
-  placement: { topicId: string | null; manager: boolean; record?: ReturnType<LaneRecords["view"]>; people?: (id: string) => Person | null; viewer?: string } = { topicId: null, manager: false },
+  placement: { topicId: string | null; manager: boolean; run?: PaneRun; record?: ReturnType<LaneRecords["view"]>; people?: (id: string) => Person | null; viewer?: string } = { topicId: null, manager: false },
 ): LaneView {
   const { record } = placement;
+  const run = session === null ? placement.run : undefined;
+  const waiting = run !== undefined && (run.waiting > 0 || lane.needsYou);
+  const state = waiting ? { ...lane, needsYou: true } : lane;
+  const ownerActor = () => owner(ownerName, (placement.viewer ?? OWNER_ID) === OWNER_ID);
   const lead = placement.manager ? managerActor() : laneLead(session, ownerName, record?.lead, placement.people, placement.viewer);
   return {
     id: cockpitLaneId(lane.id),
     title: lane.name,
-    state: laneState(lane),
-    stateWord: stateWord(lane),
+    state: laneState(state),
+    stateWord: stateWord(state),
     lead,
     leadName: lead.shortName,
     session: session === null ? null : laneSession(session),
@@ -45,7 +85,8 @@ export function laneView(
     scheduleId: null,
     attachment: null,
     tries: null,
-    waitsFor: session !== null && (lane.needsYou || session.state === "waiting") ? (lead.kind === "person" ? lead : owner(ownerName, (placement.viewer ?? OWNER_ID) === OWNER_ID)) : null,
+    waitsFor: waiting ? ownerActor()
+      : session !== null && (lane.needsYou || session.state === "waiting") ? (lead.kind === "person" ? lead : ownerActor()) : null,
     handover: null,
     reminder: null,
     after: null,
@@ -63,17 +104,16 @@ export function laneView(
     yours: null,
     waitsOnResource: null,
     acts: [],
-    steps: [],
+    steps: run ? runSteps(run) : [],
     checks: [],
     crew: [],
     made: [],
     thumbs: [],
     asked: record?.asked ?? "",
-    doneNote: "",
+    ...runWords(run, waiting),
     status: "",
     chain: false,
     fresh: false,
-    standing: { headline: "", detail: "" },
     askedMeta: { source: record?.source === "cockpit" ? "Cockpit" : "", note: null },
     openedAt: stamp(record?.filedAt ?? lane.changedAt),
   };

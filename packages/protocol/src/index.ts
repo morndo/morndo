@@ -11,6 +11,7 @@ export * from "./http.ts";
 export * from "./push.ts";
 export * from "./worker-id.ts";
 export * from "./fleet.ts";
+export * from "./pane-run.ts";
 export * from "./lane-status.ts";
 export * from "./redact.ts";
 export * from "./manager-mark.ts";

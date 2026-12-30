@@ -26,6 +26,8 @@ import { killOnce, wallClock, type TestHooks } from "../test-hooks.ts";
 import { DoneKeys } from "./done-keys.ts";
 import { OpExecutor } from "./executor.ts";
 import { Inventory } from "./inventory.ts";
+import { nodeOpener } from "./node-files.ts";
+import { RUN_SUMMARY_BYTES, RunSummaries } from "./run-summary.ts";
 import type { LaneWaits } from "./lane-ops.ts";
 import type { GuardInput } from "./pane-ops.ts";
 import { jobOps, type JobControl } from "./job-ops.ts";
@@ -81,9 +83,13 @@ export function createOpsRuntime(o: RuntimeOptions): OpsRuntime {
   const registry = combineSessions(nodeSessions(config.home), engines, panePids);
   // topic and lastPrompt (RECONCILIATION.md ruling 13): each session's transcript, found through the same registry.
   const titles = new TranscriptTitles(sessionId => registry.transcriptPath(sessionId));
+  const runs = new RunSummaries(nodeOpener({
+    home: config.home, stateDir: paths.stateDir, configDir: paths.configDir, strict: { exactPath: true, maxBytes: RUN_SUMMARY_BYTES },
+    ...(config.policy.fileRoots ? { fileRoots: config.policy.fileRoots } : {}),
+  }));
   const inventory = new Inventory({
     node: config.node, watched: watchedSessions(config.policy), socket: config.policy.tmuxSocket,
-    sessions: panes => registry.byPane(panes), stamp: stampServer, titles: sessionId => titles.read(sessionId),
+    sessions: panes => registry.byPane(panes), stamp: stampServer, runs, titles: sessionId => titles.read(sessionId),
   });
   const doneKeys = new DoneKeys(o.db, Date.now, { disabled: hooks.noDoneKeys === true, ...(o.walSync ? { walSync: o.walSync } : {}) });
   const inbox = new UploadInbox({ dir: paths.inboxDir, ...(o.room ? { room: o.room } : {}) });

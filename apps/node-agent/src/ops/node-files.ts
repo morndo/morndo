@@ -31,12 +31,17 @@ async function openInbox(path: string, inboxDir: string): Promise<Opened | null>
   return { ok: true, fh, real, size: st.size };
 }
 
-export function nodeOpener(o: { home: string; stateDir: string; configDir: string; inboxDir?: string; fileRoots?: string[] }): (path: string) => Promise<Opened> {
+type NodeFileRules = { home: string; stateDir: string; configDir: string; fileRoots?: string[] } &
+  ({ inboxDir?: string; strict?: never } | { inboxDir?: never; strict: { exactPath: true; maxBytes: number } });
+
+export function nodeOpener(o: NodeFileRules): (path: string) => Promise<Opened> {
   const inConfig = (p: string) => p === o.configDir || p.startsWith(o.configDir + sep);
   return async path => {
     if (inConfig(path)) return { ok: false, reason: "denied" };
     if (o.inboxDir) { const inbox = await openInbox(path, o.inboxDir); if (inbox) return inbox; }
-    const c = await openConfined(path, { home: o.home, dataDir: o.stateDir, deny: denyConfigFromEnv(process.env), ...(o.fileRoots ? { roots: o.fileRoots } : {}) });
+    const c = await openConfined(path, { home: o.home, dataDir: o.stateDir, deny: denyConfigFromEnv(process.env),
+      ...(o.fileRoots ? { roots: o.fileRoots } : {}), ...o.strict,
+    });
     if (c.ok && inConfig(c.real)) { await c.fh.close(); return { ok: false, reason: "denied" }; }
     return c;
   };

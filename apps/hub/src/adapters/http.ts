@@ -1819,7 +1819,9 @@ export function startHttp(p: {
     const lane = cockpitLane(id);
     if (!lane) return null;
     const record = officeViews.placeable(lane.entry) ? work.lanes.view(lane.entry) : undefined;
+    const run = observation.runOf(lane.entry.id);
     return laneView(lane.entry, ownerToOthers, lane.session, {
+      ...(run ? { run } : {}),
       topicId: record?.topicId ?? null, manager: lane.entry.name === config.managerWindow, ...(record && { record }), people: personId => p.store.person(personId), viewer,
     });
   }
