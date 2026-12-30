@@ -125,7 +125,10 @@ test("a full hostile talk writes only relay tables and emits no payload to logs"
   expect((await owner("tap", { ...tap, action: "send" })).status).toBe(200);
   const approval = relay.status(talk).approval!;
   const signed = parse("relay-approve/1", approval, peer.work.publicKey);
-  expect(signed).toMatchObject({ text_sha256: tap.hash, report: row.hash, stop: "1", until: String(now + 7200) });
+  const asker = relay.rotate();
+  const status = await hub.post("/api/agent/relay/status", { talk }, { authorization: "Bearer " + asker });
+  expect(((await status.json()) as { approval: Envelope }).approval).toEqual(approval);
+  expect(signed).toMatchObject({ text_sha256: tap.hash, report: row.hash, stop: "1", until: String(now + 10800) });
   peer.page.highest = 4;
   const q = question(free, 1);
   const a = answer({ text: hostile });
@@ -147,14 +150,14 @@ test("a full hostile talk writes only relay tables and emits no payload to logs"
   expect(relay.view().talks[0]).toMatchObject({ answer: { body: a.body }, question: { fetched: now } });
   expect((await owner("rate", { talk, useful: true })).status).toBe(200);
   expect(snapshot()).toEqual(before);
-  for (const secret of [hostile, approval.document, approval.signature])
+  for (const secret of [hostile, approval.document, approval.signature, asker])
     expect(JSON.stringify([logs.mock.calls, out.mock.calls])).not.toContain(secret);
 });
 test("relay imports only its own application code", () => {
   for (const layer of ["application", "adapters"]) {
     const source = readFileSync(new URL("../src/" + layer + "/relay.ts", import.meta.url), "utf8");
     for (const m of source.matchAll(/(?:from\s*|import\s*\(?\s*)["']([^"']+)/g))
-      expect(m[1]).toMatch(/^(node:|@morndo\/relay$|better-sqlite3$|\.\.\/application\/relay.ts$)/);
+      expect(m[1]).toMatch(/^(node:(?:crypto|fs|path)$|@morndo\/relay$|better-sqlite3$|\.\.\/application\/relay.ts$)/);
   }
 });
 test("keys are exclusive, private and separate, token rotates and has no owner rights", async () => {
@@ -176,6 +179,11 @@ test("keys are exclusive, private and separate, token rotates and has no owner r
   expect((await agent("may", old)).status).toBe(401);
   expect((await agent("may")).status).toBe(200);
   expect((await agent("stop")).status).toBeGreaterThanOrEqual(400);
+  const asker = (op: string, payload: unknown) =>
+    hub.post("/api/agent/relay/" + op, payload, { authorization: "Bearer " + token });
+  expect((await asker("submit", { talk, question: free })).status).toBe(200);
+  expect(await (await asker("status", { talk })).json()).toEqual({ state: "waiting" });
+  expect((await hub.post("/api/agent/relay/may", { talk, step: "call" })).status).toBe(401);
   const member = await addPerson(hub, {
     id: "p-eeeeeeeee111",
     name: "Sample Reader",
@@ -191,9 +199,16 @@ test("keys are exclusive, private and separate, token rotates and has no owner r
       (await hub.post("/api/relay/tap", { ...tap, action: "send" }, { authorization: "Bearer " + secret })).status,
     ).toBeGreaterThanOrEqual(400);
   expect((await agent("stop", manager)).status).toBe(200);
+  expect(relay.status(talk)).toEqual({ state: "dropped", reason: "stopped" });
+  expect((await owner("tap", { ...tap, action: "send" })).status).toBe(409);
+  await relay.tick();
   await relay.tick();
   expect((await owner("start", { stop: 1 })).status).toBe(409);
-  expect((await owner("start", { stop: 2 })).status).toBe(200);
+  expect((await hub.post("/api/relay/start", { stop: 2 })).status).toBe(401);
+  const reply = await owner("start", { stop: 2 });
+  expect(reply.status).toBe(200);
+  const start = parse("relay-start/1", (await reply.json()) as Envelope, peer.stop.publicKey);
+  expect(Number(start.until) - Number(start.issued)).toBe(600);
   advance(601);
   expect((await owner("start", { stop: 2 })).status).toBe(403);
   expect(peer.page.state).toBe("closed");
@@ -248,11 +263,15 @@ test("each call is charged before returning, across service reconstruction", asy
   const { relay, open, peer, advance } = await setup();
   await relay.tick();
   expect(relay.may(talk, "call")).toBe(true);
-  expect(open().may(talk, "call")).toBe(false);
+  const restarted = open();
+  await restarted.tick();
+  expect(restarted.may(talk, "call")).toBe(false);
   advance(8 * 3600);
   await relay.tick();
   expect(relay.may(talk.replace("am", "pm"), "call")).toBe(true);
-  advance(86400);
+  expect(hub.store.db.prepare("SELECT count(*) FROM relay_calls").pluck().get()).toBe(2);
+  expect(relay.may(talk.replace("am", "pm"), "call")).toBe(false);
+  advance(16 * 3600);
   await relay.tick();
   expect(relay.may("2027-02-02/am", "call")).toBe(true);
   expect(peer.calls).toContain("read");
@@ -269,7 +288,7 @@ test.each(["drop", "send"])("stale taps fail, %s wins once", async (action) => {
       async (choice) => (await owner("tap", { ...tap, action: choice })).status,
     ),
   );
-  expect(statuses.sort()).toEqual([200, 409]);
+  expect(statuses.sort((a, b) => a - b)).toEqual([200, 409]);
   expect(() => relay.tap({ ...tap, action })).toThrow();
 });
 test("form limits and deadlines apply to our report", async () => {
@@ -283,8 +302,10 @@ test("form limits and deadlines apply to our report", async () => {
   ])
     expect(() => relay.submit(talk, invalid)).toThrow();
   relay.submit(talk, list);
-  expect(relay.view().talks[0]?.pending?.text).toContain("Post 1:");
-  advance(7201);
+  const pending = relay.view().talks[0]!.pending!;
+  expect(pending.text).toContain("Post 1:");
+
+  advance(10801);
   expect(relay.status(talk)).toEqual({ state: "dropped", reason: "expired" });
 });
 test("changed cursor quarantines the page and requires owner recovery", async () => {
@@ -299,6 +320,25 @@ test("changed cursor quarantines the page and requires owner recovery", async ()
   advance(60);
   await relay.tick();
   expect(peer.calls.filter((c) => c === "lease")).toHaveLength(2);
+  expect(() => relay.start(1)).toThrow();
+  peer.page.state = "closed";
+  peer.page.stop = 6;
+  peer.reply.mockResolvedValueOnce({ ...peer.page, after_mark: null });
+  await relay.tick();
+  relay.stop("owner");
+  await relay.tick();
+  expect(peer.calls.at(-1)).toBe("stop 7");
+  await relay.tick();
+  relay.start(7);
+  peer.page.state = "open";
+  peer.page.highest = 2;
+  peer.page.rows.push({ ...row, id: talk + "/question", row: 2, mark: mark(2) });
+  await relay.tick();
+  await relay.tick();
+  expect(relay.view()).toMatchObject({ old: false, cursor: 2, stop: 7 });
+  expect(relay.view().talks[0]?.question).toBeUndefined();
+  expect(relay.may(talk, "fetch")).toBe(true);
+  relay.stop("owner");
   expect(relay.may(talk, "fetch")).toBe(false);
 });
 test("hostile pages leave the saved report intact and never sustain leases", async () => {
@@ -335,6 +375,26 @@ test("bad bodies are unreadable and the next read works", async () => {
   peer.page.rows.push({ row: 2, time: now, mark: mark(2), event: "unknown" });
   await relay.tick();
   expect(relay.view().cursor).toBe(2);
+  advance(90 * 86400 + 60);
+  expect(relay.view().talks).toEqual([]);
+});
+test("a late report remains visible but cannot receive a question", async () => {
+  const { peer, relay, advance } = await setup();
+  advance(1801);
+  peer.page.rows = [{ ...row, time: now + 1801 }];
+  await relay.tick();
+  expect(relay.view().talks[0]?.report?.body).toEqual(body);
+  expect(relay.may(talk, "call")).toBe(false);
+  expect(() => relay.submit(talk, free)).toThrow();
+});
+test("a lease follows a complete page and never an intermediate page", async () => {
+  const { relay, peer } = await setup();
+  peer.page.highest = 2;
+  await relay.tick();
+  expect(peer.calls).toEqual(["read"]);
+  peer.page.rows.push({ time: now, row: 2, mark: mark(2), event: "unknown" });
+  await relay.tick();
+  expect(peer.calls).toEqual(["read", "read", "lease"]);
 });
 test("wire rejects malformed, oversize and slow replies", async () => {
   const fakeFetch = vi.fn<typeof fetch>();

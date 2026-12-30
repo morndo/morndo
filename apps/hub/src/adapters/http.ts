@@ -274,6 +274,8 @@ export function healthDetail(opts: { remoteAddress: string | undefined; proxyLog
 }
 
 export function startHttp(p: {
+  relay?: import("../application/relay.ts").Relay | null;
+  relayAgents?: AgentAccess;
   config: Config; identity: HubIdentity; access: AccessService; observation: ObservationService; steering: SteeringService; escalations: EscalationService;
   remote: RemoteService; store: Store; files?: Files | null; inbox?: Inbox | null; limits?: Limits; now?: () => number; heartbeatMs?: number; cockpitPingMs?: number;
   reading?: ReadingService | null;
@@ -1032,6 +1034,33 @@ export function startHttp(p: {
 
   async function api(req: IncomingMessage, res: ServerResponse, path: string) {
     const method = req.method ?? "GET";
+    if (path.startsWith("/api/agent/relay/")) {
+
+      const relay = p.relay;
+      if (!relay || method !== "POST") return json(res, 404, { error: "not_found" });
+      if (path === "/api/agent/relay/stop" && p.relayAgents) {
+        const who = agentCaller(req, res, p.relayAgents, true);
+        if (!who) return;
+        relay.stop("manager");
+        void relay.tick();
+        return json(res, 200, { ok: true });
+      }
+      limited(buckets.agentRefusals.peek(callerOf(req)));
+      if (req.headers.cookie || !relay.accepts(agentBearer(req) ?? "")) {
+        limited(buckets.agentRefusals.take(callerOf(req)));
+        return json(res, 401, { error: "unknown_token" });
+      }
+      limited(buckets.agentCalls.take("relay-asker"));
+      const body = await readJson(req, 8192);
+      if (typeof body.talk !== "string") return json(res, 400, { error: "bad_request" });
+      try {
+        if (path === "/api/agent/relay/may" && typeof body.step === "string")
+          return json(res, 200, { yes: relay.may(body.talk, body.step) });
+        if (path === "/api/agent/relay/submit") return json(res, 200, relay.submit(body.talk, body.question));
+        if (path === "/api/agent/relay/status") return json(res, 200, relay.status(body.talk));
+      } catch { return json(res, 409, { error: "refused" }); }
+      return json(res, 404, {error:"not_found"});
+    }
     if (path.startsWith("/api/agent/")) return agentApi(req, res, path);
     // Reads stay ahead of the Origin rule: the Mac app sends no Origin. A cookie write is checked inside
     // handleCockpit. Errors here are ApiError, so they never fall through to the web's `{error}` body.
@@ -1193,6 +1222,29 @@ export function startHttp(p: {
     }
 
     if (!a) return json(res, 401, { error: "signed_out" }, { "Set-Cookie": clearCookie });
+    if (p.relay && (path === "/api/relay" || path.startsWith("/api/relay/"))) {
+      if (a.person !== OWNER_ID || req.headers.authorization) return json(res, 403, {error:"forbidden"});
+      if (method === "GET" && path === "/api/relay") return json(res, 200, p.relay.view(), {}, path);
+      if (method !== "POST") return json(res, 404, {error:"not_found"});
+      if (path !== "/api/relay/stop") limited(buckets.commands.take(a.endpoint.id));
+      const body = await readJson(req, 2048);
+      try {
+        if (path === "/api/relay/stop") {
+          p.relay.stop("owner");
+          void p.relay.tick();
+        } else if (path === "/api/relay/start") {
+          if (!mayCommand(a.session, clock(), access.policy()) || clock() < a.session.verifiedAt ||
+              clock() - a.session.verifiedAt >= CONTROL_FRESHNESS_MS)
+            return json(res,403,{error:"step_up"});
+          return json(res, 200, p.relay.start(body.stop));
+        } else if (path === "/api/relay/tap") p.relay.tap(body);
+        else if (path === "/api/relay/rate" && typeof body.talk === "string") p.relay.rate(body.talk,body.useful);
+        else return json(res,404,{error:"not_found"});
+        return json(res,200,{ok:true});
+      } catch {
+        return json(res, 409, { error: path === "/api/relay/tap" ? "already_answered" : "state_changed" });
+      }
+    }
     if (path === "/api/me" && method === "GET") {
       const person = selfActor(a.person);
       if (!person) return json(res, 401, { error: "signed_out" }, { "Set-Cookie": clearCookie });
@@ -1210,6 +1262,7 @@ export function startHttp(p: {
         desktop: remote.desktop() !== null,
         // The links follow the probe, not merely whether MORNDO_ENGINES is set: a missing or too-old CLI hides them.
         engines: p.engines ? (await p.engines.ready().then(why => why === null, () => false)) : false,
+        relay: !!p.relay,
         connections: p.connections != null,
         transcription: p.transcription ? p.transcription.me() : false,
         // The Updates screen (updates §8.2): this hub has it when it runs with a fleet. Said here so no page probes
@@ -1600,6 +1653,7 @@ export function startHttp(p: {
     let path = "";
     try {
       path = new URL(req.url ?? "/", "http://hub").pathname;
+      if (!p.relay && /^(?:\/relay|\/api\/(?:agent\/)?relay)(?:\/|$)/.test(path)) return json(res,404,{error:"not_found"});
       if (path === "/api/health" && (req.method === "GET" || req.method === "HEAD")) return health(req, res);
       // The agents' routes carry their own identity (a bearer token), and a lane on another node reaches the hub through
       // the proxy as a tagged device, with no identity header (ADR-0012 decision 4).
@@ -1620,6 +1674,8 @@ export function startHttp(p: {
         finally { end?.(); }
       }
       if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "method not allowed");
+      if (/^\/relay\/?$/.test(path) && (!p.relay || auth(req)?.person !== OWNER_ID))
+        return json(res, 403, { error: "forbidden" });
       await staticFile(req, res, path);
     } catch (e) {
       const status = e instanceof HttpError ? e.status : 500;

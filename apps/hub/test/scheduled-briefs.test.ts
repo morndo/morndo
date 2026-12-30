@@ -173,7 +173,7 @@ it("ranks and caps facts, records misses, prunes history and leaves an older hub
   f.move("2026-03-29T18:01:00+02:00");
   await f.service.tick();
   expect(f.service.list()).toContainEqual(expect.objectContaining({ slot: "2026-03-29T13:00", state: "unknown" }));
-  expect(migrate(f.store.db, MIGRATIONS.filter(m => m.version < 50)).from).toBe(50);
+  expect(migrate(f.store.db, MIGRATIONS.filter(m => m.version < 50)).from).toBe(51);
   f.move("2026-05-01T10:00:00+02:00");
   f.service.prune();
   expect(f.service.list().some(row => row.slot.startsWith("2026-03-29"))).toBe(false);
@@ -199,7 +199,7 @@ it("migrates 49 to 50 and an older hub can still read its own records", () => {
     expect(migrate(db, old)).toEqual({ from: 0, to: 49 });
     db.prepare("INSERT INTO decision_later (ask_id, version, until_at, set_at) VALUES (?, ?, ?, ?)")
       .run("ny-sample", "sample-version", 100, 50);
-    expect(migrate(db)).toEqual({ from: 49, to: 50 });
+    expect(migrate(db, MIGRATIONS.slice(0, 50))).toEqual({ from: 49, to: 50 });
     db.prepare("INSERT INTO brief_editions (slot, due_at) VALUES (?, ?)").run("2026-03-29T13:00", 100);
     db.close();
     db = new Database(path);

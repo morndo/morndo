@@ -769,6 +769,18 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX brief_editions_due ON brief_editions (due_at);
     `),
   },
+  {
+    version: 51,
+    name: "relay control and independent talk history",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE relay_control (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
+      CREATE TABLE relay_rows (row INTEGER PRIMARY KEY, time INTEGER NOT NULL, data TEXT NOT NULL);
+      CREATE TABLE relay_questions (talk TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE TABLE relay_calls (talk TEXT PRIMARY KEY, day TEXT NOT NULL);
+      CREATE TABLE relay_token (id INTEGER PRIMARY KEY CHECK(id=1), hash TEXT NOT NULL);
+    `),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

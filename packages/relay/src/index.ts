@@ -153,18 +153,18 @@ export function question(input: unknown, count: number) {
   check(input && typeof input === "object" && "class" in input);
   const list = input.class === "list";
   fields(input, list ? "class table item post" : "class post text");
-  const { post, item, text } = input;
+  const { post, item, text, table } = input as Record<string, unknown>;
   check(natural(post) && post <= 10 && post <= count);
   if (list) {
-    check(post && input.table === 1 && natural(item) && item >= 1 && item <= 10);
-    const form = { class: "list", table: 1, item, post };
+    check(post && table === 1 && natural(item) && item >= 1 && item <= 10);
+    const form = { class: "list", table: 1, item, post } as const;
     return message({ ...form, text: "Post " + post + ": " + sentences[item - 1] }, JSON.stringify(form));
   }
   check(
     input.class === "free" &&
       typeof text === "string" &&
       text.length &&
-      [...text].length <= 300 &&
+      Array.from(text).length <= 300 &&
       !/:\/\/|www\.|[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/iu.test(text),
   );
   return message({ class: "free", post, text });
