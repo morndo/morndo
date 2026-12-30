@@ -4,7 +4,62 @@ import Testing
 import UIKit
 @testable import Morndo
 
+private final class PhoneTestBundle: NSObject {}
+
 @MainActor struct PhoneScreenTests {
+    @Test func aFiledBriefShowsEveryComparisonCellWithoutMarkdownSource() throws {
+        struct FiledWords: Decodable {
+            struct Section: Decodable { let title: String; let text: String }
+            let context: String
+            let sections: [Section]
+        }
+        let url = try #require(Bundle(for: PhoneTestBundle.self).url(forResource: "filed-markdown", withExtension: "json"))
+        let filed = try JSONDecoder().decode(FiledWords.self, from: Data(contentsOf: url))
+        let document = ([filed.context] + filed.sections.map(\.text)).map { PhoneDecisionMarkdown(source: $0) }
+        let expected = [
+            "Factor", "Setup", "Coverage", "Stock", "Reversal", "Keep the cards", "Trial new labels",
+            "Print a full set", "Suggested", "Keep existing slips", "Print a sample sheet",
+            "Print six sheets", "Two drawers", "One trial shelf", "Every cabinet", "Paper cards",
+            "Matte | removable", "Glossy labels", "No work to undo", "Peel off samples", "Replace the full run",
+            "Alternative:", "The next workshop starts on 2026-12-31.", "Note:",
+        ]
+        let text = document.map(\.plainText).joined(separator: "\n")
+        for cell in expected { #expect(text.contains(cell)) }
+        let withoutLiteralPipe = text.replacingOccurrences(of: "Matte | removable", with: "")
+        for source in ["|", "---", "**", "- ", "· recommended"] { #expect(!withoutLiteralPipe.contains(source)) }
+        let comparison = try #require(filed.sections.first { $0.title == "Options compared" })
+        let host = UIHostingController(rootView: PhoneDecisionMarkdown(source: comparison.text).dynamicTypeSize(.xxxLarge))
+        #expect(host.sizeThatFits(in: CGSize(width: 350, height: 2000)).width <= 350)
+    }
+
+    @Test func markdownRecognizesNestedListsQuotesAndLiteralCode() {
+        let note = PhoneDecisionMarkdown(source: """
+            ## Plan
+
+            - **Label** everything
+              - Add a spare tag
+            1. Check the lid
+               2. Check the latch
+
+            > Use the quiet room.
+
+            ---
+
+            ```text
+            | literal | code |
+            ```
+            """)
+        #expect(note.blocks == [
+            .heading(2, "Plan"),
+            .list([
+                .init(marker: "•", text: "**Label** everything", depth: 0),
+                .init(marker: "•", text: "Add a spare tag", depth: 1),
+                .init(marker: "1.", text: "Check the lid", depth: 0),
+                .init(marker: "2.", text: "Check the latch", depth: 1),
+            ]),
+            .quote("Use the quiet room."), .rule, .code(language: "text", text: "| literal | code |"),
+        ])
+    }
     @Test func briefRowsKeepTheHubsOrderAndWords() {
         let first = decision("second-id", title: "Send the draft", context: "The draft is ready.")
         let second = decision("first-id", title: "Keep the old label", context: "The new label is unclear.")

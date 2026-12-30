@@ -76,7 +76,11 @@ targets:
   MorndoTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [MorndoTests]
+    sources:
+      - path: MorndoTests
+        excludes: [Fixtures]
+      - path: MorndoTests/Fixtures
+        buildPhase: resources
     dependencies:
       - target: Morndo
     settings:

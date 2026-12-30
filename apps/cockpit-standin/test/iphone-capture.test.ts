@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import type { BriefView, DecisionBlock, DecisionSide, DecisionView } from "@morndo/cockpit-api";
 import { lintExamples } from "@morndo/domain";
@@ -107,13 +108,18 @@ it("serves the plain brief and a written-answer decision with hub defaults", asy
     const hub = briefView([], Date.parse(brief.at));
     expect(brief).toMatchObject({
       title: hub.title, at: hub.at, nextBriefAt: hub.nextBriefAt,
-      cadence: hub.cadence, artwork: hub.artwork, spend: hub.spend, minutes: 0,
+      cadence: hub.cadence, artwork: hub.artwork, spend: hub.spend, minutes: 3,
     });
-    expect(brief).toMatchObject({ openCount: 1, decisions: [{ dueAt: new Date(0).toISOString(), minutes: 0 }] });
+    expect(brief.openCount).toBe(2);
+    expect(brief.decisions[0]).toMatchObject({ dueAt: new Date(0).toISOString(), minutes: 0 });
     const detail = await (await get("/decisions/" + brief.decisions[0]!.id)).json() as DecisionView;
     expect(detail).toMatchObject({
       dueAt: brief.decisions[0]!.dueAt, minutes: 0,
       need: "decision", canDecide: true, options: [], approveLabel: "",
     });
+    const filed = await (await get("/decisions/" + brief.decisions[1]!.id)).json() as DecisionView;
+    const fixture = JSON.parse(readFileSync(new URL("../../ios/MorndoTests/Fixtures/filed-markdown.json", import.meta.url), "utf8"));
+    expect(filed).toMatchObject({ ...fixture, contextKind: "markdown" });
+    expect(filed.options).toHaveLength(3);
   });
 });

@@ -149,6 +149,27 @@ import Testing
         #expect(await hub.commands == ["decision.choose", "decision.undo"])
     }
 
+    @Test(arguments: [Cockpit.DecisionState.answered, .expired])
+    func aRefusedQuickAnswerKeepsTheDroppedRow(state: Cockpit.DecisionState) async throws {
+        let hub = TestHub(holdFirstChoice: false)
+        await hub.refuseChoice(as: state)
+        let app = PhoneWorkspace(hub: hub)
+        await app.sceneChanged(.active)
+        let message = state == .expired ? "No decision with that id." : "The hub did not accept the answer."
+        #expect(await app.answerQuickly("sample", shownLabel: "Ship the sample") == message)
+        await app.refresh()
+        #expect(app.brief.view?.decisions.isEmpty == true)
+        #expect(app.brief.openCount == 0)
+        let row = try #require(app.decisionRows.first)
+        #expect(row.state == state)
+        #expect(row.doneNote == message)
+        #expect(app.quickAnswerRefusalTitle(row.id) == (state == .expired ? "Expired" : "Answered elsewhere"))
+        #expect(!row.canDecide)
+        #expect(!app.canUndoQuickAnswer(row.id))
+        app.leaveBrief()
+        #expect(app.decisionRows.isEmpty)
+    }
+
     private func waitFor(_ condition: () -> Bool) async throws {
         for _ in 0..<100 {
             if condition() { return }
@@ -238,6 +259,8 @@ private actor TestHub: Hub {
     private var undoRight = true
     private var briefAvailable = true
     private var receipt = "Answer recorded."
+    private var refusal: Cockpit.DecisionState?
+    private var didRefuse = false
     private var options = #"[{"key":"ship","label":"Ship the sample","recommended":true}]"#
     private var approveLabel = "Ship the sample"
     private let holdFirstChoice: Bool
@@ -251,23 +274,27 @@ private actor TestHub: Hub {
     func setBriefAvailable(_ available: Bool) { briefAvailable = available }
     func setUndoRight(_ allowed: Bool) { undoRight = allowed }
     func setReceipt(_ note: String) { receipt = note }
+    func refuseChoice(as state: Cockpit.DecisionState) { refusal = state }
     func requireWrittenAnswer() {
         approveLabel = ""
         options = "[]"
     }
 
     func get(_ path: String) async throws -> Data {
+        let due = refusal == .expired ? "2026-12-30T00:59:00Z" : "1970-01-01T00:00:00Z"
         if path == "/brief" {
             briefReads += 1
             guard briefAvailable else { throw HubFailure.unreachable("fixture") }
-            return PhoneHubFixtures.brief(answered ? 0 : 1)
+            return PhoneHubFixtures.brief(answered || didRefuse ? 0 : 1, dueAt: due)
         }
         decisionReads += 1
-        let state = answered ? "answered" : "open"
+        // The hub keeps recent answers readable, but does not serve the expired ask.
+        if didRefuse && refusal == .expired { throw refusalError(expired: true) }
+        let state = answered || didRefuse ? "answered" : "open"
         return Data("""
-            {"id":"sample","approveLabel":"\(approveLabel)","canDecide":\(!answered),"canUndo":\(answered && undoRight),
+            {"id":"sample","approveLabel":"\(approveLabel)","canDecide":\(state == "open"),"canUndo":\(answered && undoRight),
             "cardContext":"The sample is ready.","changeRequest":null,"context":"Ready to send.","contextLine":"Samples · No deadline",
-            "doneNote":"\(answered ? receipt : "")","dueAt":"1970-01-01T00:00:00Z","goalChange":null,"guardrail":null,
+            "doneNote":"\(answered ? receipt : "")","dueAt":"\(due)","goalChange":null,"guardrail":null,
             "ifNoAnswer":null,"laneId":null,"minutes":0,"nextSteps":[],"numbers":[],"opportunity":null,
             "options":\(options),"position":{"index":1,"of":1,"open":1},
             "proof":null,"proposer":null,"provenance":null,"release":null,"risk":null,"rule":null,"shortTitle":"Ship",
@@ -281,6 +308,10 @@ private actor TestHub: Hub {
         case .decisionChoose(let choice):
             chosenOption = choice.option
             commands.append("decision.choose")
+            if let refusal {
+                didRefuse = true
+                throw refusalError(expired: refusal == .expired)
+            }
             if holdFirstChoice && commands.count == 1 {
                 await withCheckedContinuation { continuation in
                     waiting = continuation
@@ -296,6 +327,15 @@ private actor TestHub: Hub {
             Issue.record("Unexpected command")
         }
         return Data("{}".utf8)
+    }
+
+    private func refusalError(expired: Bool) -> HubFailure {
+        let status: UInt16 = expired ? 404 : 409
+        return .http(status: Int(status), problem: .init(
+            type: "about:blank", code: expired ? .notFound : .conflict,
+            detail: expired ? "No decision with that id." : "The hub did not accept the answer.",
+            errors: [], status: status, title: expired ? "Not found" : "Conflict"
+        ))
     }
 
     func waitForCommand() async {
@@ -331,13 +371,13 @@ private actor TestHub: Hub {
 }
 
 enum PhoneHubFixtures {
-    static func brief(_ openCount: Int = 1) -> Data {
-        let row = #"""
+    static func brief(_ openCount: Int = 1, dueAt: String = "1970-01-01T00:00:00Z") -> Data {
+        let row = """
             {"id":"sample","topicId":"owner-asks","topicName":"Workshop","title":"Ship the sample",
-             "dueAt":"1970-01-01T00:00:00Z","whyYours":"","context":"Ready to send.","minutes":0,
+             "dueAt":"\(dueAt)","whyYours":"","context":"Ready to send.","minutes":0,
              "doneNote":"","laneId":null,"state":"open","rule":null,"proposer":null,"canDecide":true,
              "need":"decision","laterUntil":null,"doneLabel":null}
-            """#
+            """
         return Data("""
             {"lede":"One decision waits for you.","decisions":[\(openCount == 0 ? "" : row)],
              "openCount":\(openCount),"minutes":0,"topics":[],"overnight":[],"burns":[],"settledBurns":[],
