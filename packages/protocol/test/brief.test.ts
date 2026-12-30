@@ -140,6 +140,20 @@ describe("comparison figures", () => {
     expect(read({ ...item, brief: stored }).brief).toEqual(stored);
   });
 
+  it("reads a newer hub's longer figure and ignores its extra field while keeping filing strict", () => {
+    const figure = { value: "x".repeat(40), note: "Last week" };
+    const newer = { ...today, figure: { ...figure, source: "Trial log" } };
+    const received = structuredClone(stored);
+    received.blocks[0]!.today = newer;
+    const expected = structuredClone(stored);
+    expected.blocks[0]!.today.figure = figure;
+
+    expect(DecisionBriefSchema.parse(received)).toEqual(expected);
+    expect(read({ ...item, brief: received }).brief).toEqual(expected);
+    const blocks = [{ ...comparison, today: newer }];
+    expect(z.safeParse(DecisionDraftSchema, { ...brief, blocks }).success).toBe(false);
+  });
+
   it("allows figures only on comparison sides in the committed tool schema", () => {
     const schema = JSON.parse(readFileSync(join(import.meta.dirname, "../schema/decision-brief.json"), "utf8"));
     const accepts = new Ajv2020().compile(schema);
