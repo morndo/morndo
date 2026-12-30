@@ -26,9 +26,13 @@ final class BriefModel {
         do {
             let loaded = try await hub.read(Cockpit.BriefView.self, "/brief")
             let receivedAt = Date()
-            details = await DecisionModel.readDetails(
-                for: loaded.decisions.filter { $0.state == .open && $0.canDecide && $0.rule == nil }.map(\.id), hub: hub
-            )
+            let open = loaded.decisions.filter { $0.state == .open && $0.canDecide }
+            #if os(macOS)
+            let ids = open.filter { $0.rule == nil }.map(\.id)
+            #else
+            let ids = open.map(\.id)
+            #endif
+            details = await DecisionModel.readDetails(for: ids, hub: hub)
             view = loaded
             readAt = receivedAt
             readFailure = nil
@@ -36,6 +40,8 @@ final class BriefModel {
             readFailure = (error as? HubFailure) ?? .unreachable("brief read failed")
         }
     }
+
+    func detail(for id: Cockpit.DecisionId) -> Cockpit.DecisionView? { details[id] }
 
     var lede: String { view?.lede ?? "" }
     func approveLabel(for id: Cockpit.DecisionId) -> String {

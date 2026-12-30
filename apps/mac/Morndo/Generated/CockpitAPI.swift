@@ -2078,9 +2078,9 @@ extension Cockpit {
         case comparison(DecisionBlockComparison)
         case picture(DecisionBlockPicture)
         /// A tag a newer hub sends that this reader does not know.
-        case unknown(String)
+        case unknown(String, text: String? = nil)
 
-        private enum TagKey: String, CodingKey { case tag = "kind" }
+        private enum TagKey: String, CodingKey { case tag = "kind"; case text }
 
         init(from decoder: any Decoder) throws {
             let tag = try decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)
@@ -2089,7 +2089,9 @@ extension Cockpit {
             case "copy": self = .copy(try DecisionBlockCopy(from: decoder))
             case "comparison": self = .comparison(try DecisionBlockComparison(from: decoder))
             case "picture": self = .picture(try DecisionBlockPicture(from: decoder))
-            default: self = .unknown(tag)
+            default:
+                let container = try decoder.container(keyedBy: TagKey.self)
+                self = .unknown(tag, text: try? container.decode(String.self, forKey: .text))
             }
         }
 
@@ -2108,7 +2110,9 @@ extension Cockpit {
             case .picture(let value):
                 try container.encode("picture", forKey: .tag)
                 try value.encode(to: encoder)
-            case .unknown(let tag): try container.encode(tag, forKey: .tag)
+            case .unknown(let tag, let text):
+                try container.encode(tag, forKey: .tag)
+                try container.encodeIfPresent(text, forKey: .text)
             }
         }
     }
@@ -2187,6 +2191,8 @@ extension Cockpit {
 
     /// One answer of a decision, chosen with `decision.choose`.
     struct DecisionOption: Codable, Hashable, Sendable {
+        /// Optional explanation of what happens when this answer is chosen.
+        var detail: String? = nil
         /// What `decision.choose` names.
         var key: String
         /// The words on the button.
@@ -2307,16 +2313,18 @@ extension Cockpit {
         case text(DecisionSideText)
         case picture(DecisionSidePicture)
         /// A tag a newer hub sends that this reader does not know.
-        case unknown(String)
+        case unknown(String, text: String? = nil)
 
-        private enum TagKey: String, CodingKey { case tag = "kind" }
+        private enum TagKey: String, CodingKey { case tag = "kind"; case text }
 
         init(from decoder: any Decoder) throws {
             let tag = try decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)
             switch tag {
             case "text": self = .text(try DecisionSideText(from: decoder))
             case "picture": self = .picture(try DecisionSidePicture(from: decoder))
-            default: self = .unknown(tag)
+            default:
+                let container = try decoder.container(keyedBy: TagKey.self)
+                self = .unknown(tag, text: try? container.decode(String.self, forKey: .text))
             }
         }
 
@@ -2329,7 +2337,9 @@ extension Cockpit {
             case .picture(let value):
                 try container.encode("picture", forKey: .tag)
                 try value.encode(to: encoder)
-            case .unknown(let tag): try container.encode(tag, forKey: .tag)
+            case .unknown(let tag, let text):
+                try container.encode(tag, forKey: .tag)
+                try container.encodeIfPresent(text, forKey: .text)
             }
         }
     }

@@ -39,6 +39,16 @@ targets:
           - Page.swift
           - SignInModel.swift
       - path: ../mac/Morndo/Design/Format.swift
+      - path: ../mac/Morndo/Design/Fonts.swift
+      - path: ../mac/Morndo/Design/Icon.swift
+      - path: ../mac/Morndo/Views/DecisionPicture.swift
+      - path: ../mac/Morndo/Resources/Fonts
+        buildPhase: resources
+      - path: ../mac/Morndo/Resources/Icons.xcassets
+        buildPhase: resources
+      - path: ../../docs/design/cockpit/hero-art
+        includes: ["*-960.webp"]
+        buildPhase: resources
       - path: ../mac/Morndo/App/Store.swift
     dependencies:
       - package: MorndoCore

@@ -5614,6 +5614,10 @@ export interface DecisionFigure {
  */
 export interface DecisionOption {
   /**
+   * Optional explanation of what happens when this answer is chosen.
+   */
+  detail?: string;
+  /**
    * What `decision.choose` names.
    */
   key: string;

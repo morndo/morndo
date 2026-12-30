@@ -4277,6 +4277,10 @@
     "DecisionOption": {
       "description": "One answer of a decision, chosen with `decision.choose`.",
       "properties": {
+        "detail": {
+          "description": "Optional explanation of what happens when this answer is chosen.",
+          "type": "string"
+        },
         "key": {
           "description": "What `decision.choose` names.",
           "type": "string"

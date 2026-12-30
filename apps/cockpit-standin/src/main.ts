@@ -112,7 +112,11 @@ function afterParam(query: URLSearchParams): number | null {
 
 /** `options.auth`: the opt-in auth mode for the Mac app's sign-in tests (auth.ts); off by default, and then nothing changes. */
 export async function start(
-  module: Module, port: number, clock?: () => string, host?: SessionHost, options?: { auth?: boolean; managerSession?: string },
+  module: Module, port: number, clock?: () => string, host?: SessionHost, options?: {
+    auth?: boolean;
+    managerSession?: string;
+    projectView?: (definition: string, value: unknown) => unknown;
+  },
 ): Promise<{ port: number; close: () => Promise<void> }> {
   const started = Date.now();
   const opening = Date.parse("2026-11-16T07:15:00+01:00");
@@ -306,7 +310,8 @@ export async function start(
         });
         res.end(method === "head" ? undefined : bytes);
       } else if (definition) {
-        respond(res, 200, definition, world.read(definition, route.parameters[0], url.searchParams, viewer));
+        const view = world.read(definition, route.parameters[0], url.searchParams, viewer);
+        respond(res, 200, definition, options?.projectView ? options.projectView(definition, view) : view);
       } else {
         const [index, variant] = route.parameters;
         const bytes = image(Number(index), variant ?? "");

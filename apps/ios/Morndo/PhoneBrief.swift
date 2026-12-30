@@ -1,116 +1,406 @@
 import SwiftUI
+import UIKit
+
+struct PhoneBriefRows {
+    struct Overnight {
+        let id: Cockpit.ActionId
+        let number: String
+        let project: String
+        let text: String
+        let time: String
+    }
+
+    let decisions: [Cockpit.BriefDecision]
+    let overnight: [Overnight]
+
+    init(decisions: [Cockpit.BriefDecision], overnight: [Cockpit.OvernightAction]) {
+        self.decisions = decisions
+        self.overnight = overnight.enumerated().map { index, row in
+            Overnight(id: row.id, number: String(format: "%02d", index + 1), project: row.topicName,
+                      text: row.text, time: Clock.hourMinute(row.at) ?? row.at.rawValue)
+        }
+    }
+}
 
 struct PhoneBrief: View {
     let workspace: PhoneWorkspace
     let session: PhoneSession
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var path: [Cockpit.DecisionId] = []
+    @State private var scrolled = false
+    @State private var sending: Set<Cockpit.DecisionId> = []
+    @State private var failedRows: [Cockpit.DecisionId: String] = [:]
+    @State private var capturePositioned = false
 
     var body: some View {
         NavigationStack(path: $path) {
-            List {
-                if let brief = workspace.brief.view {
-                    Section {
-                        Text(Clock.longDay(brief.at) ?? brief.at.rawValue)
-                        Text(Clock.hourMinute(brief.at) ?? brief.at.rawValue)
-                        Text(brief.lede)
-                        if let line = BriefModel.nextBriefLine(brief) { Text(line) }
-                    }
-                    Section("Yours to decide") {
-                        ForEach(brief.decisions, id: \.id) { row in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(row.topicName)
-                                Text(row.title).font(.headline)
-                                Text(row.context)
-                                Button("Open brief") { path.append(row.id) }
-                                    .frame(minHeight: 44)
-                                    .accessibilityIdentifier("open-decision")
-                            }
+            GeometryReader { geometry in
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        if let brief = workspace.brief.view {
+                            page(brief, height: geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom,
+                                 top: geometry.safeAreaInsets.top)
+                                .phoneCaptureReady(path.isEmpty && [1, 2].contains(session.captureScreen ?? 0)
+                                                   ? session.captureScreen : nil)
+                        } else if workspace.brief.failure == nil {
+                            ProgressView("Reading the brief")
+                                .padding(.top, geometry.safeAreaInsets.top + 24)
+                        }
+                        if let failure = workspace.brief.readFailure {
+                            connectionMessage(failure)
+                                .padding(.top, workspace.brief.view == nil ? geometry.safeAreaInsets.top : 0)
                         }
                     }
-                    Section("What got done") {
-                        ForEach(brief.overnight, id: \.id) { row in
-                            Text(row.text)
+                    .ignoresSafeArea(edges: .top)
+                    .onScrollGeometryChange(for: Bool.self) { scroll in
+                        scroll.contentOffset.y + scroll.contentInsets.top > 45
+                    } action: { _, value in
+                        scrolled = value
+                    }
+                    .overlay(alignment: .top) {
+                        if scrolled, let brief = workspace.brief.view {
+                            PhoneBreadcrumb(title: Clock.longDay(brief.at) ?? brief.at.rawValue)
+                                .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                                .padding(.horizontal, 16)
+                                .background(PhoneColor.background.ignoresSafeArea(edges: .top))
+                                .overlay(alignment: .bottom) {
+                                    Rectangle().fill(PhoneColor.line).frame(height: 1)
+                                }
+                                .accessibilitySortPriority(1)
                         }
                     }
-                } else if workspace.brief.failure == nil {
-                    ProgressView("Reading the brief")
-                }
-                if let failure = workspace.brief.readFailure {
-                    Text(briefFailure(failure))
-                    Button("Try again") { Task { await workspace.refresh() } }.frame(minHeight: 44)
-                    Button("Change address") { session.changeAddress() }.frame(minHeight: 44)
+                    .onChange(of: workspace.brief.view?.at, initial: true) { _, at in
+                        guard at != nil, !capturePositioned else { return }
+                        capturePositioned = true
+                        if session.captureScreen == 2 { proxy.scrollTo("yours", anchor: .top) }
+                        if session.captureScreen == 3 || session.captureScreen == 4,
+                           let first = workspace.brief.view?.decisions.first {
+                            path = [first.id]
+                        }
+                    }
                 }
             }
+            .background(PhoneColor.background.ignoresSafeArea())
             .navigationTitle("Brief")
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .navigationBar)
             .refreshable { await workspace.refresh() }
             .navigationDestination(for: Cockpit.DecisionId.self) { id in
-                PlainDecision(workspace: workspace, id: id)
+                PhoneDecision(workspace: workspace, id: id, captureScreen: session.captureScreen)
             }
+        }
+        .tint(PhoneColor.white)
+        .transaction { transaction in
+            if reduceMotion { transaction.animation = nil }
         }
         .onChange(of: path) { _, path in
             if path.isEmpty { workspace.closeDecision() }
         }
     }
 
-    private func briefFailure(_ failure: HubFailure) -> String {
-        if case .unreachable = failure { return session.unreachableMessage }
-        return failure.words(record: "brief")
+    private func page(_ brief: Cockpit.BriefView, height: CGFloat, top: CGFloat) -> some View {
+        let rows = PhoneBriefRows(decisions: brief.decisions, overnight: brief.overnight)
+        return VStack(alignment: .leading, spacing: 0) {
+            PhoneBriefHero(brief: brief, hub: workspace.hub, height: height * 0.45, top: top)
+            VStack(alignment: .leading, spacing: 9) {
+                Text(brief.lede).phoneSerif(18, italic: true, relativeTo: .body)
+                    .foregroundStyle(PhoneColor.prose)
+                    .lineSpacing(6)
+                    .accessibilityIdentifier("brief-lede")
+                if !brief.artwork.title.isEmpty {
+                    Text(artCredit(brief.artwork))
+                        .phoneMono(12).foregroundStyle(PhoneColor.muted).lineSpacing(3)
+                }
+                if let line = BriefModel.nextBriefLine(brief) {
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        IconView(name: "sun", size: 15)
+                        Text(line).phoneSans(14)
+                    }
+                    .foregroundStyle(PhoneColor.muted)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 13)
+
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 17) {
+                    sectionTitle("Yours to decide", caption: workspace.brief.headline, icon: "decide", count: brief.openCount)
+                    ForEach(rows.decisions, id: \.id) { row in
+                        decisionRow(row, at: brief.at)
+                    }
+                }
+                .padding(20)
+                .background(PhoneColor.surface, in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, 16)
+                .padding(.top, 22)
+
+                if !rows.overnight.isEmpty {
+                    VStack(alignment: .leading, spacing: 9) {
+                        sectionTitle("What got done",
+                                     caption: overnightCaption(brief),
+                                     icon: "moon", count: Int64(rows.overnight.count))
+                        ForEach(rows.overnight, id: \.id) { row in
+                            overnightRow(row)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 30)
+                }
+            }
+            .padding(.top, session.captureScreen == 2 ? 46 : 0)
+            .frame(minHeight: max(0, height - top - 48), alignment: .top)
+            .id("yours")
+        }
+        .padding(.bottom, 16)
+    }
+
+    private func sectionTitle(_ title: String, caption: String, icon: String, count: Int64) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).phoneSerif(28, italic: true)
+                    .accessibilityAddTraits(.isHeader)
+                if !caption.isEmpty {
+                    Text(caption).phoneSans(14).foregroundStyle(PhoneColor.muted)
+                }
+            }
+            Spacer(minLength: 0)
+            HStack(alignment: .lastTextBaseline, spacing: 9) {
+                IconView(name: icon, size: 27)
+                Text("\(count)").phoneSerif(40, italic: true)
+            }
+            .foregroundStyle(PhoneColor.sun)
+            .accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func decisionRow(_ row: Cockpit.BriefDecision, at: Cockpit.Timestamp) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 7) {
+                    project(row.topicName)
+                    Text("·").accessibilityHidden(true)
+                    PhoneDue(due: row.dueAt, at: at)
+                    Text("·").accessibilityHidden(true)
+                    Text("\(row.minutes) min")
+                }
+                .fixedSize()
+                VStack(alignment: .leading, spacing: 4) {
+                    project(row.topicName)
+                    PhoneDue(due: row.dueAt, at: at)
+                    Text("\(row.minutes) min")
+                }
+            }
+            .phoneSans(14)
+            .foregroundStyle(PhoneColor.muted)
+            .accessibilityElement(children: .combine)
+
+            Text(row.title).phoneSans(18, weight: 600).foregroundStyle(PhoneColor.white)
+                .accessibilityAddTraits(.isHeader)
+            if !row.context.isEmpty {
+                Text(row.context).phoneSans(16).foregroundStyle(PhoneColor.prose)
+                    .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+            }
+            if row.state != .open, !row.doneNote.isEmpty {
+                Text(row.doneNote).phoneSans(15).foregroundStyle(PhoneColor.secondary)
+            }
+            if let failure = failedRows[row.id] { Text(failure).phoneSans(14).foregroundStyle(PhoneColor.muted) }
+
+            PhoneAnswerLayout {
+                Button {
+                    path.append(row.id)
+                } label: {
+                    PhonePill(title: "Open brief", fullWidth: true, inset: 18)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open brief, \(row.title)")
+                .accessibilityIdentifier("open-decision")
+
+                if let recommendation = recommendation(row) {
+                    Button {
+                        Task { await answer(row) }
+                    } label: {
+                        PhonePill(title: recommendation, emphasized: true, fullWidth: true, inset: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(sending.contains(row.id))
+                }
+            }
+            .padding(.top, 7)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func recommendation(_ row: Cockpit.BriefDecision) -> String? {
+        guard row.canDecide, row.state == .open, let detail = workspace.brief.detail(for: row.id) else { return nil }
+        if let options = detail.options, !options.isEmpty {
+            return options.first(where: \.recommended)?.label
+        }
+        let label = DecisionModel.completionWord(for: detail) ?? detail.approveLabel
+        return label.isEmpty ? nil : label
+    }
+
+    private func answer(_ row: Cockpit.BriefDecision) async {
+        guard sending.insert(row.id).inserted else { return }
+        defer { sending.remove(row.id) }
+        failedRows[row.id] = nil
+        let model = DecisionModel(hub: workspace.hub, id: row.id)
+        await model.load()
+        guard model.view?.state == .open else {
+            failedRows[row.id] = model.failure ?? model.stateWord
+            await workspace.refresh()
+            return
+        }
+        if let option = model.options.first(where: \.recommended) { await model.choose(option) }
+        else if model.actions.contains(.approve) { await model.approve() }
+        failedRows[row.id] = model.failure
+        await workspace.refresh()
+    }
+
+    private func overnightRow(_ row: PhoneBriefRows.Overnight) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(row.number).phoneMono(12).foregroundStyle(PhoneColor.muted)
+                .accessibilityHidden(true)
+            if typeSize >= .xxLarge {
+                VStack(alignment: .leading, spacing: 3) { overnightWords(row); overnightTime(row) }
+            } else {
+                overnightWords(row)
+                Spacer(minLength: 0)
+                overnightTime(row)
+            }
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func overnightWords(_ row: PhoneBriefRows.Overnight) -> some View {
+        let prefix = row.project + " "
+        let title = Text(row.project).bold().foregroundStyle(PhoneColor.white)
+        let rest = String(row.text.dropFirst(prefix.count))
+        let words = row.text.hasPrefix(prefix) && !row.project.isEmpty ? Text("\(title) \(rest)") : Text(row.text)
+        return words.phoneSans(16).foregroundStyle(PhoneColor.prose)
+            .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func overnightTime(_ row: PhoneBriefRows.Overnight) -> some View {
+        Text(row.time).phoneSans(13).foregroundStyle(PhoneColor.muted).fixedSize()
+    }
+
+    private func project(_ text: String) -> some View {
+        Text(text).phoneSerif(16, italic: true, relativeTo: .body).foregroundStyle(PhoneColor.secondary)
+    }
+
+    private func overnightCaption(_ brief: Cockpit.BriefView) -> String {
+        let hour = Clock.hourMinute(brief.overnightSinceAt) ?? brief.overnightSinceAt.rawValue
+        return "By your agents, since \(hour)"
+    }
+
+    private func artCredit(_ artwork: Cockpit.Artwork) -> String {
+        let title = artwork.title.hasSuffix(".") ? artwork.title : artwork.title + "."
+        return artwork.credit.isEmpty ? title : "\(title) \(artwork.credit)"
+    }
+
+    private func connectionMessage(_ failure: HubFailure) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if case .unreachable = failure { Text(session.unreachableMessage) }
+            else { Text(failure.words(record: "brief")) }
+            Button {
+                Task { await workspace.refresh() }
+            } label: { PhonePill(title: "Try again") }
+            .buttonStyle(.plain)
+            Button {
+                session.changeAddress()
+            } label: { PhonePill(title: "Change address") }
+            .buttonStyle(.plain)
+        }
+        .phoneSans(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
     }
 }
 
-private struct PlainDecision: View {
-    let workspace: PhoneWorkspace
-    let id: Cockpit.DecisionId
-    @State private var model: DecisionModel?
+private struct PhoneBriefHero: View {
+    let brief: Cockpit.BriefView
+    let hub: any Hub
+    let height: CGFloat
+    let top: CGFloat
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var image: UIImage?
 
     var body: some View {
-        List {
-            if let model {
-                Text(model.title).font(.title)
-                if let view = model.view {
-                    Text(view.contextLine)
-                    if view.state != .open { Text(model.stateWord) }
-                    if !view.canDecide { Text(model.whoDecides) }
-                }
-                if let failure = model.failure { Text(failure) }
-                ForEach(model.options, id: \.key) { option in
-                    action(option.label, id: option.recommended ? "recommended-answer" : option.key, model: model) {
-                        await model.choose(option)
-                    }
-                }
-                if model.actions.contains(.approve) {
-                    action(model.approveLabel, id: "recommended-answer", model: model) { await model.approve() }
-                }
-                if model.actions.contains(.decline) {
-                    action("Decline", id: "decline", model: model) { await model.decline() }
-                }
-                if model.actions.contains(.undo) {
-                    action("Take back", id: "take-back", model: model) { await model.undo() }
-                }
+        VStack(spacing: 3) {
+            if typeSize >= .xxLarge {
+                Text("The").phoneSerif(26, italic: true)
+                Text(title).phoneSerif(49, weight: 500, relativeTo: .largeTitle)
+                sideDate
             } else {
-                ProgressView()
+                ZStack {
+                    sideDate
+                    Text("The").phoneSerif(26, italic: true)
+                }
+                Text(title).phoneSerif(49, weight: 500, relativeTo: .largeTitle)
             }
         }
-        .navigationTitle(model?.view?.shortTitle ?? "Decision")
-        .navigationBarTitleDisplayMode(.inline)
-        .task {
-            let opened = workspace.decision(id)
-            model = opened
-            await opened.load()
+        .tracking(-0.4)
+        .foregroundStyle(PhoneColor.sun)
+        .multilineTextAlignment(.center)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(brief.title), \(date), \(time)")
+        .accessibilityAddTraits(.isHeader)
+        .padding(.top, top + 6)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity, minHeight: height, alignment: .top)
+        .background {
+            GeometryReader { size in
+                ZStack(alignment: .trailing) {
+                    PhoneColor.artWait
+                    if let image {
+                        Image(uiImage: image)
+                            .resizable().scaledToFill()
+                            .frame(width: size.size.width, height: size.size.height, alignment: .trailing)
+                            .accessibilityHidden(true)
+                    }
+                    LinearGradient(stops: [
+                        .init(color: .black.opacity(0.5), location: 0),
+                        .init(color: .black.opacity(0.12), location: 0.38),
+                        .init(color: .clear, location: 0.55)
+                    ], startPoint: .top, endPoint: .bottom)
+                }
+                .clipped()
+            }
+        }
+        .task(id: brief.artwork.src) {
+            guard BriefModel.hasPicture(brief) else { image = nil; return }
+            let prefix = "/api/cockpit/"
+            let artwork = brief.artwork
+            let filePrefix = String(format: "%02d-", Int(artwork.index))
+            let files = Bundle.main.urls(forResourcesWithExtension: "webp", subdirectory: nil) ?? []
+            image = files.first { $0.lastPathComponent.hasPrefix(filePrefix) }
+                .flatMap { UIImage(contentsOfFile: $0.path) }
+            if artwork.src.hasPrefix(prefix),
+               let data = try? await hub.get(String(artwork.src.dropFirst(prefix.count - 1))),
+               let remote = UIImage(data: data), !Task.isCancelled {
+                image = remote
+            }
         }
     }
 
-    private func action(_ label: String, id: String, model: DecisionModel,
-                        _ send: @escaping @MainActor () async -> Void) -> some View {
-        Button(label) {
-            Task {
-                await send()
-                await workspace.brief.load()
-            }
+    private var sideDate: some View {
+        HStack {
+            Text(date)
+            Spacer()
+            Text(time)
         }
-        .disabled(model.acting)
-        .frame(minHeight: 44)
-        .accessibilityIdentifier(id)
+        .phoneSerif(18, weight: 500, italic: true, relativeTo: .subheadline)
+        .foregroundStyle(PhoneColor.white)
+    }
+
+    private var date: String { Clock.dayMonthYear(brief.at)?.uppercased() ?? brief.at.rawValue }
+    private var time: String { Clock.hourMinute(brief.at) ?? brief.at.rawValue }
+
+    private var title: String {
+        let words = brief.title.hasPrefix("The ") ? String(brief.title.dropFirst(4)) : brief.title
+        return words
     }
 }

@@ -13,15 +13,18 @@ final class PhoneSession {
     private(set) var busy = false
     private(set) var problem: String?
     var addressText: String
+    let captureScreen: Int?
 
     init(arguments: [String] = ProcessInfo.processInfo.arguments) {
         #if DEBUG
         let debugAddress = arguments.firstIndex(of: "--hub-url")
             .flatMap { arguments.dropFirst($0 + 1).first }
         let debugAuth = arguments.contains("--auth-sheet-hook")
+        captureScreen = arguments.firstIndex(of: "--capture-screen")
+            .flatMap { arguments.dropFirst($0 + 1).first }.flatMap(Int.init)
         #else
         let debugAddress: String? = nil
-        let debugAuth = false
+        captureScreen = nil
         #endif
         let store: any SettingsStore = debugAddress == nil ? DefaultsStore() : MemoryStore()
         self.store = store
