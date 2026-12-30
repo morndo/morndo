@@ -55,8 +55,15 @@ final class AppUpdates {
     var menuEnabled: Bool { install != nil || updater.canCheckForUpdates }
 
     func performMenuAction() {
-        if let install { install() }
-        else if updater.canCheckForUpdates { updater.checkForUpdates() }
+        guard install != nil else {
+            if updater.canCheckForUpdates { updater.checkForUpdates() }
+            return
+        }
+        let reasons = busyReasons()
+        if reasons.contains(.unsentInput) || reasons.contains(.command) {
+            guard confirmRestart() else { return }
+        }
+        install?()
     }
 
     func stageInstallation(_ install: @escaping () -> Void) {

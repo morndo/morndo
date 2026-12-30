@@ -59,6 +59,7 @@ struct AddAccountSheet: View {
         .background(Palette.raised)
         .background(HostWindowHeight(height: $windowHeight))
         .landmark("accounts.add.sheet")
+        .blocksIdleUpdate(!name.isEmpty || apiKeys?.hasUnsentInput == true, reason: .unsentInput)
         .task(id: kind) { await prepareApiKey() }
     }
 

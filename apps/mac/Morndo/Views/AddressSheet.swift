@@ -55,6 +55,7 @@ private struct AddressForm: View {
             }
         }
         .onAppear { gtm = model.savedAddress; dev = model.savedDevAddress }
+        .blocksIdleUpdate(gtm != model.savedAddress || dev != model.savedDevAddress, reason: .unsentInput)
     }
 
     private func field(_ title: String, text: Binding<String>, placeholder: String, id: String) -> some View {

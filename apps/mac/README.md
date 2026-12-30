@@ -332,7 +332,8 @@ Release builds with `SU_FEED_URL` and `SU_PUBLIC_ED_KEY` set check a signed
 Sparkle feed every six hours. Use Check for Updates in the Morndo menu to check
 now. A downloaded update installs on quit, with Restart to Update, or after
 30 minutes of Mac inactivity when local drafts, prompts, sign-ins, and pending
-commands are clear.
+commands are clear. Restart to Update asks for confirmation if you have unsent
+text or a command is still waiting for a reply.
 
 The feed URL and public key default to empty. Debug and test launches skip the
 updater and its menu item. Xcode's ad-hoc builds load Sparkle with plain signing.

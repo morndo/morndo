@@ -33,7 +33,7 @@ final class SparkleUpdates: NSObject, UpdateChecking, SPUUpdaterDelegate {
                 reasons.insert(.sheet)
             }
             return reasons
-        })
+        }, confirmRestart: Self.confirmRestart)
         driver.updates = updates
         driver.checkObservation = driver.controller.updater.observe(\.canCheckForUpdates, options: [.initial, .new]) { [weak driver] updater, _ in
             // Sparkle's updater and its KVO changes run on the main thread.
@@ -58,7 +58,17 @@ final class SparkleUpdates: NSObject, UpdateChecking, SPUUpdaterDelegate {
     }
 
     static func hasOpenSheet(windows: [NSWindow], modalWindow: NSWindow?) -> Bool {
-        modalWindow != nil || windows.contains { $0.isSheet || $0.attachedSheet != nil }
+        modalWindow != nil || windows.contains { $0.attachedSheet != nil }
+    }
+
+    private static func confirmRestart() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Restart Morndo now?"
+        alert.informativeText = "Text you have not sent is lost."
+        let cancel = alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Restart")
+        cancel.keyEquivalent = "\r"
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     private static func idleSeconds() -> TimeInterval {

@@ -100,6 +100,7 @@ final class CommentModel {
     }
     /// What the box's field holds.
     var draft = ""
+    var hasUnsentInput: Bool { !draft.isEmpty || !drafts.isEmpty }
     /// Someone chosen in the To menu; nil: the target's owner (or the thread's recipient).
     private(set) var recipient: Cockpit.Actor?
     private(set) var sending = false
@@ -271,7 +272,7 @@ final class CommentModel {
         recipient = nil
         failure = nil
         box = .draft(spot, words: nil)
-        draft = drafts[draftKey(spot.key, page: source?.page)] ?? ""
+        draft = drafts.removeValue(forKey: draftKey(spot.key, page: source?.page)) ?? ""
         keyed = spot.key
         if byKey { lastInput = .keyboard }
         fieldRequest += 1
@@ -284,7 +285,7 @@ final class CommentModel {
         recipient = nil
         failure = nil
         box = .thread(id)
-        draft = drafts[draftKey("thread.\(id.rawValue)", page: source?.page)] ?? ""
+        draft = drafts.removeValue(forKey: draftKey("thread.\(id.rawValue)", page: source?.page)) ?? ""
         if let thread = thread(id) {
             seen[id] = thread.messages.count
             if !isWords(thread) { keyed = CommentAnchors.key(of: thread.target) }
@@ -430,7 +431,7 @@ final class CommentModel {
         recipient = nil
         failure = nil
         box = .draft(selection.spot, words: selection.words)
-        draft = drafts[boxKey ?? ""] ?? ""
+        draft = drafts.removeValue(forKey: boxKey ?? "") ?? ""
         self.selection = nil
         if byKey { lastInput = .keyboard }
         fieldRequest += 1

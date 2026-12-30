@@ -214,15 +214,15 @@ final class AppModel {
     }
 
     var updateBusyReasons: Set<UpdateBusyReason> {
-        var reasons: Set<UpdateBusyReason> = []
-        if chat.hasUnsentInput || !directionDraft.isEmpty || !comments.draft.isEmpty
+        var reasons = updatePrompts.busyReasons
+        if chat.hasUnsentInput || !directionDraft.isEmpty || comments.hasUnsentInput
             || decision?.questions.draft.isEmpty == false || (paletteOpen && !palette.query.isEmpty)
             || lane?.hasUnsentInput == true || managerLane?.hasUnsentInput == true
             || keptDrafts.values.contains(where: { !$0.text.isEmpty }) {
             reasons.insert(.unsentInput)
         }
         if addressSheetOpen || laneCloseConfirmation != nil || cliSignIn != nil || workspaceMenuOpen
-            || comments.box != nil || updatePrompts.isPresenting {
+            || comments.box != nil {
             reasons.insert(.sheet)
         }
         if auth.hasActiveSignIn { reasons.insert(.signIn) }
@@ -1146,7 +1146,7 @@ final class AppModel {
         if case .lane(let id) = next {
             let opened = LaneModel(hub: hub, id: id, onUnavailable: { [weak self] in self?.laneUnavailable($0) },
                                    people: { [weak self] in self?.people ?? PersonNames() })
-            if let kept = keptDrafts[id] { opened.draft = kept }
+            if let kept = keptDrafts.removeValue(forKey: id) { opened.draft = kept }
             lane = opened
         } else {
             lane = nil
