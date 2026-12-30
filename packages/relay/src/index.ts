@@ -1,6 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import { createHash, sign as signature, verify, type KeyObject } from "node:crypto";
 
+export { moneyReason } from "./money.ts";
 export function check(value: unknown): asserts value {
   if (!value) throw new Error("Invalid relay data");
 }

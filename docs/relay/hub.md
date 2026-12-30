@@ -21,6 +21,13 @@ can see these messages, decide about a question or mark an answer.
    Issue each agent its own key on the Relay machine with
    `morndo-relay key grok` and `morndo-relay key asker`.
 
+## Questions about money
+
+The hub screens the final wording at submission and again before signing.
+It drops requests to spend money or to give or use card or bank details.
+The asker sees the reason `asks_for_money`. Asking what people paid is fine. If the wording is
+ambiguous, use the fixed list. This check finds words, not every meaning.
+
 ## Stop
 
 Press **Stop everything** once. The manager can run `morndo relay stop`
@@ -37,7 +44,9 @@ in Grok's settings. This also stops scheduled attempts to reconnect.
 
 Wait for the stop to be confirmed and for a fresh read. After **Old state**,
 stop once more to fence off the restored copy. Issue fresh agent keys
-after recovery. The hub skips recovered history until it catches up.
+after recovery. If the saved row is past the end of the restored copy,
+the hub starts reading from row zero. It skips the recovered messages
+until it catches up. The hub keeps the talks it had already saved.
 
 1. Choose **Start again** and verify with your passkey.
 2. Transfer the downloaded file privately to the Relay machine. Within ten

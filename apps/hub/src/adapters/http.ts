@@ -1237,8 +1237,10 @@ export function startHttp(p: {
               clock() - a.session.verifiedAt >= CONTROL_FRESHNESS_MS)
             return json(res,403,{error:"step_up"});
           return json(res, 200, p.relay.start(body.stop));
-        } else if (path === "/api/relay/tap") p.relay.tap(body);
-        else if (path === "/api/relay/rate" && typeof body.talk === "string") p.relay.rate(body.talk,body.useful);
+        } else if (path === "/api/relay/tap") {
+          const error = p.relay.tap(body);
+          if (error) return json(res, 409, { error });
+        } else if (path === "/api/relay/rate" && typeof body.talk === "string") p.relay.rate(body.talk,body.useful);
         else return json(res,404,{error:"not_found"});
         return json(res,200,{ok:true});
       } catch {

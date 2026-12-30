@@ -71,7 +71,12 @@ const states = [
   ["review", base, "Send"],
   [
     "money",
-    { ...base, talks: [{ ...waiting, pending: { ...pending, state: "dropped", reason: "asks_for_money" } }] },
+    {
+      ...base,
+      talks: [
+        { ...waiting, pending: { ...pending, text: "Order one for me.", state: "dropped", reason: "asks_for_money" } },
+      ],
+    },
     "asks_for_money",
   ],
   ["approved", { ...base, talks: [{ ...waiting, pending: { ...pending, state: "approved" } }] }, "Approved until"],

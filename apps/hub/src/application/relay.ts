@@ -1,6 +1,7 @@
 import type { KeyObject } from "node:crypto";
 import {
   report,
+  moneyReason,
   question,
   answer,
   sign,
@@ -75,7 +76,6 @@ type Row = Record<string, unknown> & { row: number; time: number; mark: string }
 export type Home = {
   control: Control;
   talks: Map<string, Talk>;
-  append: (row: Row) => void;
   charge: (talk: string) => boolean;
 };
 export interface RelayStore {
@@ -201,7 +201,6 @@ function page(h: Home, data: Record<string, unknown>, now: number, quarantine: b
       } catch {
         /* retain the unreadable entry */
       }
-      h.append({ row: r.row, time: r.time, mark: r.mark });
     }
   const end = rows.at(-1);
   if (end && !c.old) {
@@ -323,8 +322,9 @@ export class Relay {
       if (t.pending) check(JSON.stringify(m.body) === JSON.stringify(t.pending.form));
       else {
         check(!t.question);
+        const reason = moneyReason(m.body.text);
         t.pending = {
-          state: "waiting",
+          ...(reason ? { state: "dropped", reason } : { state: "waiting" }),
           form: m.body,
           hash: sha(m.body.text),
           report: t.report.hash!,
@@ -332,7 +332,8 @@ export class Relay {
           until: w.question,
         };
       }
-      return { state: t.pending.state };
+      const { state, reason } = t.pending;
+      return reason ? { state, reason } : { state };
     });
   }
   status(talk: string) {
@@ -352,7 +353,7 @@ export class Relay {
     fields(input, "talk action hash stop");
     const { talk, action, hash, stop } = input;
     check(typeof talk === "string" && (action === "send" || action === "drop"));
-    this.change(({ control: c, talks }, issued) => {
+    return this.change(({ control: c, talks }, issued) => {
       const t = talks.get(talk),
         q = t?.pending;
       check(q && q.state === "waiting" && q.stop === stop && q.hash === hash && c.stop === stop);
@@ -363,6 +364,15 @@ export class Relay {
       }
       check(live(c, issued) && !t.closed && !t.question && issued <= q.until);
       const { text, post } = q.form;
+      // Older waiting questions may predate the current vocabulary.
+      // Return the refusal so the transaction commits the reason.
+      const reason = moneyReason(text);
+      if (reason) {
+        q.state = "dropped";
+        q.reason = reason;
+        return reason;
+      }
+      check(sha(text) === hash);
       q.approval = sign(
         "relay-approve/1",
         {
@@ -524,6 +534,16 @@ export class Relay {
           c.starting = 0;
           drop(h, "stopped");
         }
+        c.last = 0;
+        return;
+      }
+      // Only after the signed stop and local restart can a replacement
+      // prove shorter than our saved history. Discard this reply and
+      // keep quarantine across the rewind, restarts and every catch-up page.
+      if (c.recover && natural(data.highest) && data.highest < c.cursor) {
+        check(data.state === "open" && data.stop === c.stop && data.after_mark === null);
+        c.cursor = 0;
+        c.mark = zero;
         c.last = 0;
         return;
       }

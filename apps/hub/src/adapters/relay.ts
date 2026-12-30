@@ -88,7 +88,6 @@ export function relayStore(db: Database.Database): RelayStore {
   const charge = db.prepare(
     "INSERT OR IGNORE INTO relay_calls SELECT ?,? WHERE (SELECT count(*) FROM relay_calls WHERE day=?)<2",
   );
-  const append = db.prepare("INSERT INTO relay_rows VALUES(?,?,?)");
   // Each decision and each read page sees the latest stop, including writes by the console.
   const change = db.transaction(<T>(now: number, fn: (h: Home) => T) => {
     const saved = db.prepare("SELECT data FROM relay_control").pluck().get() as string | undefined;
@@ -104,9 +103,6 @@ export function relayStore(db: Database.Database): RelayStore {
     const result = fn({
       control,
       talks,
-      append: (r) => {
-        append.run(r.row, r.time, JSON.stringify(r));
-      },
       charge: (talk) => charge.run(talk, talk.slice(0, 10), talk.slice(0, 10)).changes === 1,
     });
     db.prepare("DELETE FROM relay_calls WHERE day < ?").run(
@@ -119,7 +115,6 @@ export function relayStore(db: Database.Database): RelayStore {
       const data = JSON.stringify(t);
       if (!previous.has(data)) put.run(t.talk, data);
     }
-    db.prepare("DELETE FROM relay_rows WHERE time<?").run(now - 90 * 86400);
     return result;
   });
   return {

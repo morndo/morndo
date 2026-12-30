@@ -32,7 +32,7 @@
   const today = $derived(data?.talks.filter(t => t.talk.startsWith(data!.today)) ?? []);
   const earlier = $derived(data?.talks.filter(t => !t.talk.startsWith(data!.today)) ?? []);
   const time = (value: number) => new Date(value * 1000).toLocaleString("en-GB", {
-    timeZone: "Europe/Berlin", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit"
+    timeZone: "Europe/Berlin", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"
   });
   const clean = (s: string) => s.replace(/[\p{Cf}\p{Cc}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu,
     c => c === "\n" ? "⏎\n" : c === "\t" ? "⇥ " : "⟦U+" + c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0") + "⟧");
@@ -106,7 +106,9 @@
       }
       if (id === generation) notice = message;
     } catch (e) {
-      if (id === generation) notice = e instanceof ApiError && e.status === 409
+      if (id === generation) notice = e instanceof ApiError && e.code === "asks_for_money"
+        ? "Question dropped · asks_for_money."
+        : e instanceof ApiError && e.status === 409
         ? "Already answered or the page changed. Check the latest state."
         : "Could not confirm. Check the connection and try again.";
     } finally { await refresh(); busy = false; }
@@ -119,7 +121,7 @@
 <svelte:head><title>Relay · Morndo</title></svelte:head>
 
 {#snippet stamp(entry: {time: number; fetched?: number})}
-  <p class="muted stamp">{time(entry.time)}{#if entry.fetched} · Fetched {time(entry.fetched)}{/if}</p>
+  <p class="muted stamp">{time(entry.time)}{#if entry.fetched}{" · Fetched " + time(entry.fetched)}{/if}</p>
 {/snippet}
 
 {#snippet conversation(t: Talk, v: View)}
@@ -166,7 +168,11 @@
             <button type="button" class="btn quiet" disabled={busy || stopping} onclick={()=>decide(t.talk,q,"drop")}>Drop</button>
           </div>
         {:else if q.state === "dropped"}
-          <p>Question dropped · {q.reason ?? "expired"}</p>
+          {#if q.reason === "asks_for_money"}
+            <p>Question dropped · asks_for_money. Choose a list question to ask about the report.</p>
+          {:else}
+            <p>Question dropped · {q.reason ?? "expired"}</p>
+          {/if}
         {:else if q.state === "approved"}
           <p>Approved until {time(q.until)}.</p>
         {/if}

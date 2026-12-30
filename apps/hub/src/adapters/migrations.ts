@@ -775,7 +775,6 @@ export const MIGRATIONS: readonly Migration[] = [
     compat: "additive",
     up: db => db.exec(`
       CREATE TABLE relay_control (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
-      CREATE TABLE relay_rows (row INTEGER PRIMARY KEY, time INTEGER NOT NULL, data TEXT NOT NULL);
       CREATE TABLE relay_questions (talk TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE relay_calls (talk TEXT PRIMARY KEY, day TEXT NOT NULL);
       CREATE TABLE relay_token (id INTEGER PRIMARY KEY CHECK(id=1), hash TEXT NOT NULL);

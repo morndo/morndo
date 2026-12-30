@@ -49,6 +49,22 @@ export const needs = (c: Control, platform: NodeJS.Platform = process.platform):
   c.platform !== undefined && c.platform !== platform ? c.platform : null;
 
 export const CONTROLS: Control[] = [
+  // Relay owner consent and restored databases (docs/relay/hub.md).
+  { id: "relay-money-normalize", task: "relay", file: "packages/relay/src/money.ts",
+    find: '.normalize("NFKC")', replace: "", run: ["packages/relay/test/money.test.ts"] },
+  { id: "relay-money-lookalikes", task: "relay", file: "packages/relay/src/money.ts",
+    find: "similar[c] ?? c", replace: "c", run: ["packages/relay/test/money.test.ts"] },
+  { id: "relay-money-splits", task: "relay", file: "packages/relay/src/money.ts",
+    find: 'words.replaceAll(" ", "")', replace: "words", run: ["packages/relay/test/money.test.ts"] },
+  { id: "relay-money-german", task: "relay", file: "packages/relay/src/money.ts",
+    find: "kauf|erwirb|erwerb|bestell|", replace: "", run: ["packages/relay/test/money.test.ts"] },
+  { id: "relay-money-submit", task: "relay", file: "apps/hub/src/application/relay.ts",
+    find: "moneyReason(m.body.text)", replace: "undefined", run: ["apps/hub/test/relay.test.ts"] },
+  { id: "relay-money-sign", task: "relay", file: "apps/hub/src/application/relay.ts",
+    find: "moneyReason(text)", replace: "undefined", run: ["apps/hub/test/relay.test.ts"] },
+  { id: "relay-shorter-history", task: "relay", file: "apps/hub/src/application/relay.ts",
+    find: "c.recover && natural(data.highest)", replace: "false && natural(data.highest)", run: ["apps/hub/test/relay.test.ts"] },
+
   // ---- Task 1: the protocol (01-foundation.md, Steps 7 and 10)
   { id: "t1-worker-id-leading-zeros", task: "1", file: "packages/protocol/src/worker-id.ts",
     find: String.raw`\.(0|[1-9]\d{0,8})$/`, replace: String.raw`\.(\d{1,9})$/`,

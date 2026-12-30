@@ -477,7 +477,7 @@ test.each(["open replacement", "closed replacement", "closed rollback"])(
     }
     expect(relay.view().cursor).toBe(500);
     peer.calls.length = 0;
-    const next = "2027-02-01/pm";
+    const next = talk.replace("am", "pm");
     const skipped = { ...row, body: { ...body, summary: "Skip this restored copy" } };
     skipped.hash = report(skipped.body).hash;
     const questionBody = question(free, 1);
@@ -489,13 +489,15 @@ test.each(["open replacement", "closed replacement", "closed rollback"])(
       body: questionBody.body,
       hash: questionBody.hash,
     };
+    // A real restored copy can contain a valid question for a saved report.
     const rows: unknown[] = restored ? [skipped, { ...stale, row: 2, mark: mark(2) }] : [];
     peer.page.stop = 1;
     peer.page.state = running ? "open" : "closed";
     const afters: number[] = [];
     const leases: number[] = [];
+    let eventTime = now;
     const push = (event: object) =>
-      rows.push({ ...event, row: rows.length + 1, time: now, mark: mark(rows.length + 1) });
+      rows.push({ ...event, row: rows.length + 1, time: eventTime, mark: mark(rows.length + 1) });
     peer.reply.mockImplementation(async (op, v) => {
       if (op === "lease") {
         leases.push(Number(v.seen));
@@ -544,24 +546,28 @@ test.each(["open replacement", "closed replacement", "closed rollback"])(
       await again.tick();
       expect(again.view().cursor).toBe(i + 1);
     }
-    expect(leases.at(-1)).toBe(rows.length);
+    expect(leases).toEqual(running ? [500, rows.length] : [rows.length]);
     expect(again.view().talks).toHaveLength(1);
     expect(again.view().talks[0]?.question).toBeUndefined();
     expect(again.view().talks[0]?.report?.body).toEqual(body);
     expect(() => again.status(talk)).toThrow();
     expect(again.may(talk, "fetch")).toBe(true);
+    expect(afters).toContain(0);
     advance(8 * 3600);
+    eventTime += 8 * 3600;
     const fresh = { ...row, id: next + "/report" };
     push(fresh);
     await again.tick();
     expect(again.submit(next, free)).toEqual({ state: "waiting" });
     again.tap({ ...tap, talk: next, stop: fence, action: "send" });
-    expect(again.status(next).approval).toBeDefined();
+    const grant = again.status(next).approval!;
+    expect(parse("relay-approve/1", grant, peer.work.publicKey)).toMatchObject({ talk: next, stop: String(fence) });
     const a = answer({ text: "The last change was a label." });
     push({ ...stale, id: next + "/question" });
     push({ event: "fetched", id: next + "/question", by: "grok" });
     push({ ...row, id: next + "/answer", kind: "answer", body: a.body, hash: a.hash });
     for (let i = 0; i < 3; i++) await again.tick();
+    expect(again.view().talks[0]?.question?.fetched).toBe(eventTime);
     expect(again.view().talks[0]).toMatchObject({
       talk: next,
       report: { body },
