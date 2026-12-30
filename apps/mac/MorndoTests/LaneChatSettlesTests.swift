@@ -66,17 +66,40 @@ struct LaneChatSettlesTests {
         try #require(geometry.documentHeight > geometry.clip.height + 30, "Calibration needs overflow. \(geometry)")
         let fitHeight = Int((200 + geometry.documentHeight - geometry.clip.height).rounded())
 
-        // Share the two-second observation window across this sweep. Batching bounds the number of hidden windows.
+        // Share the observation window across this sweep. Batching bounds the number of hidden windows.
         let heights = Array((fitHeight - 30)...(fitHeight + 30))
         for start in stride(from: 0, to: heights.count, by: 16) {
             var chats: [ChatWindow] = []
             for height in heights[start..<min(start + 16, heights.count)] {
                 chats.append(try await ChatWindow(model, lane, placement, .init(height: height, style: .legacy)))
             }
-            let traces = try await observe(chats, for: .seconds(2))
+            let traces = try await observeUntilSettled(chats)
             for (chat, trace) in zip(chats, traces) {
                 try assertSettled(trace, in: chat)
             }
+        }
+    }
+
+    @Test func settlingRequiresConsecutiveQuietSamples() {
+        func sample(_ seconds: Double, layouts: Int = 7, height: CGFloat = 600) -> Sample {
+            Sample(seconds: seconds, documentHeight: height, clip: CGRect(x: 0, y: 200, width: 400, height: 400),
+                   dockHeight: 80, remaining: 0, endVisible: true, layouts: layouts, style: .legacy)
+        }
+
+        let stall = [sample(1, layouts: 4), sample(1.336), sample(1.601), sample(1.960)]
+        #expect(!hasSettled(stall))
+        let quiet = stall + (1...28).map { sample(1.960 + Double($0) / 60) }
+        #expect(!hasSettled(Array(quiet.dropLast())))
+        #expect(hasSettled(quiet))
+
+        var loop: [Sample] = []
+        var jumping: [Sample] = []
+        for frame in 0...120 {
+            let seconds = 0.5 + Double(frame) / 60
+            loop.append(sample(seconds, layouts: frame))
+            jumping.append(sample(seconds, height: frame.isMultiple(of: 10) ? 601 : 600))
+            #expect(!hasSettled(loop))
+            #expect(!hasSettled(jumping))
         }
     }
 
@@ -94,7 +117,7 @@ struct LaneChatSettlesTests {
 
         if delivery != .snapshot { try await replay(recording, answer: answer, into: lane, in: chat, delivery: delivery) }
 
-        let trace = try await observe([chat], for: .seconds(2))[0]
+        let trace = try await observeUntilSettled([chat])[0]
         let details = diagnostic(trace, in: chat)
         #expect(lane.state == .idle, details)
         #expect(lane.transcript.items.last?.id == answer.itemId, details)
@@ -177,7 +200,28 @@ struct LaneChatSettlesTests {
         return (model, lane)
     }
 
-    private func observe(_ chats: [ChatWindow], for duration: Duration) async throws -> [[Sample]] {
+    // Thirty frame intervals at 60 Hz need 31 samples. A stalled host can skip
+    // deadlines, so elapsed time alone cannot establish half a second of quiet.
+    private func hasSettled(_ trace: [Sample]) -> Bool {
+        let requiredSamples = 31
+        let window = trace.suffix(requiredSamples)
+        guard window.count == requiredSamples, let first = window.first, first.seconds >= 0.5,
+              window.allSatisfy({ $0.layouts == first.layouts }) else { return false }
+        return first.geometry.indices.allSatisfy { index in
+            let values = window.map { $0.geometry[index] }
+            return values.max()! - values.min()! <= 0.5
+        }
+    }
+
+    private func observeUntilSettled(_ chats: [ChatWindow]) async throws -> [[Sample]] {
+        try await observe(chats, for: .seconds(10)) { traces in
+            // Watch for two seconds even when it settles at once: a change can start late.
+            traces.allSatisfy { $0.last!.seconds >= 2 && hasSettled($0) }
+        }
+    }
+
+    private func observe(_ chats: [ChatWindow], for duration: Duration,
+                         until done: ([[Sample]]) -> Bool = { _ in false }) async throws -> [[Sample]] {
         let clock = ContinuousClock()
         let start = clock.now
         var next = start
@@ -188,7 +232,7 @@ struct LaneChatSettlesTests {
                 let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
                 traces[index].append(chat.sample(at: seconds))
             }
-            if next == start + duration { return traces }
+            if done(traces) || next == start + duration { return traces }
             // Sample at 60 Hz. Skip elapsed deadlines if a pass takes longer than one frame.
             repeat { next += .microseconds(16_667) } while next < clock.now
             next = min(next, start + duration)
@@ -208,9 +252,8 @@ struct LaneChatSettlesTests {
             let values = settled.map { $0.geometry[index] }
             #expect(values.max()! - values.min()! <= 0.5, "\(name) kept changing. \(details)")
         }
-        // A slow host can finish a late layout pass with unchanged geometry. Give layout a full second to settle.
-        let first = try #require(settled.first { $0.seconds >= 1.0 }, details)
-        #expect(last.layouts == first.layouts, "Timeline kept laying out after 1.0 s. \(details)")
+        let quiet = hasSettled(trace)
+        #expect(quiet, "Timeline did not settle within 10 s. \(details)")
         // The last answer is the last rendered item, followed only by the timeline's bottom padding.
         #expect(settled.allSatisfy { $0.endVisible }, "End of the conversation is out of view. \(details)")
     }
