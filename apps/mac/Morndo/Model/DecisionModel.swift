@@ -312,3 +312,19 @@ final class DecisionModel {
         return actionFailure == nil
     }
 }
+
+extension Cockpit.DecisionSide {
+    var figure: Cockpit.DecisionFigure? {
+        switch self {
+        case .text(let item): item.figure
+        case .picture(let item): item.figure
+        case .unknown: nil
+        }
+    }
+}
+
+extension Cockpit.DecisionFigure {
+    func label(for side: String) -> String {
+        [side, value, note].compactMap { $0 }.joined(separator: ", ")
+    }
+}

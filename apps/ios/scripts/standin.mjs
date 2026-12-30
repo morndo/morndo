@@ -27,11 +27,13 @@ const price = {
       kind: "picture", id: "phone-signup-today", ...phoneSignupSize,
       alt: "The sign-up form asks for account details before showing a price.",
       caption: "The form asks first",
+      figure: { value: "52 of 100 leave", note: "Last 14 days" },
     },
     after: {
       kind: "picture", id: "phone-signup-after", ...phoneSignupSize,
       alt: "The new page shows a plan for €29 a month before sign-up.",
       caption: "The price comes first",
+      figure: { value: "About 38 leave", note: "Estimate, small test" },
     },
   }],
   numbers: [

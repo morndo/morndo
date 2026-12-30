@@ -7,14 +7,14 @@ struct PhoneAnswerBarViewport<Content: View>: View {
 
     var body: some View {
         let inset: CGFloat = 5
-        FitHeight(limit: max(0, screenHeight * 0.6 - 2 * inset)) {
+        FitHeight(limit: max(0, screenHeight * 0.6 - inset)) {
             ViewThatFits(in: .vertical) {
                 content.fixedSize(horizontal: false, vertical: true)
                 ScrollView { content }.scrollBounceBehavior(.basedOnSize)
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, inset)
+        .padding(.top, inset)
     }
 
     private struct FitHeight: Layout {

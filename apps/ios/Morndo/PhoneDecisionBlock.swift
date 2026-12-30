@@ -73,12 +73,17 @@ enum PhoneDecisionBlock {
         VStack(alignment: .leading, spacing: 8) {
             switch value {
             case .text(let block):
-                Text(title).phoneSans(13).foregroundStyle(PhoneColor.muted).phoneWrap()
+                if block.figure == nil { sideName(title) }
                 passage(block.text, title: nil)
+                if let figure = block.figure { sideDetails(title, figure: figure) }
             case .picture(let item):
-                PhonePicture(item: item, hub: hub, decision: decision, side: title)
+                VStack(alignment: .leading, spacing: 12) {
+                    PhonePicture(item: item, hub: hub, decision: decision, showsCaption: false)
+                    sideDetails(title, caption: item.caption, figure: item.figure)
+                        .padding(.horizontal, 3)
+                }
             case .unknown(let tag, let text):
-                Text(title).phoneSans(13).foregroundStyle(PhoneColor.muted).phoneWrap()
+                sideName(title)
                 Text(Self.fallback(tag, text: text)).phoneSans(15).textSelection(.enabled).phoneWrap()
             }
         }
@@ -86,6 +91,32 @@ enum PhoneDecisionBlock {
         .padding(12)
         .padding(.bottom, 3)
         .background(PhoneColor.surface, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    @MainActor private func sideName(_ text: String) -> some View {
+        Text(verbatim: text).phoneSans(13).foregroundStyle(PhoneColor.muted).phoneWrap()
+    }
+
+    @MainActor @ViewBuilder private func sideDetails(_ title: String, caption: String? = nil,
+                                                     figure: Cockpit.DecisionFigure?) -> some View {
+        let caption = caption?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let details = VStack(alignment: .leading, spacing: 3) {
+            sideName(title)
+            if !caption.isEmpty {
+                Text(verbatim: caption).phoneSans(14).foregroundStyle(PhoneColor.prose).phoneWrap()
+            }
+            if let figure {
+                Text(verbatim: figure.value).phoneSerif(21, weight: 500, relativeTo: .body).phoneWrap()
+                if let note = figure.note { sideName(note) }
+            }
+        }
+        if let figure {
+            details.accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: figure.label(for: title)))
+                .accessibilityValue(Text(verbatim: caption))
+        } else {
+            details
+        }
     }
 
     @MainActor private func passage(_ words: String, title: String?) -> some View {
@@ -120,7 +151,7 @@ private struct PhonePicture: View {
     let item: any Illustrated
     let hub: any Hub
     let decision: Cockpit.DecisionId
-    var side: String? = nil
+    var showsCaption = true
     @State private var loader = DecisionPictureLoad()
 
     var body: some View {
@@ -145,31 +176,15 @@ private struct PhonePicture: View {
                 .background(PhoneColor.field)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             }
-            caption
+            if showsCaption && !item.caption.isEmpty {
+                Text(item.caption).phoneSans(14).foregroundStyle(PhoneColor.prose).phoneWrap()
+            }
         }
         .preference(key: PhonePendingPictures.self, value: loader.image == nil && !loader.failed ? 1 : 0)
         .task(id: item.id) {
             loader.reset()
             await loader.load(hub: hub, path: "/decisions/\(decision)/pictures/\(item.id)",
                               width: Int(item.width), height: Int(item.height), pixels: 1250)
-        }
-    }
-
-    @ViewBuilder private var caption: some View {
-        if let side {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(side).phoneSans(13).foregroundStyle(PhoneColor.muted).phoneWrap()
-                captionText
-            }
-            .padding(.horizontal, 3)
-        } else {
-            captionText
-        }
-    }
-
-    @ViewBuilder private var captionText: some View {
-        if !item.caption.isEmpty {
-            Text(item.caption).phoneSans(14).foregroundStyle(PhoneColor.prose).phoneWrap()
         }
     }
 }

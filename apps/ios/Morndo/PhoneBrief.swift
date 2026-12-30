@@ -243,12 +243,12 @@ struct PhoneBrief: View {
                 Button {
                     path.append(row.id)
                 } label: {
-                    PhonePill(title: "Open brief", fullWidth: true, inset: 18)
+                    PhoneOpenBriefLabel()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Open brief, \(row.title)")
                 .accessibilityIdentifier("open-decision")
-                .layoutPriority(recommendation == nil ? 1 : 0)
+                .layoutPriority(recommendation == nil && typeSize >= .xxxLarge ? 1 : 0)
 
                 if let recommendation {
                     Button {
@@ -341,6 +341,14 @@ struct PhoneBrief: View {
         .phoneSans(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
+    }
+}
+
+struct PhoneOpenBriefLabel: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        PhonePill(title: "Open brief", fullWidth: typeSize >= .xxxLarge, inset: 18)
     }
 }
 

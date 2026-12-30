@@ -125,7 +125,7 @@ struct PhoneDecision: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array((view.options ?? []).enumerated()), id: \.element.key) { index, option in
                         if index > 0 { Rectangle().fill(PhoneColor.line2).frame(height: 1) }
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 3) {
                             ViewThatFits(in: .horizontal) {
                                 HStack(alignment: .firstTextBaseline) {
                                     Text(option.label).phoneSans(16, weight: 600).fixedSize()
@@ -139,7 +139,7 @@ struct PhoneDecision: View {
                             }
                             if let reason = option.detail { prose(reason, size: 15) }
                         }
-                        .padding(.vertical, 10)
+                        .padding(.vertical, 12)
                     }
                 }
                 .padding(.horizontal, 16)
