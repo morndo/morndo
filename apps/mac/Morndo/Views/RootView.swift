@@ -61,19 +61,20 @@ struct RootView: View {
         .sheet(isPresented: Binding(get: { model.laneCloseConfirmation != nil }, set: { open in
             if !open { model.cancelLaneClose() }
         })) {
-            if let words = model.laneCloseConfirmation {
+            if let words = model.laneCloseConfirmation, let button = model.laneCloseConfirmationButton {
                 VStack(alignment: .leading, spacing: 18) {
                     Text(words).fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Spacer()
                         Button("Cancel") { model.cancelLaneClose() }
                             .keyboardShortcut(.cancelAction)
-                        Button("Close", role: .destructive) { Task { await model.confirmLaneClose() } }
+                        Button(button, role: .destructive) { Task { await model.confirmLaneClose() } }
                             .accessibilityIdentifier("lane.close.confirm")
                     }
                 }
                 .frame(width: 320)
                 .padding(24)
+                .task { await model.monitorLaneClose() }
             }
         }
         // The sign-in with a phone: closing the sheet, by its button or by Escape, ends the request on the hub.
@@ -114,6 +115,9 @@ final class KeyMonitor {
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.keyCode == 48 { KeyboardFocus.noteTab() }
             if event.keyCode == 53, model.escape() { return nil }
+            if model.laneCloseConfirmation != nil {
+                return event.keyCode == 36 || event.keyCode == 76 ? nil : event
+            }
             if CommentKeys.handle(event, model) { return nil }
             if !model.paletteOpen, !model.addressSheetOpen,
                event.charactersIgnoringModifiers == ".", event.modifierFlags.contains(.command),

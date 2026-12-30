@@ -326,10 +326,13 @@ struct LaneHeader: View {
         Menu {
             Button("Close lane", action: closeLane)
             if lane.attached {
-                Button("Stop lane") { Task { await lane.changeLife("stop") } }
-                    .disabled(lane.ending || lane.lifecyclePending || lane.isOffline)
-                Button("Restart") { Task { await lane.changeLife("restart") } }
-                    .disabled(!lane.ending || lane.lifecyclePending || lane.isOffline)
+                if lane.ending {
+                    Button("Restart") { Task { await lane.changeLife("restart") } }
+                        .disabled(lane.lifecyclePending || lane.isOffline)
+                } else {
+                    Button("Stop lane") { Task { await lane.changeLife("stop") } }
+                        .disabled(!lane.closeNeedsConfirmation || lane.lifecyclePending || lane.isOffline)
+                }
             }
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium)).foregroundStyle(Palette.muted)
