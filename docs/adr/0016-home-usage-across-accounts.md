@@ -45,3 +45,16 @@ The accounts are the agent CLI's: each lane runs on one (`claude-as <account>` o
 - **Cost:** three lines in each account's status-line script and `MORNDO_ACCOUNT` in each lane's environment, on top of ADR-0015's token. `morndo setup` (sub-project 3) should install them.
 - **Limit:** a report says what the CLI says; the hub can't check it, and an account whose lanes are all quiet shows its last figures until a window resets.
 - **Not here:** the phone, a history, and anything else on Home. The tab is built to take more sections.
+
+## Amendment, 2026-12-30
+
+A live agent token and lane header can read the lane's rate-limit windows through
+`GET /api/agent/usage/mine`. The lane's account record takes precedence over any
+account header. Ambiguous assignments, including a lane name on two nodes,
+return unknown usage. Each window has its own measurement time and freshness.
+Windows past renewal lose their measurement, and past back times become unknown.
+Account names, profiles, provider labels, and sessions stay private (U5).
+The hub derives separate opaque account and window identifiers with the caller's
+agent token. `morndo-board usage` displays the result, and the opt-in Claude Code
+hook remembers warnings by session, seat, and window after it delivers context.
+See [agent usage](../agents/usage.md#check-your-lanes-usage).

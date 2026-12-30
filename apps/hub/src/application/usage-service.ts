@@ -3,14 +3,15 @@
 // changed what is shown. Usage decides nothing (U4): nothing here touches an Escalation, the engines or a Mandate.
 // S2 (plan 4.2 to 4.5): the readings every other source posts and their health, the seat one limit hit marks whatever
 // reported it, the watches that turn readings into notices told once, and the forgetting of what went quiet.
+import { createHmac } from "node:crypto";
 import {
-  ACCOUNT_NAME, DEFAULT_ACCOUNT, FORGET_MS, NOTICE_KEEP, SESSION_FRESH_MS,
+  ACCOUNT_NAME, DEFAULT_ACCOUNT, FORGET_MS, NOTICE_KEEP, RECORD_FRESH_MS, SESSION_FRESH_MS, STATUS_STALE_MS,
   accountNow, applyLimit, applyReport, backNoticeText, cadenceInput, cadenceOf, changeSignature, cleanHint, cleanLength,
-  cleanNote, clearSeat, failedRead, fixFor, fixForReason, forgottenNoticeText, limitKindOfError, markExpired, mergeWindow, noCycleBook,
+  cleanNote, clearSeat, failedRead, fixFor, fixForReason, forgottenNoticeText, limitKindOfError, markExpired, mergeWindow, noCycleBook, reportedBackAt,
   noHealth, noPlanWatch, noThresholdWatch, observeCycle, okRead, planFamilyOf, planNoticeText, pruneSessions, reasonOf, resolveAccount,
   seatClearedNoticeText, seatExpiredNoticeText, seatNoticeText,
   seatResetNoticeText, shownSeat, sourceState, shouldForget, takeNamed, takePercent, thresholdNoticeText, unavailableSince,
-  watchPlan, watchThreshold, windowTitle,
+  usageLevel, watchPlan, watchThreshold, windowTitle,
   poolSeat as poolSeatOf,
   type AccountProfile, type AccountUsage, type BoardActor, type Candidate, type CycleBook, type DisagreeView,
   type FreshRead, type FreshSession, type LaneRecord, type LimitHit, type LimitKind, type NamedWindow, type PlanFact,
@@ -18,8 +19,8 @@ import {
   type UsageNotice, type UsageReport, type UsageSource, type UsageWindow, type WindowReading, type NoticeKind,
 } from "@morndo/domain";
 import { UsageTapBody } from "@morndo/protocol";
-import type { UsageReadingsBody, UsageReportBody } from "@morndo/protocol";
-import type { Store, UsageSourceBody, UsageSourceRow } from "../adapters/store.ts";
+import type { LaneUsage, UsageReadingsBody, UsageReportBody } from "@morndo/protocol";
+import type { Store, StoredUsageAccount, UsageSourceBody, UsageSourceRow } from "../adapters/store.ts";
 import { LeaseBook } from "./usage-leases.ts";
 
 export type UsageView = { accounts: AccountUsage[]; at: number; notices: UsageNotice[] };
@@ -87,13 +88,13 @@ type ReadRow = UsageSourceRow & { body: UsageSourceBody & { reading: NonNullable
 const hasReading = (r: UsageSourceRow): r is ReadRow => r.body.reading !== null;
 // One window as the merge shows it, with the capture time of the candidate that showed it and the keys its threshold
 // watch and cycle book sit under (fix round on PR #125, finding 4b): what a threshold counts, never a source's raw numbers.
-type ShownWindow = { key: string; cycleKey: string; usedPercent: number; resetsAt: number | null; lengthMins: number | null; capturedAt: number };
+type ShownWindow = { key: string; cycleKey: string; usedPercent: number; resetsAt: number | null; lengthMins: number | null; capturedAt: number; stale: boolean };
 type MergedView = { fiveHour: UsageWindow | null; sevenDay: UsageWindow | null; limits: NamedWindow[] | null; disagree: DisagreeView[]; shown: readonly ShownWindow[] };
 
 export class UsageService {
   #store: Store;
   #now: () => number;
-  #accounts = new Map<string, AccountUsage>();
+  #accounts = new Map<string, StoredUsageAccount>();
   #listeners = new Set<(v: UsageView) => void>();
   #lastTold = "";
   #profiles: () => ReadonlyMap<string, AccountProfile>;
@@ -210,6 +211,80 @@ export class UsageService {
     return { accounts, at: now, notices: this.#store.usageNotices(NOTICE_KEEP) };
   }
 
+  mine(lane: string, accountHeader: string | null, sessionId: string | null, bearer: string): LaneUsage {
+    const now = this.#now();
+    const node = this.#laneNode(lane) ?? "";
+    const unknown = (reason: "no_account" | "ambiguous"): LaneUsage =>
+      ({ known: false, reason, windows: [] });
+    const records = this.#store.laneAccounts();
+    const laneRecords = records.filter(r => r.lane === lane && (r.node === node || r.node === ""));
+    if (laneRecords.some(r => (r.conflictUntil ?? 0) > now)) return unknown("ambiguous");
+    const sessions = this.#freshSessions(now);
+    const matching = sessions.filter(s => s.lane === lane && s.sessionId === sessionId);
+    if (!laneRecords.some(r => now - r.at <= RECORD_FRESH_MS) && matching.length > 1) return unknown("ambiguous");
+    // The failure resolver takes a validated hint first. Refuse an unrecognized hint before node-wide fallback.
+    const hookAccount = laneRecords.length === 0 && matching.length === 0 ? accountHeader?.trim() || null : null;
+    if (hookAccount !== null) {
+      const eligible = records.filter(r => now - r.at <= RECORD_FRESH_MS && (r.conflictUntil ?? 0) <= now);
+      if (node === "" || !this.#seenOnNode(hookAccount, node, eligible, sessions)) return unknown("no_account");
+    }
+    const { account } = resolveAccount({
+      hookAccount, node, lane, sessionId,
+      records, sessions: sessions.filter(s => s.sessionId !== sessionId || s.lane === lane), now, laneNode: this.#laneNode,
+    });
+    if (account === null) return unknown("no_account");
+
+    // Namespace the two values and delimit their inputs independently of provider identifiers.
+    const opaque = (kind: "seat" | "window", ...keys: string[]) =>
+      createHmac("sha256", bearer).update(JSON.stringify([`morndo-lane-usage-${kind}`, account, ...keys])).digest("hex").slice(0, 16);
+    const rows = this.#store.usageSourcesOf(account);
+    const raw = this.#accounts.get(account);
+    const base = accountNow(raw ?? this.#skeleton(account, rows), now);
+    const { shown, limits } = this.#mergedWindows(base, rows, now, raw?.statusTimes);
+    const byKey = new Map(shown.map(w => [w.key, w]));
+    const namedKeys = new Set((raw?.limits ?? []).map(w => `named:${w.label}`));
+    for (const row of rows) for (const w of row.body.reading?.windows ?? []) {
+      if (w.id !== "five_hour" && w.id !== "seven_day") namedKeys.add(`named:${w.id}`);
+    }
+    const project = (key: string, title: string, w?: Pick<ShownWindow, "usedPercent" | "resetsAt" | "capturedAt" | "stale">): LaneUsage["windows"][number] => {
+      const id = opaque("window", key);
+      if (w === undefined) return { id, title, leftPercent: null, renewsAt: null, level: null, measuredAt: null, stale: false };
+      return { id, title, leftPercent: 100 - w.usedPercent, renewsAt: w.resetsAt, level: usageLevel(w.usedPercent), measuredAt: w.capturedAt, stale: w.stale };
+    };
+    const windows: LaneUsage["windows"] = [];
+    if (namedKeys.size === 0 || raw?.fiveHour || raw?.sevenDay || byKey.has("five_hour") || byKey.has("seven_day")
+      || rows.some(r => r.body.reading?.windows.some(w => w.id === "five_hour" || w.id === "seven_day"))) {
+      windows.push(project("five_hour", "5-hour", byKey.get("five_hour")), project("seven_day", "Weekly", byKey.get("seven_day")));
+    }
+    const titles = new Map(limits?.map(w => [`named:${w.label}`, w.title]));
+    for (const key of [...namedKeys].sort()) {
+      const w = byKey.get(key);
+      const title = titles.get(key) ?? windowTitle({ basis: "none", lengthMins: null }, w?.resetsAt ?? null, now);
+      windows.push(project(key, title, w));
+    }
+    if (raw?.spend != null) {
+      const capturedAt = raw.statusTimes?.spend ?? base.reportedAt;
+      windows.push(project("spend", "Spend", base.spend === null ? undefined : {
+        usedPercent: base.spend.usedPercentage, resetsAt: base.spend.resetsAt, capturedAt, stale: now - capturedAt > STATUS_STALE_MS,
+      }));
+    }
+    const pool = this.#store.usagePoolSeats().find(s => s.account === account)?.record ?? null;
+    const seat = shownSeat(pool, this.#store.usageSeat(account)?.record ?? null);
+    const answer = { known: true as const, seat: opaque("seat"), windows };
+    if (seat?.state !== "out") return answer;
+    if (seat.owner === "derived") {
+      const lastHitAt = seat.lastHitAt ?? seat.markedAt;
+      const hitMeasured = seat.windowId === null
+        ? windows.length > 0 && windows.every(w => w.leftPercent !== null)
+        : shown.some(w => w.cycleKey === seat.windowId);
+      const headroom = windows.every(w => w.leftPercent === null ||
+        (w.leftPercent > 0 && !w.stale && w.measuredAt !== null && w.measuredAt > lastHitAt));
+      if (hitMeasured && headroom) return answer;
+    }
+    const backAt = reportedBackAt(seat);
+    return { ...answer, backAt: backAt !== null && backAt > now ? backAt : null };
+  }
+
   // A 5-hour or week window the usage view has dropped because its reset has passed. The last reading still holds
   // it. A new lane counts that window as fresh until a later reading replaces it. The view itself stays dropped.
   passedWindows(account: string): { fiveHour: UsageWindow | null; sevenDay: UsageWindow | null } {
@@ -257,7 +332,7 @@ export class UsageService {
   // The windows one account shows, merged across its sources (plan 4.3 item 5), and the capture time of the candidate
   // that showed each (fix round on PR #125, finding 4b): one function for the principal's view and for the thresholds,
   // so a watch always counts what the merge of every source shows, never one source's raw numbers.
-  #mergedWindows(base: AccountUsage, rows: readonly UsageSourceRow[], now: number): MergedView {
+  #mergedWindows(base: AccountUsage, rows: readonly UsageSourceRow[], now: number, statusTimes?: StoredUsageAccount["statusTimes"]): MergedView {
     const stateOf = (r: UsageSourceRow) => sourceState(r.body.health, now);
     // The reading sources that still count (plan 4.3 item 5): an unavailable source's meters are gone, not dimmed.
     const readings = rows.filter((r): r is ReadRow => r.source !== "status-line" && stateOf(r) !== "unavailable" && hasReading(r));
@@ -278,30 +353,37 @@ export class UsageService {
     // The status line's own windows stand as its readings of the 5-hour and weekly rows — unless it went unavailable,
     // which silence never does to it (plan 4.3 item 4).
     const statusLive = !rows.some(r => r.source === "status-line" && stateOf(r) === "unavailable");
-    const statusCand = (usedPercent: number, resetsAt: number | null): { cand: Candidate; win: WindowReading | null } =>
-      ({ cand: { source: "status-line", node: null, capturedAt: base.reportedAt, usedPercent, resetsAt, sameAsPrevious: false }, win: null });
+    const statusCand = (usedPercent: number, resetsAt: number | null, capturedAt: number): { cand: Candidate; win: WindowReading | null } =>
+      ({ cand: { source: "status-line", node: null, capturedAt, usedPercent, resetsAt, sameAsPrevious: false }, win: null });
     const side = (c: Candidate): DisagreeView["a"] => ({ source: c.source, usedPercent: c.usedPercent, capturedAt: c.capturedAt });
     const disagree: DisagreeView[] = [];
     const shown: ShownWindow[] = [];
-    // A source's window counts by when its reading was taken; the status line's own row by when the account last reported.
-    const atOf = (cand: Candidate | null): number => cand !== null && cand.source !== "status-line" ? cand.capturedAt : base.reportedAt;
+    const staleOf = (cand: Candidate | null, capturedAt: number): boolean => {
+      const source = cand?.source ?? "status-line";
+      if (source === "status-line") return now - capturedAt > STATUS_STALE_MS;
+      const node = cand?.node ?? "";
+      const row = rows.find(r => r.source === source && r.node === node);
+      return row ? stateOf(row) === "stale" : now - capturedAt > STATUS_STALE_MS;
+    };
     const overlay = (id: "five_hour" | "seven_day"): UsageWindow | null => {
       const own = id === "five_hour" ? base.fiveHour : base.sevenDay;
-      const cands = [...(own !== null && statusLive ? [statusCand(own.usedPercentage, own.resetsAt)] : []), ...(found.get(id) ?? [])];
+      const statusAt = statusTimes?.[id === "five_hour" ? "fiveHour" : "sevenDay"] ?? base.reportedAt;
+      const cands = [...(own !== null && statusLive ? [statusCand(own.usedPercentage, own.resetsAt, statusAt)] : []), ...(found.get(id) ?? [])];
       const m = mergeWindow(cands.map(c => c.cand));
       if (m.disagree !== null) disagree.push({ window: id, a: side(m.disagree.a), b: side(m.disagree.b) });
       const win = m.shown === null || m.shown.source === "status-line" ? own : { usedPercentage: m.shown.usedPercent, resetsAt: m.shown.resetsAt };
-      if (win !== null) shown.push({ key: id, cycleKey: id, usedPercent: win.usedPercentage, resetsAt: win.resetsAt, lengthMins: id === "five_hour" ? 300 : 10080, capturedAt: atOf(m.shown) });
+      const capturedAt = m.shown?.capturedAt ?? statusAt;
+      if (win !== null) shown.push({ key: id, cycleKey: id, usedPercent: win.usedPercentage, resetsAt: win.resetsAt, lengthMins: id === "five_hour" ? 300 : 10080, capturedAt, stale: staleOf(m.shown, capturedAt) });
       return win;
     };
     const fiveHour = overlay("five_hour");
     const sevenDay = overlay("seven_day");
     // A window a source names itself (plan 4.1): titled from its own numbers, never from a caption the provider printed.
     const limits: NamedWindow[] = base.limits === null ? [] : [...base.limits];
-    const namedAt = new Map<string, number>();
-    if (base.limits !== null) for (const w of base.limits) namedAt.set(w.label, base.reportedAt);
+    const namedBy = new Map<string, Candidate>();
     const named = new Map<string, { cand: Candidate; win: WindowReading | null }[]>();
-    if (base.limits !== null) for (const w of base.limits) named.set(w.label, [statusCand(w.usedPercentage, w.resetsAt)]);
+    const namedStatusAt = statusTimes?.limits ?? base.reportedAt;
+    if (base.limits !== null) for (const w of base.limits) named.set(w.label, [statusCand(w.usedPercentage, w.resetsAt, namedStatusAt)]);
     for (const [id, cands] of found) {
       if (id === "five_hour" || id === "seven_day") continue;
       named.set(id, [...(named.get(id) ?? []), ...cands]);
@@ -326,10 +408,14 @@ export class UsageService {
           title: windowTitle(cadenceOf({ lengthMins: win.lengthMins, ...cadenceInput(book), family }), win.resetsAt, now),
         };
         if (at !== -1) limits[at] = row; else limits.push(row);
-        namedAt.set(id, m.shown.capturedAt);
+        namedBy.set(id, m.shown);
       }
     }
-    for (const row of limits) shown.push({ key: `named:${row.label}`, cycleKey: row.label, usedPercent: row.usedPercentage, resetsAt: row.resetsAt, lengthMins: row.lengthMins ?? null, capturedAt: namedAt.get(row.label) ?? base.reportedAt });
+    for (const row of limits) {
+      const cand = namedBy.get(row.label) ?? null;
+      const capturedAt = cand?.capturedAt ?? namedStatusAt;
+      shown.push({ key: `named:${row.label}`, cycleKey: row.label, usedPercent: row.usedPercentage, resetsAt: row.resetsAt, lengthMins: row.lengthMins ?? null, capturedAt, stale: staleOf(cand, capturedAt) });
+    }
     return { fiveHour, sevenDay, limits: limits.length > 0 ? limits : null, disagree, shown };
   }
 
@@ -377,9 +463,18 @@ export class UsageService {
       // word for the same lane is a disagreement, never a silent replacement.
       if (laneNodeOf !== null) this.#store.saveLaneAccount(laneNodeOf, lane, account, now, "report", actor.kind === "principal" ? null : actor.token);
     }
-    const next = applyReport(this.#accounts.get(account) ?? null, reportFrom(body, account, actor, now), now);
-    this.#accounts.set(account, next);
-    this.#store.saveUsageAccount(next);
+    const current = this.#accounts.get(account);
+    const report = reportFrom(body, account, actor, now);
+    const next = applyReport(current ?? null, report, now);
+    const statusTimes: NonNullable<StoredUsageAccount["statusTimes"]> = {};
+    for (const key of ["fiveHour", "sevenDay", "spend", "limits"] as const) {
+      if (next[key] === null) continue;
+      const measured = now >= (current?.reportedAt ?? 0) && report[key] !== null;
+      statusTimes[key] = measured ? now : (current?.statusTimes?.[key] ?? current?.reportedAt ?? now);
+    }
+    const stored = { ...next, statusTimes };
+    this.#accounts.set(account, stored);
+    this.#store.saveUsageAccount(stored);
     // The status line's health row is rewritten at most once a minute of the hub clock (PR #125, finding 5a): a lane
     // reports after every turn of every session, and the row says only when it last spoke.
     const row = this.#store.usageSource(account, "status-line", "");
@@ -390,7 +485,7 @@ export class UsageService {
     }
     // The thresholds (U12) watch the merged shown windows — the status line's own rows and whatever a reading source
     // shows of them — each with the capture time of the candidate that showed it (PR #125, finding 4b).
-    const shown = accountNow(next, now);
+    const { statusTimes: _times, ...shown } = accountNow(next, now) as StoredUsageAccount;
     this.#thresholds(account, this.#mergedWindows(shown, this.#store.usageSourcesOf(account), now), now);
     this.#tellIfChanged();
     return { ok: true, account: shown };
@@ -419,8 +514,7 @@ export class UsageService {
     if (now - tap.at > STALE_FAILURE_MS) return;
     const at = Math.min(tap.at, now + CLOCK_SKEW_MS);
     // The fresh sessions of every account, as pruneSessions keeps them: a failure's session id resolves through them.
-    const sessions: FreshSession[] = [];
-    for (const a of this.#accounts.values()) for (const s of pruneSessions(a.sessions, now)) sessions.push({ account: a.account, sessionId: s.sessionId, lane: s.lane });
+    const sessions = this.#freshSessions(now);
     const records: readonly LaneRecord[] = this.#store.laneAccounts();
     // The hook's own word is passed on only for an account this node is seen to run (PR #127, finding 1): a lane record
     // of this node names it, or a fresh session of it sits on a lane of this node. Either one means the hub knows the
@@ -439,6 +533,12 @@ export class UsageService {
     const pool = this.#store.usagePoolSeats().find(s => s.account === resolved.account)?.record ?? null;
     if (pool !== null && (pool.state === "retired" || pool.state === "logged-out")) return;
     this.noteLimit({ account: resolved.account, kind, backAt: null, by: tap.lane ?? "a lane", at });
+  }
+
+  #freshSessions(now: number): FreshSession[] {
+    const sessions: FreshSession[] = [];
+    for (const a of this.#accounts.values()) for (const s of pruneSessions(a.sessions, now)) sessions.push({ account: a.account, sessionId: s.sessionId, lane: s.lane });
+    return sessions;
   }
 
   // Whether this node runs the account (PR #127, finding 1): a lane record of this node naming it, or a fresh session

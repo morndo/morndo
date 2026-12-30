@@ -5,8 +5,10 @@
 // be reached or didn't answer in a shape this CLI knows.
 import { inboxItems, isDecisionAnswered, isIdleForStale, staleMessage, staleTasks, watchedKeys, type JudgedWait, type MergeRecord, type MergedView, type Task, type TaskEvent, type TaskKey, type TaskStatus, type Wait } from "@morndo/domain";
 import { mapLimit } from "@morndo/service-kit";
+import { LaneUsage } from "@morndo/protocol";
 import { promptFor } from "./prompt.ts";
 import { lintWhy, proofBlock, whyTokens, type ProofView } from "./proof-text.ts";
+import { USAGE_PATH, usageLines } from "./usage.ts";
 
 export type Io = {
   fetch: typeof fetch;
@@ -15,7 +17,7 @@ export type Io = {
   err: (line: string) => void;
   readFile?: (path: string) => Promise<string>;   // what `brief --file <file>` reads (main.ts wires the disk)
 };
-export type Env = { MORNDO_HUB?: string | undefined; MORNDO_AGENT_TOKEN?: string | undefined; MORNDO_LANE?: string | undefined };
+export type Env = { MORNDO_HUB?: string | undefined; MORNDO_AGENT_TOKEN?: string | undefined; MORNDO_LANE?: string | undefined; MORNDO_ACCOUNT?: string | undefined };
 
 export const HELP = `morndo-board: the team's board, for the manager and the lanes.
   morndo-board topic add <name> [--module dev|gtm] [--icon <icon>] [--intro <text>]
@@ -26,6 +28,7 @@ export const HELP = `morndo-board: the team's board, for the manager and the lan
 
   list [--mine] [--status S] [--json]   the board (In progress, Blocked, In review, To do, Backlog, Done this week)
   show T-12 [--json]                    one task with its history and comments
+  usage [--json | --hook]               the lane's rate limits, or Claude Code hook context
   inbox                                 the decisions that wait for the manager, and how long they have waited
   stale                                 the tasks idle 48 h or more with no wait the board watches
   merged                                the open tasks whose pull request merged without a merge record
@@ -244,7 +247,7 @@ class Unreachable extends Error { constructor(message: string) { super(message);
 // parse and the same command word the dispatch below uses, so a flag's value or a word of some other command is never taken
 // for one.
 export function runsOffline(argv: readonly string[]): boolean {
-  const { positional, flags } = parseArgs(argv);
+  const { positional, flags } = parseArgs(argv, ["out-json", "json", "hook"]);
   const [cmd = "help"] = positional;
   return cmd === "help" || flags.help === true || cmd === "prompt";
 }
@@ -255,7 +258,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
   // before it takes a value), so the set is picked before the line is parsed.
   const word = argv.find(a => !a.startsWith("--"));
   const scheduled = word === "brief" && ["start", "stop", "facts", "file"].includes(argv.filter(a => !a.startsWith("--"))[1] ?? "");
-  const { positional, flags } = parseArgs(argv, word === "brief" && !scheduled ? ["out-json"] : ["json", "out-json"]);
+  const { positional, flags } = parseArgs(argv, word === "brief" && !scheduled ? ["out-json"] : ["json", "out-json", "hook"]);
   const [cmd = "help", ...rest] = positional;
   const text = (f: string) => (typeof flags[f] === "string" ? (flags[f] as string) : undefined);
   // Under --json, stdout is exactly one JSON document (jq reads it), so every sentence that is not that document goes
@@ -282,11 +285,12 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
       let res: Response;
       try {
         res = await io.fetch(`${hub}${path}`, {
-          method, headers: { authorization: `Bearer ${token}`, ...(lane ? { "x-morndo-lane": lane } : {}), ...(markdown !== undefined ? { "content-type": "text/markdown" } : body === undefined ? {} : { "content-type": "application/json" }) },
+          method, headers: { authorization: `Bearer ${token}`, ...(lane ? { "x-morndo-lane": lane } : {}), ...(path === USAGE_PATH && env.MORNDO_ACCOUNT ? { "x-morndo-account": env.MORNDO_ACCOUNT } : {}), ...(markdown !== undefined ? { "content-type": "text/markdown" } : body === undefined ? {} : { "content-type": "application/json" }) },
           ...(markdown !== undefined ? { body: markdown } : body === undefined ? {} : { body: JSON.stringify(body) }),
         });
       } catch (e) { throw new Unreachable(`can't reach the hub at ${hub}: ${(e as Error).message}`); }
       if (scheduled && res.status === 404) throw new Refused("This hub does not know scheduled briefs yet.", 404);
+      if (path === USAGE_PATH && res.status === 404) throw new Refused("This hub does not support lane usage yet.", 404);
       let data: unknown;
       try { data = await res.json(); } catch { throw new Unreachable(`the hub at ${hub} answered ${res.status} without JSON`); }
       if (typeof data !== "object" || data === null) throw new Unreachable(`the hub answered ${res.status} in a shape this CLI doesn't know`);
@@ -362,6 +366,21 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
     };
 
     switch (cmd) {
+      case "usage": {
+        if (rest.length || flags.hook !== undefined) throw new Usage("usage: morndo-board usage [--json | --hook]");
+        try {
+          const parsed = LaneUsage.safeParse(await call("GET", USAGE_PATH));
+          if (!parsed.success) throw new Unreachable("The hub answered with an unknown usage format.");
+          const usage = parsed.data;
+          if (usage.known && usage.backAt != null && usage.backAt <= Date.now()) usage.backAt = null;
+          for (const line of asJson ? [JSON.stringify(usage)] : usageLines(usage)) io.out(line);
+        } catch (e) {
+          if (!(e instanceof Refused) || e.status !== 404) throw e;
+          if (asJson) { io.err(e.message); return 1; }
+          io.out(e.message);
+        }
+        return 0;
+      }
       case "topic": {
         const [action, first, second] = rest;
         const module = text("module");

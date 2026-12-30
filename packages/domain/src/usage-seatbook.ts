@@ -6,7 +6,11 @@ import type { SeatState } from "./pool.ts";
 import { clearsMark, worseSeatState, type FreshRead, type SeatWhy } from "./usage-seat.ts";
 
 export type LimitKind = "usage_limit" | "refused" | "signed_out" | "billing" | "unknown";
-export type SeatRecord = { state: SeatState; why: SeatWhy | null; since: number; markedAt: number; backAt: number | null; cycleReset: number | null; windowId: string | null; owner: "derived" | "pool"; by: string };
+export type SeatRecord = {
+  state: SeatState; why: SeatWhy | null; since: number; markedAt: number; backAt: number | null;
+  cycleReset: number | null; windowId: string | null; owner: "derived" | "pool"; by: string;
+  reportedBackAt?: number | null; lastHitAt?: number;
+};
 export type LimitHit = { kind: LimitKind; at: number; backAt: number | null; by: string; cycle: { windowId: string; resetsAt: number | null } | null };
 export const DEFAULT_MARK_MS = 60 * 60_000;
 export const MIN_MARK_MS = 60_000;
@@ -16,13 +20,19 @@ export const MAX_MARK_MS = 168 * 3_600_000;
 // out mark carries a back time that can pass.
 export const MARK_EXPIRY_MS = 6 * 3_600_000;
 
+export function reportedBackAt(seat: SeatRecord): number | null {
+  if (seat.reportedBackAt !== undefined) return seat.reportedBackAt;
+  // Older derived records only have the placement timer. Treat exactly one hour as the default.
+  return seat.owner === "derived" && seat.backAt === seat.markedAt + DEFAULT_MARK_MS ? null : seat.backAt;
+}
+
 export function applyLimit(prev: SeatRecord | null, hit: LimitHit): { seat: SeatRecord | null; changed: boolean } {
   if (hit.kind === "unknown") return { seat: prev, changed: false };
   let next: SeatRecord;
   if (hit.kind === "usage_limit") {
     // The back time the reporter named, clamped to between a minute and a week from the hit; an unnamed one is an hour.
     const backAt = Math.min(Math.max(hit.backAt ?? hit.at + DEFAULT_MARK_MS, hit.at + MIN_MARK_MS), hit.at + MAX_MARK_MS);
-    next = { state: "out", why: "usage_limit", since: hit.at, markedAt: hit.at, backAt, cycleReset: hit.cycle?.resetsAt ?? null, windowId: hit.cycle?.windowId ?? null, owner: "derived", by: hit.by };
+    next = { state: "out", why: "usage_limit", since: hit.at, markedAt: hit.at, backAt, reportedBackAt: hit.backAt === null ? null : backAt, cycleReset: hit.cycle?.resetsAt ?? null, windowId: hit.cycle?.windowId ?? null, owner: "derived", by: hit.by };
   } else if (hit.kind === "refused") {
     next = { state: "retired", why: "refused", since: hit.at, markedAt: hit.at, backAt: null, cycleReset: null, windowId: null, owner: "derived", by: hit.by };
   } else if (hit.kind === "signed_out") {
@@ -34,12 +44,20 @@ export function applyLimit(prev: SeatRecord | null, hit: LimitHit): { seat: Seat
     // The worse state always wins, whatever reported the new hit.
     if (worseSeatState(prev.state, next.state) === prev.state && prev.state !== next.state) return { seat: prev, changed: false };
     if (prev.state === next.state && prev.why === next.why) {
-      // The same state again only extends the back time; null stays null only if both are null.
-      const backAt = prev.backAt !== null && next.backAt !== null ? Math.max(prev.backAt, next.backAt) : prev.backAt ?? next.backAt;
-      return { seat: { ...prev, backAt }, changed: false };
+      // Repeated hits keep the seat and its cycle. Track the newest hit for the lane's usage view.
+      const seat = { ...prev, backAt: later(prev.backAt, next.backAt) };
+      if (next.state === "out") {
+        seat.reportedBackAt = later(reportedBackAt(prev), reportedBackAt(next));
+        seat.lastHitAt = Math.max(prev.lastHitAt ?? prev.markedAt, hit.at);
+      }
+      return { seat, changed: false };
     }
   }
   return { seat: next, changed: true };
+}
+
+function later(a: number | null, b: number | null): number | null {
+  return a !== null && b !== null ? Math.max(a, b) : a ?? b;
 }
 
 // The pool-owned seat (U15, U17): what the accounts pool set by hand. The pool's own record, never a reading's to end.

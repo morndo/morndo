@@ -79,7 +79,7 @@ import { BRIEF_TEMPLATE } from "./brief-template.ts";
 import { bridgeDesktop } from "./rfb.ts";
 import { servingHeaders, type Files } from "./files.ts";
 import type { Inbox } from "./uploads.ts";
-import { MAX_UPLOAD_BYTES, unreachable, workerId } from "@morndo/domain";
+import { LANE_NAME, MAX_UPLOAD_BYTES, unreachable, workerId } from "@morndo/domain";
 import {
   AnswerBody, AppPairVerifyBody, AppStepUpBody, AppStepUpVerifyBody, AppTokenBody, BoardActionBody, BoardCreateBody, CancelBody, ClientFeedFrames, ClientTerminalFrames, EnginesSaveBody, IdentityProveBody,
   LinkDecisionBody, LIMITS as PROTO_LIMITS, MemoryInvalidateBody, MemoryRememberBody, NarrowCommand, PairCheckBody, PairOptionsBody, PasskeyVerifyBody, PolicyBody, PriorityCommand, PushSubscriptionBody,
@@ -787,13 +787,16 @@ export function startHttp(p: {
 
   // Who an agent call is from (agent-access.ts), or null once the refusal is answered. Each call spends the token's
   // bucket; a refusal the caller's.
-  function agentCaller(req: IncomingMessage, res: ServerResponse, agents: AgentAccess, managerOnly = false) {
+  function agentBearer(req: IncomingMessage): string | null {
     const auth = req.headers.authorization;
-    const bearer = typeof auth === "string" && /^Bearer\s+/i.test(auth) ? auth.replace(/^Bearer\s+/i, "").trim() : null;
+    return typeof auth === "string" && /^Bearer\s+/i.test(auth) ? auth.replace(/^Bearer\s+/i, "").trim() : null;
+  }
+
+  function agentCaller(req: IncomingMessage, res: ServerResponse, agents: AgentAccess, managerOnly = false) {
     const laneHeader = req.headers["x-morndo-lane"];
     // A caller that has spent its refusals is turned away before any token is looked up (guessing costs nothing).
     limited(buckets.agentRefusals.peek(callerOf(req)));
-    const who = agents.authenticate(bearer, typeof laneHeader === "string" ? laneHeader : null);
+    const who = agents.authenticate(agentBearer(req), typeof laneHeader === "string" ? laneHeader : null);
     if (!who.ok) {
       // A token that isn't one spends the caller's refusals; a real token without its lane is that token's own
       // misconfiguration, charged to the token, so the answer stays "which lane?" rather than "too many calls".
@@ -881,10 +884,9 @@ export function startHttp(p: {
       const { topicId } = await readJson(req);
       if (typeof topicId !== "string" || !/^[a-z0-9][a-z0-9-]{0,199}$/.test(topicId)) throw new HttpError(400, "Choose a topic id.");
       if (name === config.managerWindow) throw new HttpError(400, "The Manager belongs to the workspace.");
-      const lanes = observation.snapshot().workers.filter(lane => lane.name === name);
-      const lane = lanes[0];
+      const { lane, ambiguous } = observation.laneNamed(name);
       if (!lane) throw new HttpError(404, "No lane with that name.");
-      if (lanes.length > 1 || observation.conflicted(lane.id)) throw new HttpError(409, "More than one lane has that name.");
+      if (ambiguous) throw new HttpError(409, "More than one lane has that name.");
       const result = work.place(lane, topicId, manager, laneLead(observation.sessionOf(lane.id), ownerToOthers));
       if (!result.ok) throw new HttpError(result.status, result.detail);
       if (result.changed) cockpitFeed.publish(placementEvents(cockpitLaneId(lane.id), topicId, result), { actor: OWNER_ID, audience: event => rights.audience(event) });
@@ -906,6 +908,17 @@ export function startHttp(p: {
       return json(res, 200, { ok: true });
     }
     if (path.startsWith("/api/agent/decisions")) return agentDecisions(req, res, path, method, who.actor);
+    if (path === "/api/agent/usage/mine" && method === "GET") {
+      // This read uses the lane header for both roles. Board actions use the manager's fixed actor name.
+      const lane = req.headers["x-morndo-lane"]?.toString().trim();
+      if (!lane) return json(res, 400, { error: "lane_needed" });
+      if (!LANE_NAME.test(lane)) return json(res, 400, { error: "bad_name" });
+      if (!p.usage) return json(res, 404, { error: "usage_off" });
+      if (observation.laneNamed(lane).ambiguous) return json(res, 200, { known: false, reason: "ambiguous", windows: [] });
+      const account = req.headers["x-morndo-account"];
+      const session = req.headers["x-morndo-session"];
+      return json(res, 200, p.usage.mine(lane, typeof account === "string" ? account : null, typeof session === "string" ? session : null, agentBearer(req)!));
+    }
     // A job grant (ADR-0017 §6). The body names the lane, the class and a directory hash. It has no command.
     if (path === "/api/agent/jobs/grant" && method === "POST") {
       const body = await readJson(req);
