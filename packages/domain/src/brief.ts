@@ -717,7 +717,7 @@ export function cardOf(item: Ask & { brief: DecisionBrief<Picture> | null }): Co
   if (brief) {
     // Money and examples both call for a read before deciding. The badge reports spend alone.
     const blocks = readableBlocks(brief);
-    const spend = stringsOf({ ...brief, blocks }).some(hasMoney);
+    const spend = stringsOf({ ...brief, blocks, context: item.context }).some(hasMoney);
     const recommended = brief.options.find(o => o.key === brief.recommend) ?? null;
     const ordered = recommended ? [recommended, ...brief.options.filter(o => o !== recommended)] : brief.options;
     return {
@@ -736,7 +736,10 @@ export function cardOf(item: Ask & { brief: DecisionBrief<Picture> | null }): Co
   // Q2's default, also when the brief itself is out of sight — an old app, or the wire's null fallback: an ask with a
   // money figure in what it shows (a brief the hub filed carries the whole case in `details`) is read and decided, not
   // tapped, so spend is never approved from a three-line card.
-  const spend = hasMoney(item.title) || (item.summary !== null && hasMoney(item.summary)) || (item.details !== null && hasMoney(item.details));
+  const spend = stringsOf([
+    item.title, item.shortTitle, item.summary, item.details, item.context, item.recommendation, item.ifNoAnswer,
+    ...item.options.map(option => [option.label, option.detail]),
+  ]).some(hasMoney);
   return {
     topic: own ?? split!.title,
     headline: item.summary?.trim() ? oneLine(item.summary) : split?.rest ?? null,

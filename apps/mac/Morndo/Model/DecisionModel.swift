@@ -184,8 +184,6 @@ final class DecisionModel {
 
     static func inlineLabel(for detail: Cockpit.DecisionView) -> String {
         if let word = completionWord(for: detail) { return word }
-        if detail.need == .task, let options = detail.options,
-           let option = options.first(where: \.recommended) ?? options.first { return option.label }
         return (detail.blocks ?? []).isEmpty ? detail.approveLabel : ""
     }
 
