@@ -2,6 +2,9 @@ import Foundation
 
 /// Where the window is. A target kind this app does not draw yet is `elsewhere`, so a link to it is not lost.
 enum Page: Hashable, Sendable {
+    // Compile-time stub for the tests-first commit.
+    static let pulls: Page = .elsewhere(kind: "pulls", id: nil)
+
     case brief
     case earlierBriefs
     case earlierBrief(String)

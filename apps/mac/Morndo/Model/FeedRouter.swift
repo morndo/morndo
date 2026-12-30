@@ -23,6 +23,7 @@ enum FeedRouter {
         static let usage = Views(rawValue: 1 << 12)
         /// The Accounts page.
         static let accounts = Views(rawValue: 1 << 13)
+        static let pulls = Views(rawValue: 1 << 14)
         static let all: Views = [.sidebar, .brief, .queue, .decision, .thread, .workspace, .manager, .topic, .drafts, .skills, .settings, .comments, .usage, .accounts]
     }
 

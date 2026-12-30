@@ -208,8 +208,9 @@ struct FeedRouterTests {
         #expect(FeedRouter.affected(by: frame(#"{"type":"galaxy.exploded","seq":4,"at":"2026-11-16T07:50:11.704Z"}"#)) == .all)
     }
 
-    @Test func somethingTheMacDoesNotShowTouchesNothing() {
+    @Test func aPullChangeTouchesThePullRequestsPage() {
         let views = FeedRouter.affected(by: frame(#"{"type":"pull.changed","pullId":"sample-pull","seq":2,"at":"2026-11-16T07:50:11.704Z"}"#))
-        #expect(views.isEmpty)
+        #expect(views == .pulls)
+        #expect(FeedRouter.Views.all.contains(.pulls))
     }
 }
