@@ -376,3 +376,38 @@ describe("a stale lane event's reason", () => {
     expect(z.safeParse(LaneEventSchema, { ...stale, reason: "gone" }).success).toBe(false);
   });
 });
+
+describe("optional pane run summaries", () => {
+  const pane = { workerId: W, window: "sample-build", cwd: "/sample/repo", status: "idle", pid: 7 };
+  const at = "2026-02-04T12:05:00Z";
+  const run = { slug: "sample-build", updatedAt: at, size: "small", steps: [{ name: "Build", state: "running", note: "Packing" }],
+    checks: [], review: null, finished: null, waiting: 0 };
+  const inventory = { v: 1, t: "ev.inventory", invVersion: 2 };
+
+  it("adds the run to both inventory shapes and strips a malformed field without losing a pane", () => {
+    const malformed = [
+      { ...run, steps: [{ name: "Build", state: "unknown", note: "" }] },
+      { ...run, slug: "two\nlines" },
+      { ...run, size: "x".repeat(161) },
+      { ...run, waiting: -1 },
+      { ...run, steps: Array.from({ length: 13 }, () => run.steps[0]) },
+      { ...run, steps: Array.from({ length: 12 }, () => ({ name: "é".repeat(160), note: "é".repeat(160), state: "todo" })) },
+    ];
+    const panes = [{ ...pane, run }, ...malformed.map(value => ({ ...pane, run: value })), pane];
+    const expected = [{ ...pane, run }, ...panes.slice(1).map(() => pane)];
+    expect.soft(z.safeParse(AgentMessage, { ...inventory, panes })).toMatchObject({ success: true, data: { panes: expected } });
+    const parsed = z.safeParse(OP_RESULTS["inventory.get"], { invVersion: 2, panes });
+    expect(parsed).toEqual({ success: true, data: { invVersion: 2, panes: expected } });
+  });
+
+  it("lets a previous fleet and hub read a new inventory, and reads one from an older node", () => {
+    const oldPane = z.object({ workerId: z.string(), window: z.string(), cwd: z.string(), status: z.string(), pid: z.number() });
+    const oldHub = z.object({ panes: z.array(oldPane), invVersion: z.number() });
+    const oldFleet = z.object({ v: z.literal(1), t: z.literal("ev.inventory"), panes: z.array(oldPane), invVersion: z.number() });
+    const panes = [{ ...pane, run }];
+
+    expect(z.safeParse(oldFleet, { ...inventory, panes })).toEqual({ success: true, data: { ...inventory, panes: [pane] } });
+    expect(z.safeParse(oldHub, { invVersion: 2, panes })).toEqual({ success: true, data: { invVersion: 2, panes: [pane] } });
+    expect(z.safeParse(AgentMessage, { ...inventory, panes: [pane] })).toEqual({ success: true, data: { ...inventory, panes: [pane] } });
+  });
+});

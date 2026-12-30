@@ -11,6 +11,7 @@
 // ai-title and last-prompt entries (`titles`: transcript-titles.ts); each is absent when unknown (ruling 46).
 import { formatWorkerId, type Pane, type SessionStatus } from "@morndo/protocol";
 import type { PanePids, SessionInfo } from "@morndo/node-ops";
+import type { RunSummaries } from "./run-summary.ts";
 import type { Titles } from "./transcript-titles.ts";
 import { listPanes, panePidsOf, type PaneRow } from "./tmux-panes.ts";
 
@@ -20,6 +21,7 @@ export type InventoryDeps = {
   socket: string | null;
   sessions: (panes: PanePids) => Map<string, SessionInfo>;   // the panes' process ids too: an engine lane is found inside its pane
   stamp: (socket: string | null) => Promise<string | null>;
+  runs?: RunSummaries;
   titles?: (sessionId: string) => Promise<Titles>;        // topic and lastPrompt (ruling 13); without it, both null
 };
 export type Lane = { workerId: string; pane: string; windowId: string; window: string; sessionId: string | null; status: SessionStatus | null; pid: number | null;
@@ -65,15 +67,18 @@ export class Inventory {
     const sessions = d.sessions(panePidsOf(rows));
     const lanes: Lane[] = [];
     const panes: Pane[] = [];
-    for (const r of rows) {
-      if (r.windowPanes !== 1 || !r.stamp) continue;
+    const reportable = rows.filter(r => r.windowPanes === 1 && r.stamp);
+    const runs = await d.runs?.read(reportable, sessions).catch(() => undefined);
+    for (const r of reportable) {
       const s = sessions.get(r.pane);
       const workerId = formatWorkerId({ node: d.node, server: r.stamp, pane: r.paneNum });
+      const run = runs?.get(r.pane);
       const state = { status: s?.status ?? null, pid: s?.pid ?? null };
       const titles = s && d.titles ? await d.titles(s.sessionId) : { topic: null, lastPrompt: null };
       lanes.push({ workerId, pane: r.pane, windowId: r.windowId, window: r.window, sessionId: s?.sessionId ?? null, ...state, ...(s?.engine !== undefined ? { engine: s.engine } : {}) });
       panes.push({
         workerId, window: r.window, cwd: r.cwd,
+        ...(run ? { run } : {}),
         ...(s ? { sessionId: s.sessionId } : {}),
         ...(s?.name ? { sessionName: s.name } : {}),
         ...(r.title !== null ? { title: r.title } : {}),

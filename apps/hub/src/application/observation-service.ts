@@ -7,6 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { Conversation, Feed, Roster, needsYou, waitingOn, workerId, type Attachment, type ConversationEntry, type FeedBody, type FeedEvent, type Message, type RosterEntry } from "@morndo/domain";
 import { menuIdentity, menuOnScreen, type SessionInfo } from "@morndo/node-ops";
+import type { PaneRun } from "@morndo/protocol";
 import { mapLimit } from "@morndo/service-kit";
 import { followTranscript, olderPage, type FileRef, type TranscriptCursor } from "../adapters/claude-sessions.ts";
 import { log } from "../adapters/log.ts";
@@ -96,6 +97,7 @@ export class ObservationService {
   #working = new Set<string>();                        // nodes whose round is still running
   #arrived: NodeRound[] = [];                          // rounds done and not yet applied
   #listing: Listing = [];                              // the last listing that came
+  #runs = new Map<string, PaneRun>();
   #sessionMeta = new Map<string, SessionLaneListing>(); // session lane id → its state and open actions, as of this poll
   #sessionLanes: SessionLaneRows | null = null;
   #conflicted = new Set<string>();                     // workers whose name the lane registry has in conflict
@@ -166,6 +168,7 @@ export class ObservationService {
 
   // A session lane is not transcript-followed: the board reads its open actions from the session lanes themselves.
   openQuestions(id: string): Message[] { return this.#followed.get(id)?.conversation.openQuestionMessages() ?? []; }
+  runOf(id: string): PaneRun | undefined { return this.#runs.get(id); }
   sessionOf(id: string): SessionLaneListing | null { return this.#sessionMeta.get(id) ?? null; }
   session(id: string): SessionInfo | undefined { return this.#panes.get(id); }
 
@@ -274,6 +277,7 @@ export class ObservationService {
     try {
       const now = this.#now();
       const listing = await this.#list();
+      this.#runs = new Map(listing.flatMap(w => w.run ? [[w.id, w.run] as const] : []));
       this.#sessionMeta = new Map(listing.flatMap(w => w.session ? [[w.id, w.session] as const] : []));
       this.#nodeOf = new Map(listing.map(w => [w.id, w.node]));
       const bodies = this.#roster.observeListing(listing.map(w => ({ id: workerId(w.id), name: w.name, location: w.location, node: w.node, offline: w.offline })), now);

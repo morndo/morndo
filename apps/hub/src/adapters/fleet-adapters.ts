@@ -10,7 +10,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import { open, readFile, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { Frame, SendProblem, SessionInfo } from "@morndo/node-ops";
-import { JobViewSchema, LIMITS, SEND_PROBLEMS, parseWorkerId, type Expect, type JobView, type OpArgs, type OpResult, type Pane } from "@morndo/protocol";
+import { JobViewSchema, LIMITS, SEND_PROBLEMS, parsePaneRun, parseWorkerId, type Expect, type JobView, type OpArgs, type OpResult, type Pane } from "@morndo/protocol";
 import { NoticeOutbox, type NoticeDelivery } from "../application/job-notice-outbox.ts";
 import { JobResync } from "../application/job-resync.ts";
 import {
@@ -98,7 +98,12 @@ class NodeView {
   setPanes(node: string, panes: unknown) {
     if (!Array.isArray(panes)) return;
     const known = new Map<string, Pane>();
-    for (const p of panes) if (isPane(p) && parseWorkerId(p.workerId)?.node === node) known.set(p.workerId, p);
+    for (const p of panes) {
+      if (!isPane(p) || parseWorkerId(p.workerId)?.node !== node) continue;
+      const { run: raw, ...pane } = p;
+      const run = parsePaneRun(raw);
+      known.set(p.workerId, run === undefined ? pane : { ...pane, run });
+    }
     this.#panes.set(node, known);
   }
   pane(workerId: string): Pane | null {
@@ -211,7 +216,10 @@ export function fleetPorts(client: FleetClient, o: { files: LocalFileStore | nul
       const worker = (id: string, name: string, cwd: string, node: string) => ({
         id, name, location: basename(cwd) || cwd, node, offline: view.status(node) !== "online", conflict: view.conflicted(name),
       });
-      const listed = view.all().map(p => worker(p.workerId, p.window, p.cwd, parseWorkerId(p.workerId)?.node ?? ""));
+      const listed: Awaited<ReturnType<Tmux["listWorkers"]>> = view.all().map(p => ({
+        ...worker(p.workerId, p.window, p.cwd, parseWorkerId(p.workerId)?.node ?? ""),
+        ...(p.run ? { run: p.run } : {}),
+      }));
       for (const l of lanes) {
         if (l.workerId !== null && !view.has(l.node) && parseWorkerId(l.workerId)?.node === l.node) listed.push(worker(l.workerId, l.name, "", l.node));
       }

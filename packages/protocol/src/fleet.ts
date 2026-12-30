@@ -16,6 +16,7 @@ import {
   SignInAccountsArgs, SignInAccountsResult, SignInCancelResult, SignInCodeArgs, SignInCodeResult, SignInIdArgs, SignInStartArgs,
   SignInStartResult, SignInStatusResult,
 } from "./signin.ts";
+import { parsePaneRun, type PaneRun } from "./pane-run.ts";
 import type { TurnStatus } from "./lane-status.ts";
 
 export const FLEET_PROTO = 1;            // the agent channel; accepted: [FLEET_PROTO - 1, FLEET_PROTO] ∩ ≥ 1
@@ -111,7 +112,7 @@ export type SessionStatus = (typeof SESSION_STATUSES)[number];
 // transcript entries (Claude Code cuts the prompt to about 200 characters), which the agent keeps from its transcript
 // reads; kira shows `title || lastPrompt` and the title (fleet clients §5).
 export type Pane = { workerId: string; window: string; cwd: string; sessionId?: string; sessionName?: string; title?: string;
-  claudeVersion?: string; account?: string; permissionMode?: string; status: SessionStatus | null; pid: number | null; topic?: string; lastPrompt?: string };
+  claudeVersion?: string; account?: string; permissionMode?: string; status: SessionStatus | null; pid: number | null; topic?: string; lastPrompt?: string; run?: PaneRun };
 
 // Keys a client may press by name (pane.keys `names`, §5): tmux key names (tmux(1), "KEY BINDINGS"), an allow-list.
 // None starts with "-" or ends in ";", so none reads as a flag or a command separator on tmux's command line.
@@ -665,18 +666,21 @@ export const OP_ARGS = {
   "session.resize": z.object({ as: person(), sessionId: sessionId(), cols: z.int().check(z.gte(1), z.lte(1000)), rows: z.int().check(z.gte(1), z.lte(1000)) }),
 } satisfies Record<OpName, z.ZodMiniType>;
 
-const PaneSchema = z.object({
+const PaneSchema = z.pipe(z.object({
   workerId: workerId(), window: text(), cwd: text(),
   sessionId: z.exactOptional(text()), sessionName: z.exactOptional(text()), title: z.exactOptional(text()), claudeVersion: z.exactOptional(text()),
   account: z.exactOptional(account()), permissionMode: z.exactOptional(sessionWord()),
-  topic: z.exactOptional(text()), lastPrompt: z.exactOptional(text()),
+  topic: z.exactOptional(text()), lastPrompt: z.exactOptional(text()), run: z.exactOptional(z.unknown()),
   // An agent from before session state sends neither, and Claude Code may one day write a status this protocol doesn't
   // know: either reads as null, never as a malformed inventory. A default "short-circuit[s] the parsing process. If the
   // input is undefined, the default value is eagerly returned"; any other value goes through the transform (zod 4.6.5,
   // https://zod.dev/api#defaults and #transforms, read 2026-10-08).
   status: z._default(z.pipe(z.unknown(), z.transform((s): SessionStatus | null => ((SESSION_STATUSES as readonly unknown[]).includes(s) ? s as SessionStatus : null))), null),
   pid: z._default(z.pipe(z.unknown(), z.transform((p): number | null => (typeof p === "number" && Number.isSafeInteger(p) && p >= 1 ? p : null))), null),
-});
+}), z.transform(({ run: raw, ...pane }): Pane => {
+  const run = parsePaneRun(raw);
+  return run === undefined ? pane : { ...pane, run };
+}));
 export const SEND_PROBLEMS = ["menu_open", "draft_present", "no_input_box", "not_submitted", "no_pane", "busy"] as const;
 
 const DELIVERY_STATES = ["queued", "typed", "held", "delivered", "uncertain", "given_up"] as const satisfies readonly DeliveryState[];

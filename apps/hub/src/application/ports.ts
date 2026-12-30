@@ -3,7 +3,7 @@
 // MORNDO_FLEET_SOCKET. Worker IDs are opaque here: "%N" locally, "<node>.<server>.<pane>" in a fleet.
 import type { CheckRunFacts, PrFacts, Upload } from "@morndo/domain";
 import type { Frame, SendProblem, SessionInfo, Terminal as PaneTerminal } from "@morndo/node-ops";
-import type { Delivery, ErrorCode, RunView } from "@morndo/protocol";
+import type { Delivery, ErrorCode, PaneRun, RunView } from "@morndo/protocol";
 
 // `typedAt`: when the node typed it, on the node's own clock, which that node's transcript times are on (echo matching).
 // "node_offline": the fleet refused it before anything was typed (fleet core §5.3, §7; never from this machine's tmux).
@@ -39,7 +39,7 @@ export type Tmux = {            // replaces the port of the same name; the adapt
   // `offline`: its node is not online now; it stays listed with its last screen (fleet core §3.1, §7). Legacy: false.
   // `conflict` (fleet, Task 14): the lane registry has this name in conflict (two windows claim it); legacy never says.
   // `session`: set for a session lane the node's daemon still offers. A tmux pane leaves it off.
-  listWorkers(): Promise<{ id: string; name: string; location: string; node: string; offline: boolean; conflict?: boolean; session?: SessionLaneListing }[]>;
+  listWorkers(): Promise<{ id: string; name: string; location: string; node: string; offline: boolean; conflict?: boolean; session?: SessionLaneListing; run?: PaneRun }[]>;
   capture(id: string): Promise<string | null>;
   captureMany(ids: string[]): Promise<Map<string, string | null>>;
   // `key`: the caller's idempotency key. A node that already typed it answers the stored outcome instead of typing again.

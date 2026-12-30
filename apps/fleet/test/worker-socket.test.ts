@@ -353,8 +353,10 @@ const pane = (workerId: string, window: string, extra: Record<string, unknown> =
 describe("worker socket: a protected lane's words, identity and files", () => {
   it("worker socket: inventory.get and the events stream show a protected pane without its words", async () => {
     const w = await world();
-    const panes = [pane("ctl.3fa2c1d0.0", "manager", { topic: "the owner's words", lastPrompt: "a private prompt", title: "private title", sessionId: SID, sessionName: "private name" }),
-      pane("ctl.3fa2c1d0.1", "worker-a", { topic: "fine to show", sessionId: SID2 })];
+    const run = { slug: "sample-run", updatedAt: "2026-02-04T12:05:00Z", size: "small",
+      steps: [], checks: [], review: null, finished: null, waiting: 0 };
+    const panes = [pane("ctl.3fa2c1d0.0", "manager", { topic: "the owner's words", lastPrompt: "a private prompt", title: "private title", sessionId: SID, sessionName: "private name", run }),
+      pane("ctl.3fa2c1d0.1", "worker-a", { topic: "fine to show", sessionId: SID2, run })];
     const prev = w.ctl.answer;
     w.ctl.answer = req => (req.op === "inventory.get" ? { ok: true, result: { panes, invVersion: 9 } } : prev(req));
     w.ctl.inventory(panes);
@@ -362,9 +364,9 @@ describe("worker socket: a protected lane's words, identity and files", () => {
     const seen = (r: { body: unknown } | null) => ((r ? r.body : {}) as { result: { panes: Record<string, unknown>[] } }).result.panes;
     const asWorker = seen(await w.worker.post("/v1/op", op({ node: "ctl" }, "inventory.get")));
     expect(asWorker.find(p => p.window === "manager")).toEqual({ workerId: "ctl.3fa2c1d0.0", window: "manager", cwd: "", status: "idle", pid: 100 });
-    expect(asWorker.find(p => p.window === "worker-a")).toMatchObject({ topic: "fine to show", sessionId: SID2 });
+    expect(asWorker.find(p => p.window === "worker-a")).toMatchObject({ topic: "fine to show", sessionId: SID2, run });
     const asOwner = seen(await w.owner.post("/v1/op", op({ node: "ctl" }, "inventory.get")));
-    expect(asOwner.find(p => p.window === "manager")).toMatchObject({ topic: "the owner's words", lastPrompt: "a private prompt", sessionId: SID });
+    expect(asOwner.find(p => p.window === "manager")).toMatchObject({ topic: "the owner's words", lastPrompt: "a private prompt", sessionId: SID, run });
     // the events stream: the snapshot a new client gets, and the next inventory event
     for (const [who, client2, hidden] of [["worker", w.worker, true], ["owner", w.owner, false]] as const) {
       const events = await client2.events();
@@ -374,10 +376,12 @@ describe("worker socket: a protected lane's words, identity and files", () => {
       expect(manager?.topic === undefined, who).toBe(hidden);
       expect(manager?.lastPrompt === undefined, who).toBe(hidden);
       expect(manager?.sessionId === undefined, who).toBe(hidden);
+      expect(manager?.run, who).toEqual(hidden ? undefined : run);
       w.ctl.inventory([...panes, pane("ctl.3fa2c1d0.2", "late", { topic: "later" })]);
       await events.when(() => events.received.filter(e => e.t === "inventory" && e.node === "ctl").length >= 2);
       const next = inventoryPanes(events.received.filter(e => e.t === "inventory" && e.node === "ctl").at(-1)).find(p => p.window === "manager");
       expect(next?.title === undefined, who).toBe(hidden);
+      expect(next?.run, who).toEqual(hidden ? undefined : run);
       events.close();
     }
     expect(JSON.stringify(await w.worker.get("/v1/lanes"))).not.toContain("the owner's words");
