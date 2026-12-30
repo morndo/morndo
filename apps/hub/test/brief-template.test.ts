@@ -155,17 +155,19 @@ describe("the optional Numbers table", () => {
         where: "Numbers", text: expect.stringMatching(/Why now.*Options compared/) }]);
     });
 
-  it("round trips the whole brief, including its table and optional fields", () => {
+  it("round trips the Numbers table in display markdown that starts at the headline", () => {
     const { draft } = parseBriefMarkdown(withNumbers(numbersSection(
       String.raw`| Trial size | 27 | Aster Vale | Trial \| appendix |`, "| Files | 31 | - | |",
     )));
-    const first = lintBrief({ ...draft, blocking: true, task: "T-25", ref: "sample-trial" }, NOW);
+    const first = lintBrief(draft, NOW);
     expect(first.problems).toEqual([]);
     expect(first.brief).not.toBeNull();
     const printed = briefMarkdown(first.brief!);
-    expect(printed).toContain("## Numbers\n" + numbersHeader);
-    const parsed = parseBriefMarkdown(printed);
+    const table = /^## Numbers\n[\s\S]+?(?=\n\n## )/m.exec(printed)?.[0];
+    expect(table).toContain(numbersHeader);
+    const parsed = parseBriefMarkdown(withNumbers(table + "\n\n"));
     expect(parsed.problems).toEqual([]);
-    expect(lintBrief(parsed.draft, NOW)).toEqual(first);
+    expect(parsed.draft.numbers).toEqual(first.brief!.numbers);
+    expect(printed).toMatch(/^# Approve option B:/);
   });
 });

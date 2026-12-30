@@ -356,6 +356,7 @@ it("prints a task template and forwards a worker task with its default done word
   const shown = await cli(["show", "d-1"], manager);
   expect(shown.out).toContain("done: Done");
   expect(shown.out).toContain("Copy: Pickup note");
+  expect(shown.out).not.toMatch(/^---$/m);
   const lint = await cli(["lint", "task.md"], null, { files: { "task.md": ownerTask().replace("Call the shop.", "Send the password.") } });
   expect(lint.code).toBe(0);
   expect(lint.err).toContain("secret request");
@@ -455,7 +456,11 @@ it("refuses stored picture descriptors in task JSON as in decision JSON", async 
   }
 });
 
-it("files a checked number through morndo-decide and shows the table", async () => {
+it("warns about omitted Numbers on dry run and shows a filed table as display markdown", async () => {
+  const warning = "warning ask_no_numbers (numbers): the ask has a number in bold; use Numbers to say who checked it and where";
+  expect(await cli(["new", "-", "--dry"], manager)).toEqual({ code: 0, out: "Would file", err: warning });
+  expect(hub.store.currentBriefs()).toEqual([]);
+  expect(await cli(["new", "-"], manager)).toEqual({ code: 0, out: "d-1", err: warning });
   const table = [
     "## Numbers", "| Number | Value | Checked by | Where |",
     "|---|---|---|---|", "| Trial size | 27 | Aster Vale | Trial log |", "", "",
@@ -466,4 +471,5 @@ it("files a checked number through morndo-decide and shows the table", async () 
   const shown = await cli(["show", filed.out], manager);
   expect(shown.code, shown.err).toBe(0);
   expect(shown.out).toContain(table.trimEnd());
+  expect(shown.out).not.toMatch(/^---$/m);
 });

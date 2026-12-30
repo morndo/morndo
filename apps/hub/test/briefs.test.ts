@@ -207,17 +207,20 @@ describe("filing a brief", () => {
     expect(expectContract<DecisionView>("DecisionView", result.status, result.body).numbers).toEqual([]);
   });
 
-  it("projects checked and unchecked numbers in order and redacts all four strings", async () => {
+  it("projects numbers as plain text in order and redacts all four strings", async () => {
     await boot();
     const brief = briefJson();
     const sample = "sk-ant-" + "z".repeat(30);
     const numbers = [
       { label: sample, value: sample, checkedBy: sample, where: sample },
+      { label: "Rows \\| day", value: "**412**", checkedBy: "*Aster Vale*", where: "`count.sql` on the read copy" },
+      { label: "Export size", value: "16 KiB", checkedBy: "_Aster Vale_", where: "[export](https://example.com/export)" },
       { label: "Queue size", value: "11", checkedBy: null, where: null },
     ];
     const api = agent(manager());
     const filed = await api.call("POST", "/api/agent/decisions", { json: { ...brief, numbers } });
     expect(filed.status, await filed.clone().text()).toBe(201);
+    expect(hub.store.brief("d-1")?.brief).toMatchObject({ numbers });
     hub.escalations.poll();
     const cookie = await signedCookie(hub);
     const queue = await readCockpit(hub, "/api/cockpit/decisions", cookie);
@@ -226,15 +229,18 @@ describe("filing a brief", () => {
     const view = expectContract<DecisionView>("DecisionView", result.status, result.body);
     expect(view.numbers).toEqual([
       { label: "[redacted]", value: "[redacted]", sub: "Checked by [redacted], [redacted]", money: null },
+      { label: "Rows | day", value: "412", sub: "Checked by Aster Vale, count.sql on the read copy", money: null },
+      { label: "Export size", value: "16 KiB", sub: "Checked by Aster Vale, export", money: null },
       { label: "Queue size", value: "11", sub: "Not checked", money: null },
     ]);
     expect(view.provenance).toBeNull();
     const legacy = await readCockpit(hub, "/api/escalations", cookie);
     const legacyItem = DecisionItemSchema.parse((legacy.body as { items: unknown[] }).items[0]);
     expect(legacyItem.brief).toMatchObject({ numbers: [
-      { label: "[redacted]", value: "[redacted]", checkedBy: "[redacted]", where: "[redacted]" }, numbers[1],
+      { label: "[redacted]", value: "[redacted]", checkedBy: "[redacted]", where: "[redacted]" }, ...numbers.slice(1),
     ] });
     expect(legacyItem.details).toContain("| [redacted] | [redacted] | [redacted] | [redacted] |");
+    expect(legacyItem.details).toContain("| Rows \\| day | **412** | *Aster Vale* | `count.sql` on the read copy |");
     expect(JSON.stringify(legacy.body)).not.toContain(sample);
   });
 
