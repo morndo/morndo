@@ -23,6 +23,10 @@ final class PullsModel {
 }
 
 enum PullWords {
+    // Compile-time stubs for the tests-first commit.
+    static func internalLink(_ pull: Cockpit.PullRequest) -> (title: String, page: Page)? { nil }
+    static func githubLink(_ address: String) -> (title: String, url: URL)? { nil }
+
     static func crumb(_ view: Cockpit.PullsView) -> String {
         "\(view.items.count { $0.state != .released }) open"
     }

@@ -57,6 +57,56 @@ import Testing
     }
 
     @Test(arguments: [
+        (HubFailure.http(status: 500, problem: nil), "The hub could not do that."),
+        (.unreachable("Connection failed."), "The hub cannot be reached."),
+    ])
+    func refreshFailureKeepsTheLoadedView(error: HubFailure, words: String) async throws {
+        let hub = MockHub()
+        let expected = try serve([pull(12)], on: hub)
+        let model = PullsModel(hub: hub)
+        await model.load()
+        try #require(model.view == expected)
+
+        hub.fail("/pulls", error)
+        await model.load()
+
+        #expect(model.failure == words)
+        #expect(model.view == expected)
+    }
+
+    @Test(arguments: [
+        (.init(kind: .decision, id: "sample-review"), "fallback-lane", "Open brief", .decision("sample-review")),
+        (.init(kind: .topic, id: "orchard"), "fallback-lane", "Go to Orchard", .topic("orchard")),
+        (.init(kind: .lane, id: "target-lane"), "fallback-lane", "Open lane", .lane("target-lane")),
+        (.init(kind: .run, id: "sample-run"), "fallback-lane", "Open lane", .lane("fallback-lane")),
+        (nil, "fallback-lane", "Open lane", .lane("fallback-lane")),
+        (.init(kind: .run, id: "sample-run"), nil, nil, nil),
+        (nil, nil, nil, nil),
+    ] as [(Cockpit.Target?, Cockpit.LaneId?, String?, Page?)])
+    func internalButton(target: Cockpit.Target?, lane: Cockpit.LaneId?, title: String?, page: Page?) {
+        var item = pull(12)
+        item.target = target
+        item.laneId = lane
+
+        let button = PullWords.internalLink(item)
+        #expect(button?.title == title)
+        #expect(button?.page == page)
+    }
+
+    @Test func githubButtonUsesTheHTTPSAddress() {
+        let address = "https://code.example.test/pulls/12"
+        let button = PullWords.githubLink(address)
+
+        #expect(button?.title == "Open on GitHub")
+        #expect(button?.url.absoluteString == address)
+    }
+
+    @Test(arguments: ["", "http://code.example.test/pulls/12", "javascript:void(0)", "https:///pulls/12"])
+    func githubButtonRequiresHTTPSAndAHost(address: String) {
+        #expect(PullWords.githubLink(address) == nil)
+    }
+
+    @Test(arguments: [
         (Cockpit.GateState.pass, 2 as Int64?, "Tests", "Tests, passed"),
         (.running, 1, "Tests", "Tests, running"),
         (.running, 2, "Tests, round 2", "Tests, round 2, running"),
