@@ -2139,6 +2139,14 @@ extension Cockpit {
         }
     }
 
+    /// A number shown under one side of a comparison. Added in 1.21.0.
+    struct DecisionFigure: Codable, Hashable, Sendable {
+        /// A short qualification or source. Added in 1.21.0.
+        var note: String? = nil
+        /// The number in words, including its unit. Added in 1.21.0.
+        var value: String
+    }
+
     /// Identifier of a decision.
     struct DecisionId: RawRepresentable, Codable, Hashable, Sendable, Comparable, ExpressibleByStringLiteral, CustomStringConvertible {
         var rawValue: String
@@ -2274,6 +2282,8 @@ extension Cockpit {
 
     /// A literal passage.
     struct DecisionSideText: Codable, Hashable, Sendable {
+        /// The figure for this side. Added in 1.21.0.
+        var figure: DecisionFigure? = nil
         /// Plain text, with whitespace intact.
         var text: String
     }
@@ -2285,6 +2295,8 @@ extension Cockpit {
         var alt: String
         /// Why the picture matters.
         var caption: String
+        /// The figure for this side. Added in 1.21.0.
+        var figure: DecisionFigure? = nil
         /// Original height in pixels.
         var height: UInt32
         /// Original width in pixels.

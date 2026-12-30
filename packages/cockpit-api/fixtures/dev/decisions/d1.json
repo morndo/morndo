@@ -32,11 +32,19 @@
       "title": "Export status",
       "today": {
         "kind": "text",
-        "text": "Preparing file"
+        "text": "Preparing file",
+        "figure": {
+          "value": "12 support requests",
+          "note": "Last 14 days"
+        }
       },
       "after": {
         "kind": "text",
-        "text": "9 rows written. 12 remain."
+        "text": "9 rows written. 12 remain.",
+        "figure": {
+          "value": "5 support requests",
+          "note": "14-day pilot"
+        }
       }
     },
     {

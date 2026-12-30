@@ -375,6 +375,17 @@ pub enum DecisionBlock {
     Unknown,
 }
 
+/// A number shown under one side of a comparison. Added in 1.21.0.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionFigure {
+    /// The number in words, including its unit. Added in 1.21.0.
+    pub value: String,
+    /// A short qualification or source. Added in 1.21.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
 /// One side of a Today and After comparison. Added in 1.16.0.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -384,6 +395,9 @@ pub enum DecisionSide {
     Text {
         /// Plain text, with whitespace intact.
         text: String,
+        /// The figure for this side. Added in 1.21.0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        figure: Option<DecisionFigure>,
     },
     /// One still image. Fetch its bytes inside this decision. Added in 1.17.0.
     Picture {
@@ -397,6 +411,9 @@ pub enum DecisionSide {
         width: u32,
         /// Original height in pixels.
         height: u32,
+        /// The figure for this side. Added in 1.21.0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        figure: Option<DecisionFigure>,
     },
     #[serde(other)]
     #[schemars(skip)]

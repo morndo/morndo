@@ -29,7 +29,9 @@ export function preparePictures(input: FiledBrief<PictureFile>, files: unknown) 
     return picture;
   }
   function side(part: BriefSide<PictureFile>) {
-    return part.kind === "picture" ? resolve(part) : part;
+    if (part.kind === "text") return part;
+    const picture = resolve(part);
+    return part.figure ? { ...picture, figure: part.figure } : picture;
   }
   const { blocks, ...fields } = input;
   const brief: FiledBrief = fields;

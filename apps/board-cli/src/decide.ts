@@ -48,6 +48,7 @@ lanes share) and agent-manager.token (used only for the window named manager); a
 Between Why now and Options compared add optional ## Numbers with who checked each number and where.
 After Evidence add optional ## Examples with literal Example:, Today: and After:, or Copy: blocks.
 Use Picture: file | caption | alt alone or under Today: or After: in place of a fence.
+If the change has a number, give both sides a \`Figure:\`. Put Figure: value | note below each fence or picture. The note is optional.
 Crop to what matters. Remove names and secrets first because the hub cannot hide them in a picture.
 The caption says why it matters. The alt says what the reader learns from it.
 A worker's brief is a draft until the manager forwards it.

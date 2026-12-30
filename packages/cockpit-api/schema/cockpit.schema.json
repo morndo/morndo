@@ -4240,6 +4240,26 @@
       ],
       "type": "string"
     },
+    "DecisionFigure": {
+      "description": "A number shown under one side of a comparison. Added in 1.21.0.",
+      "properties": {
+        "note": {
+          "description": "A short qualification or source. Added in 1.21.0.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": {
+          "description": "The number in words, including its unit. Added in 1.21.0.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "type": "object"
+    },
     "DecisionId": {
       "description": "Identifier of a decision.",
       "pattern": "^[a-z0-9][a-z0-9-]{0,199}$",
@@ -4450,6 +4470,17 @@
         {
           "description": "A literal passage.",
           "properties": {
+            "figure": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DecisionFigure"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The figure for this side. Added in 1.21.0."
+            },
             "kind": {
               "const": "text",
               "type": "string"
@@ -4475,6 +4506,17 @@
             "caption": {
               "description": "Why the picture matters.",
               "type": "string"
+            },
+            "figure": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DecisionFigure"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The figure for this side. Added in 1.21.0."
             },
             "height": {
               "description": "Original height in pixels.",
@@ -15318,5 +15360,5 @@
   },
   "$id": "urn:morndo:cockpit-api:1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-contract-version": "1.20.0"
+  "x-contract-version": "1.21.0"
 }
