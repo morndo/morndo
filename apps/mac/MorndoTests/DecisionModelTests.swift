@@ -141,16 +141,17 @@ import Testing
         #expect(labels["d1"] == model.approveLabel)
     }
 
-    @Test func theCaseStartsAtTwoAndMovesTheNumbersToFour() async {
+    @Test func checkedNumbersComeRightAfterTheQuestionInAFiledCase() async {
         let hub = MockHub.gtm()
         hub.reply(Path.decision("d1"), fixture: "decision-d1") {
             $0["blocks"] = nil
+            $0["numbers"] = [["label": "Trial size", "value": "27", "sub": "Checked by Aster Vale, Trial log", "money": NSNull()]]
             $0["sections"] = [["title": "Why now", "text": "Due **today**."],
                               ["title": "Options compared", "text": "Keep both."]]
         }
         let model = DecisionModel(hub: hub, id: "d1")
         await model.load()
-        #expect(model.sections == [.context, .filed(0), .filed(1), .numbers, .scenarios, .suggestion, .nextSteps])
+        #expect(model.sections == [.context, .numbers, .filed(0), .filed(1), .scenarios, .suggestion, .nextSteps])
         #expect(model.view?.sections?.map(\.title) == ["Why now", "Options compared"])
     }
 

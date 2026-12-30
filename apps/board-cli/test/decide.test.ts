@@ -43,13 +43,13 @@ async function cli(argv: string[], token: string | null, o: { lane?: string; fil
 }
 
 describe("lint and usage", () => {
-  it("the blank is refused, one problem a line, and the example is clean", async () => {
+  it("the blank is refused, one problem a line, and the example can omit Numbers", async () => {
     const blank = await cli(["lint", "blank.md"], null, { files: { "blank.md": (await cli(["template"], null)).out + "\n" } });
     expect(blank.code).toBe(1);
     expect(blank.err.split("\n").every(l => l.startsWith("error "))).toBe(true);
     expect(blank.out).toBe("");
     const clean = await cli(["lint", "-"], null);
-    expect(clean).toMatchObject({ code: 0, err: "", out: "" });
+    expect(clean).toMatchObject({ code: 0, err: expect.stringMatching(/^warning .*numbers/i), out: "" });
   });
   it("a missing command is usage, a dead hub is unreachable, and a bad token is refused", async () => {
     expect((await cli(["new"], manager)).code).toBe(2);
@@ -453,4 +453,17 @@ it("refuses stored picture descriptors in task JSON as in decision JSON", async 
     const restated = await cli(["restate", id, "shown.json", "--json"], manager, { files: { "shown.json": JSON.stringify(shown.brief) } });
     expect(restated).toMatchObject({ code: 1, err: expect.stringContaining("give only a file, caption and alt") });
   }
+});
+
+it("files a checked number through morndo-decide and shows the table", async () => {
+  const table = [
+    "## Numbers", "| Number | Value | Checked by | Where |",
+    "|---|---|---|---|", "| Trial size | 27 | Aster Vale | Trial log |", "", "",
+  ].join("\n");
+  const source = example().replace("## Options compared", table + "## Options compared");
+  const filed = await cli(["new", "brief.md"], manager, { files: { "brief.md": source } });
+  expect(filed.code, filed.err).toBe(0);
+  const shown = await cli(["show", filed.out], manager);
+  expect(shown.code, shown.err).toBe(0);
+  expect(shown.out).toContain(table.trimEnd());
 });

@@ -81,7 +81,9 @@ const item = (id: string, over: Partial<DecisionItem>): DecisionItem => ({
   askedAgain: false,
   answerable: null,
   version: "v1",
-  brief: spendBrief(),
+  brief: { ...spendBrief(),
+    numbers: [{ label: "Trial size", value: "27", checkedBy: "Aster Vale", where: "Trial log" }],
+  },
   briefVersion: 1,
   draftedBy: null,
   ...over,
@@ -238,6 +240,7 @@ describe("the phone brief sheet", () => {
     await dialog.waitFor();
     expect(await dialog.locator("table.compare").evaluate(el => getComputedStyle(el).display)).toBe("none");
     await dialog.getByRole("heading", { name: "Year-one cost" }).waitFor();
+    await dialog.getByRole("row", { name: "Trial size 27 Aster Vale Trial log" }).waitFor();
     await dialog.locator(".factors").getByText("Recommended").first().waitFor();
     await dialog.getByText("Costs are cash only.").waitFor();
     const heights = await dialog.locator("footer .act").evaluateAll(els => els.map(e => e.getBoundingClientRect().height));

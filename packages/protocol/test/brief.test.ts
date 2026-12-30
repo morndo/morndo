@@ -122,3 +122,14 @@ it("reads older cases and literal comparison sides on the wire", () => {
   expect(DecisionBriefSchema.parse({ ...brief, blocks })).toMatchObject({ blocks });
   expect(DecisionBriefSchema.parse(brief)).not.toHaveProperty("blocks");
 });
+
+it("reads checked numbers on the wire and in the agent tool shape", () => {
+  const numbers = [
+    { label: "Trial size", value: "27", checkedBy: "Aster Vale", where: "Trial log" },
+    { label: "Queue size", value: "11", checkedBy: null, where: null },
+  ];
+  expect(read({ ...item, brief: { ...brief, numbers } }).brief).toEqual({ ...brief, numbers });
+  expect(DecisionDraftSchema.parse({ ...brief, numbers })).toEqual({ ...brief, numbers });
+  expect(read(item).brief).toEqual(brief);
+  expect(DecisionDraftSchema.parse(brief)).toEqual(brief);
+});

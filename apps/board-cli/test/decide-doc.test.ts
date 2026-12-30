@@ -31,7 +31,12 @@ describe("the decision-request guide matches the command", () => {
     expect(fence(doc, "The template")).toBe(BRIEF_TEMPLATE);
     const out: string[] = [];
     expect(await run(["template"], {}, { fetch, lane: async () => null, read: async () => "", out: l => out.push(l), err: () => {} })).toBe(0);
-    expect(`${out.join("\n")}\n`).toBe(BRIEF_TEMPLATE);
+    const printed = out.join("\n") + "\n";
+    expect(printed).toBe(BRIEF_TEMPLATE);
+    const numbers = /## Numbers\n([\s\S]*?)## Options compared/.exec(printed)?.[1];
+    expect(numbers).toContain("| Number | Value | Checked by | Where |");
+    expect(numbers).toMatch(/optional/i);
+    expect(doc).toMatch(/if only you .*write your own name/i);
   });
   it("the owner task blank is the CLI's template", async () => {
     expect(fence(doc, "Something only the principal can do")).toBe(TASK_TEMPLATE);
@@ -39,10 +44,10 @@ describe("the decision-request guide matches the command", () => {
     expect(await run(["template", "--task"], {}, { fetch, lane: async () => null, read: async () => "", out: l => out.push(l), err: () => {} })).toBe(0);
     expect(`${out.join("\n")}\n`).toBe(TASK_TEMPLATE);
   });
-  it("the example lints with no errors and no warnings at 2026-10-01", () => {
+  it("the example lints without Numbers at 2026-10-01", () => {
     const parsed = parseBriefMarkdown(fence(doc, "An example"));
     expect(parsed.problems).toEqual([]);
-    expect(lintBrief(parsed.draft, NOW).problems).toEqual([]);
+    expect(lintBrief(parsed.draft, NOW).problems).toEqual([expect.objectContaining({ level: "warning", where: "numbers" })]);
   });
   it("the card blank is the CLI's, and the card example is clean", async () => {
     expect(fence(doc, "The card template")).toBe(CARD_TEMPLATE);

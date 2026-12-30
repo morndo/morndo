@@ -17,6 +17,12 @@ const fence = (heading: string) => {
   return doc.slice(open + marker.length, close + 1);
 };
 const example = () => fence("An example");
+const numbersHeader = "| Number | Value | Checked by | Where |";
+const numbersRule = "|---|---|---|---|";
+const sampleRow = "| Trial size | 27 | Aster Vale | Trial log |";
+const numbersSection = (...rows: string[]) => ["## Numbers", numbersHeader, numbersRule, ...rows, "", ""].join("\n");
+const withNumbers = (section: string) => example().replace("## Options compared", section + "## Options compared");
+
 
 describe("the brief template", () => {
   it("is the guide's blank, and the blank is not a brief", () => {
@@ -44,14 +50,15 @@ describe("the brief template", () => {
     expect(parsed.problems).toEqual([]);
     const result = lintBrief(parsed.draft, NOW);
     expect(result.problems).toEqual([]);
+    expect(result.brief).toHaveProperty("numbers", [expect.objectContaining({ value: "Print **2** signs by 2030-10-12." })]);
     expect(result.brief?.blocks).toEqual(include ? [{ kind: "example", title: "Opening hours", text: "Print **2** signs by 2030-10-12." }] : undefined);
   });
 
-  it("reads the guide's example with no errors and no warnings", () => {
+  it("reads the guide's example without Numbers", () => {
     const parsed = parseBriefMarkdown(example());
     expect(parsed.problems).toEqual([]);
     const lint = lintBrief(parsed.draft, NOW);
-    expect(lint.problems).toEqual([]);
+    expect(lint.problems).toEqual([expect.objectContaining({ level: "warning", where: "numbers" })]);
     expect(lint.brief).toMatchObject({ topic: "Support inbox triage", recommend: "b", minutes: 4 });
   });
 
@@ -104,4 +111,61 @@ it.each([0, 1, 2, 3])("accepts %i spaces on either fence and preserves four as l
 
 it("four spaces cannot open an example", () => {
   expect(parseBriefMarkdown([example(), "## Examples", "Copy:", "    ```", "one", "```"].join("\n")).problems).toHaveLength(1);
+});
+
+describe("the optional Numbers table", () => {
+  it("reads rows in order and keeps an escaped pipe in a cell", () => {
+    const { draft, problems } = parseBriefMarkdown(withNumbers(numbersSection(
+      sampleRow, String.raw`| Saved time | 8 h | Aster Vale | Trial \| appendix |`,
+      "| Queue size | 11 | | Ignore this |", "| Files | 31 | - | |",
+      "| Weeks | 3 | No | |", "| Reviews | 5 | not checked | |",
+    )));
+    expect(problems).toEqual([]);
+    expect(draft.numbers).toEqual([
+      { label: "Trial size", value: "27", checkedBy: "Aster Vale", where: "Trial log" },
+      { label: "Saved time", value: "8 h", checkedBy: "Aster Vale", where: String.raw`Trial \| appendix` },
+      { label: "Queue size", value: "11", checkedBy: null, where: null },
+      { label: "Files", value: "31", checkedBy: null, where: null },
+      { label: "Weeks", value: "3", checkedBy: null, where: null },
+      { label: "Reviews", value: "5", checkedBy: null, where: null },
+    ]);
+  });
+
+  it.each([
+    ["wrong columns", numbersSection(sampleRow).replace("| Number |", "| Metric |"), /header/i, /Number.*Value.*Checked by.*Where/i],
+    ["wrong delimiter width", numbersSection(sampleRow).replace(numbersRule, "|---|---|---|"), /delimiter/i, /four|4/i],
+    ["no rows", numbersSection(), /row 1/i, /at least one|1 to 6/i],
+    ["seven rows", numbersSection(...Array<string>(7).fill(sampleRow)), /row 7/i, /six|6/i],
+    ["empty number", numbersSection(sampleRow, "| | 8 | | |"), /row 2/i, /number/i],
+    ["empty value", numbersSection(sampleRow, "| Saved time | | | |"), /row 2/i, /value/i],
+    ["checker without a source", numbersSection(sampleRow, "| Time | 8 | Aster Vale | |"), /row 2/i, /where/i],
+    ["short row", numbersSection(sampleRow, "| Time | 8 |"), /row 2/i, /four|4/i],
+    ["row without pipes", numbersSection(sampleRow, "Time 8"), /row 2/i, /four|4/i],
+    ["duplicate heading", numbersSection(sampleRow) + numbersSection(sampleRow), /Numbers/i, /once|twice/i],
+  ])("reports one problem for %s", (_, section, where, message) => {
+    const { problems } = parseBriefMarkdown(withNumbers(section));
+    expect(problems).toEqual([{ level: "error", code: expect.any(String),
+      where: expect.stringMatching(where), text: expect.stringMatching(message) }]);
+  });
+
+  it.each(["## The ask", "## Why now", "## Why the recommendation", "## Evidence"])(
+    "refuses Numbers before %s", heading => {
+      const parsed = parseBriefMarkdown(example().replace(heading, numbersSection(sampleRow) + heading));
+      expect(parsed.problems).toEqual([{ level: "error", code: expect.any(String),
+        where: "Numbers", text: expect.stringMatching(/Why now.*Options compared/) }]);
+    });
+
+  it("round trips the whole brief, including its table and optional fields", () => {
+    const { draft } = parseBriefMarkdown(withNumbers(numbersSection(
+      String.raw`| Trial size | 27 | Aster Vale | Trial \| appendix |`, "| Files | 31 | - | |",
+    )));
+    const first = lintBrief({ ...draft, blocking: true, task: "T-25", ref: "sample-trial" }, NOW);
+    expect(first.problems).toEqual([]);
+    expect(first.brief).not.toBeNull();
+    const printed = briefMarkdown(first.brief!);
+    expect(printed).toContain("## Numbers\n" + numbersHeader);
+    const parsed = parseBriefMarkdown(printed);
+    expect(parsed.problems).toEqual([]);
+    expect(lintBrief(parsed.draft, NOW)).toEqual(first);
+  });
 });

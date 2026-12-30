@@ -7,12 +7,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { lintBrief } from "@morndo/domain";
+import type { DecisionView } from "@morndo/cockpit-api";
+import { DecisionItemSchema } from "@morndo/protocol";
 import { parseBriefMarkdown } from "../src/adapters/brief-template.ts";
 import { ledgerReader } from "../src/adapters/ledger.ts";
 import { EscalationService, type Watch } from "../src/application/escalation-service.ts";
 import { ORIGIN, startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 import { addPerson, PEOPLE } from "./helpers/rights.ts";
-import { readCockpit, signedCookie } from "./helpers/cockpit.ts";
+import { expectContract, readCockpit, signedCookie } from "./helpers/cockpit.ts";
 import { frameText } from "./http-crash-fixture.ts";
 import type { RawData, WebSocket } from "ws";
 
@@ -187,14 +189,68 @@ describe("filing a brief", () => {
     const body = await json(filed);
     expect(body.id).toBe("d-1");
     expect(body.version).toBe(1);
-    expect(body.warnings).toEqual([]);
+    const warning = expect.objectContaining({ level: "warning", where: "numbers" });
+    expect(body.warnings).toEqual([warning]);
     const again = await api.call("POST", "/api/agent/decisions?dry=1", { markdown: example() });
     expect(again.status).toBe(200);
-    expect(await json(again)).toMatchObject({ dry: true, warnings: [] });
+    expect(await json(again)).toMatchObject({ dry: true, warnings: [warning] });
     expect(hub.store.currentBriefs()).toHaveLength(1);
     const asJson = await api.call("POST", "/api/agent/decisions", { json: briefJson() });
     expect(asJson.status).toBe(201);
     expect((await json(asJson)).id).toBe("d-2");
+    expect(hub.store.brief("d-2")?.brief).toEqual(briefJson());
+    hub.escalations.poll();
+    const cookie = await signedCookie(hub);
+    const queue = await readCockpit(hub, "/api/cockpit/decisions", cookie);
+    const id = (queue.body as { items: { id: string }[] }).items.find(i => i.id.startsWith("d-2--"))!.id;
+    const result = await readCockpit(hub, "/api/cockpit/decisions/" + id, cookie);
+    expect(expectContract<DecisionView>("DecisionView", result.status, result.body).numbers).toEqual([]);
+  });
+
+  it("projects checked and unchecked numbers in order and redacts all four strings", async () => {
+    await boot();
+    const brief = briefJson();
+    const sample = "sk-ant-" + "z".repeat(30);
+    const numbers = [
+      { label: sample, value: sample, checkedBy: sample, where: sample },
+      { label: "Queue size", value: "11", checkedBy: null, where: null },
+    ];
+    const api = agent(manager());
+    const filed = await api.call("POST", "/api/agent/decisions", { json: { ...brief, numbers } });
+    expect(filed.status, await filed.clone().text()).toBe(201);
+    hub.escalations.poll();
+    const cookie = await signedCookie(hub);
+    const queue = await readCockpit(hub, "/api/cockpit/decisions", cookie);
+    const id = (queue.body as { items: { id: string }[] }).items[0]!.id;
+    const result = await readCockpit(hub, "/api/cockpit/decisions/" + id, cookie);
+    const view = expectContract<DecisionView>("DecisionView", result.status, result.body);
+    expect(view.numbers).toEqual([
+      { label: "[redacted]", value: "[redacted]", sub: "Checked by [redacted], [redacted]", money: null },
+      { label: "Queue size", value: "11", sub: "Not checked", money: null },
+    ]);
+    expect(view.provenance).toBeNull();
+    const legacy = await readCockpit(hub, "/api/escalations", cookie);
+    const legacyItem = DecisionItemSchema.parse((legacy.body as { items: unknown[] }).items[0]);
+    expect(legacyItem.brief).toMatchObject({ numbers: [
+      { label: "[redacted]", value: "[redacted]", checkedBy: "[redacted]", where: "[redacted]" }, numbers[1],
+    ] });
+    expect(legacyItem.details).toContain("| [redacted] | [redacted] | [redacted] | [redacted] |");
+    expect(JSON.stringify(legacy.body)).not.toContain(sample);
+  });
+
+  it.each([
+    { raw: "27", where: "numbers" },
+    { raw: [null], where: "numbers[0]" },
+    { raw: [{ label: "Trial size", value: 27, checkedBy: null, where: null }], where: "numbers[0].value" },
+    { raw: [{ label: "Trial size", value: "27", checkedBy: [], where: null }], where: "numbers[0].checkedBy" },
+    { raw: [{ label: "Trial size", value: "27", checkedBy: "Aster Vale", where: {} }], where: "numbers[0].where" },
+  ])("refuses a wrong JSON type at $where", async ({ raw, where }) => {
+    await boot();
+    const api = agent(manager());
+    const refused = await api.call("POST", "/api/agent/decisions", { json: { ...briefJson(), numbers: raw } });
+    expect(refused.status).toBe(422);
+    expect(await json(refused)).toMatchObject({ error: "brief_refused", warnings: [], problems: [{ level: "error", where }] });
+    expect(hub.store.currentBriefs()).toEqual([]);
   });
 
   it("a vague brief is 422 with the problem codes and nothing is stored", async () => {

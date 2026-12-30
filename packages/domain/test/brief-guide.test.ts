@@ -110,9 +110,9 @@ function guideDraft(): Record<string, unknown> {
 }
 
 describe("the guide's example (docs/agents/decision-requests.md)", () => {
-  it("lints with no errors and no warnings", () => {
+  it("lints with only the optional Numbers warning", () => {
     const r = lintBrief(guideDraft(), NOW);
-    expect(r.problems).toEqual([]);
+    expect(r.problems).toEqual([expect.objectContaining({ level: "warning", where: "numbers" })]);
     expect(r.brief).not.toBe(null);
   });
   it("negative control: a section dropped from what the page says is refused", () => {
