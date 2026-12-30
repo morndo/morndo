@@ -299,7 +299,7 @@ export class SessionCommands {
     }
     if (out.rpcCode === -32003) return refused(409, "conflict", "The session is not running.");
     if (out.rpcCode === -32004) return refused(409, "conflict", "The session is running.");
-    if (act === "session.stop" && stopDisabled(out, act)) return refused(403, "forbidden", "Stopping is switched off here for now.");
+    if (act === "session.stop" && stopDisabled(out, act)) return refused(409, "conflict", "Stopping is switched off here for now.");
     const what = act === "session.stop" ? "stopped the session" : "restarted the session";
     return failed(out, what);
   }

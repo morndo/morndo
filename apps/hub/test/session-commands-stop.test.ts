@@ -36,7 +36,7 @@ describe("stop refusals", () => {
   it.each([
     { act: "close", id: "%7", op: "lane.stop", status: 409, code: "conflict" },
     { act: "close", id: session, op: "session.stop", status: 409, code: "conflict" },
-    { act: "stop", id: session, op: "session.stop", status: 403, code: "forbidden" },
+    { act: "stop", id: session, op: "session.stop", status: 409, code: "conflict" },
   ])("$act refused by $op leaves the lane open and retries the same key", async ({ act, id, op, status, code }) => {
     const { run, calls, store, laneId } = setup(id, denied(disabled(op)));
     const first = await run(act);
