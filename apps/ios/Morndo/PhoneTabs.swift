@@ -88,8 +88,9 @@ struct PhoneHome: View {
 
     private func button(_ tab: PhoneTabs.Tab) -> some View {
         let selected = tabs.selected == tab
-        let select: () -> Void = { tabs.select(tab) }
-        return Button(action: select) {
+        return Button {
+            tabs.select(tab)
+        } label: {
             VStack(spacing: 2) {
                 IconView(name: tab.icon, size: 22)
                 PhoneTabWord(word: tab.rawValue, selected: selected)
@@ -103,11 +104,7 @@ struct PhoneHome: View {
         .accessibilityShowsLargeContentViewer {
             Label { Text(tab.rawValue) } icon: { IconView(name: tab.icon, size: 64) }
         }
-        // Expose one stop even when the viewer hosts its own control.
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: tab.rawValue))
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction(.default, select)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func bar(bottomInset: CGFloat) -> some View {
