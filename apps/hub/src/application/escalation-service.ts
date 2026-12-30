@@ -384,9 +384,14 @@ export class EscalationService {
     const ledger = this.#ledger ? this.#ledger() : null;
     this.#lastLedger = ledger;
     const openLedger = new Set(ledger?.ok ? ledger.items.filter(item => item.open).map(item => item.id) : []);
-    const briefs = (this.#briefs?.() ?? []).filter(b =>
-      !(b.ref !== null && b.closed?.state === "withdrawn" && isTaskBrief(b.brief) && openLedger.has(b.ref)));
-    this.#briefOf = new Map(briefs.map(b => [b.id, b]));
+    const briefs = this.#briefs?.() ?? [];
+    // Keep the last list-backed projection on a bad read. On a cold start,
+    // there is no projection to keep until the list can be read.
+    const refs = ledger?.ok === false
+      ? [...this.#briefOf.values()].filter(b => b.ref !== null)
+      : briefs.filter(b => b.ref !== null &&
+        !(b.closed?.state === "withdrawn" && isTaskBrief(b.brief) && openLedger.has(b.ref)));
+    this.#briefOf = new Map([...briefs.filter(b => b.ref === null), ...refs].map(b => [b.id, b]));
     const sightings = [...this.#managerSightings(ledger, now), ...this.#workerSightings(now), ...this.#hubSightings(), ...this.#memorySightings(), ...this.#signinSightings()];
     const changed = this.#x.reconcile(sightings, now, ledger?.ok ?? true);
     for (const id of this.#buttons.keys()) if (!this.#x.get(id)) this.#buttons.delete(id);   // kept as long as its ask
@@ -649,11 +654,13 @@ export class EscalationService {
     const out: Sighting[] = [];
     for (const [id, b] of buttons) this.#buttons.set(id, b);
     for (const id of ids) {
+      const onList = isLedgerId(id);
+      // Reconcile marks known list asks unreadable without replacing their wording or state.
+      if (onList && ledger?.ok === false) continue;
       // Out of the history window, or one empty read: the message it was asked in still gives its options and time (E10).
       const b = buttons.get(id) ?? this.#buttons.get(id);
       const l = items.get(id);
       const words = l ?? this.#filed.get(id);           // how it reads; whether it's open comes from this read only
-      const onList = isLedgerId(id);
       const askedAt = b ? this.#cardAt(id, b.message) : words?.addedAt ?? this.#since(`ledger:${id}`, now);
       const ask: Ask = {
         id: escalationId(id),

@@ -26,7 +26,7 @@ const hasControl = (text: string) => {
 };
 
 // What one poll sights. `ref` set: this joins that list item (the list decides E10) instead of a hub-tracked ask.
-// `closed`: the asker withdrew or settled it, so the Ask is settled even when the list still has it.
+// `closed`: the asker withdrew or settled it. Withdrawing a task with an open ref restores the underlying list item.
 export type BriefSighting = {
   id: string;
   ref: string | null;
@@ -86,8 +86,8 @@ export class BriefService {
     this.#hasLedger = p.hasLedger ?? false;
   }
 
-  // Open briefs the principal should see, and ones the asker has closed (so the Ask leaves the list now, not seven
-  // days later). Drafts stay with the manager. Called from the escalation poll; it must not poll again.
+  // Open and recently closed briefs. A withdrawn task with an open ref yields to the list item in the escalation
+  // poll. Drafts stay with the manager. Called from the escalation poll; it must not poll again.
   sightings(): BriefSighting[] {
     const now = this.#now();
     const out: BriefSighting[] = [];
