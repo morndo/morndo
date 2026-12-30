@@ -48,7 +48,7 @@ The owner's example is the target. Its parts, in his order, and how each becomes
 | 11 | Supporting evidence to attach | `evidence[]` (label, https link) | no (a warning) |
 | – | (from today's Ask) what happens without an answer | `ifNoAnswer` | no |
 | – | Minutes to read and decide | `minutes` | yes |
-| – | Blocking, project, a board task, the asker's own id | `blocking`, `project`, `task`, `ref` | no |
+| – | Blocking, project, a board task, the id of an item already on the manager's list | `blocking`, `project`, `task`, `ref` | no |
 
 The public guide, [`docs/agents/decision-requests.md`](../../agents/decision-requests.md), has the template and a complete made-up example. This document uses the same example.
 

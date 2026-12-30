@@ -292,6 +292,11 @@ export class EscalationService {
   // no session lane asks.
   bindSessions(source: SessionAskSource): void { this.#sessions = source; }
 
+  // Check the same list that the last poll used to decide whether the request is open.
+  missingFromList(ref: string): boolean {
+    return this.#lastLedger?.ok === true && !this.#filed.has(ref);
+  }
+
   // The board as kept, with each Decision's own provenance via: what the hub records and stores, for callers that
   // count and log rather than show one client (notifications, the brief service). What a client is shown goes through
   // seenBy.

@@ -52,7 +52,7 @@ export type FileResult =
   | { ok: false; problem: "bad_ref" | "ref_taken" | "too_many_open" | "not_allowed" | "no_ledger" };
 
 export type BriefAction =
-  | { ok: true; id: string; version: number; status: BriefState }
+  | { ok: true; id: string; version: number; status: BriefState; warnings?: Warning[] }
   | BriefRefusal
   | { ok: false; problem: "unknown" | "not_allowed" | "reason_needed" | "too_long" | "bad_text" | "too_many_open" | "not_open" | "bad_ref" | "ref_taken" | "due_past" | "no_ledger" };
 
@@ -193,7 +193,10 @@ export class BriefService {
       this.#audit(previous ? "BriefRestated" : "BriefFiled", row, who, now, again);
       return { ok: "filed" as const, id, version, warnings };
     });
-    if (result.ok === "filed") this.#refresh();
+    if (result.ok === "filed") {
+      this.#refresh();
+      warnings.push(...this.#refWarnings(brief.ref));
+    }
     return result;
   }
 
@@ -271,7 +274,7 @@ export class BriefService {
       return opened;
     });
     this.#refresh();
-    return { ok: true, id: claimed.id, version: claimed.version, status: "open" };
+    return { ok: true, id: claimed.id, version: claimed.version, status: "open", warnings: this.#refWarnings(ref) };
   }
 
   #close(actor: BoardActor, id: string, state: "withdrawn" | "settled", why: string | null, type: BriefAudit["type"], openOnly: boolean): BriefAction {
@@ -394,6 +397,14 @@ export class BriefService {
     const event: BriefAudit = { type, id: row.id, version: row.version, asker: { kind: who.kind, name: who.name }, token: who.token, at,
       ...(again === null ? {} : { again }) };
     this.#store.record([event]);
+  }
+
+  #refWarnings(ref: string | null): Warning[] {
+    if (ref === null || !this.#escalations.missingFromList(ref)) return [];
+    return [{
+      level: "warning", code: "ref_missing", where: "ref",
+      text: `${ref} is missing from the manager's list. The request closes after ten minutes unless the manager adds the item. To file without a reference, leave out the ref line.`,
+    }];
   }
 
   // The board after this poll. A ref the list has actually closed is closed on the row too (E10), so it stops counting

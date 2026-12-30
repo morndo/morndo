@@ -52,6 +52,9 @@ How to write well within the rules:
 
 ## The template
 
+If the manager's list lacks the item named by `ref`, the hub marks the request settled after ten minutes
+unless the manager adds the item by then.
+
 `morndo-decide template` prints it.
 
 ````markdown
@@ -63,7 +66,7 @@ recommend: <the key of the option you recommend>
 blocking: <true or false; optional>
 project: <optional>
 task: <a board task such as T-12; optional>
-ref: <ny- and your own id, such as ny-742; optional>
+ref: <the id of an item already on the manager's list, such as ny-742, or leave this line out>
 ---
 
 # <Verb> option <KEY>: <what it does>
@@ -253,7 +256,7 @@ done: <button words, optional, defaults to Done>
 blocking: <true or false, optional>
 project: <optional>
 task: <a board task such as T-12, optional>
-ref: <ny- and your own id, such as ny-742, optional>
+ref: <the id of an item already on the manager's list, such as ny-742, or leave this line out>
 ---
 
 # <What to do, starting with a verb>
