@@ -186,8 +186,11 @@ occupies the question's place. A refusal leaves the nonce and message
 slot available. An identical retry returns the original receipt.
 
 A stop number greater than Relay's current number closes it and
-invalidates the lease immediately. A signed stop never expires and
-returns `{changed, stop}`. Equal and lower numbers return
+invalidates the lease immediately. A stop or an `old_state` closure
+permanently ends each unconfirmed question, keeps its place in the
+talk taken, and causes answers after restart to return
+`question_ended` if the question was never lent. A signed stop never
+expires and returns `{changed, stop}`. Equal and lower numbers return
 `changed:false`. A successful lease returns `{lease_end}`.
 
 A read document is good for 30 seconds. Relay checks its issue time

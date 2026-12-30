@@ -52,6 +52,8 @@ pub enum Error {
     InvalidForm,
     #[error("Wait for the preceding message.")]
     Order,
+    #[error("This question ended before it was lent.")]
+    QuestionEnded,
     #[error("The talk has been closed by the asker.")]
     TalkClosed,
     #[error("The message id already has different content.")]
@@ -86,6 +88,7 @@ impl Error {
             Self::Direction => "direction",
             Self::InvalidForm => "invalid_form",
             Self::Order => "order",
+            Self::QuestionEnded => "question_ended",
             Self::TalkClosed => "talk_closed",
             Self::DifferentContent => "different_content",
             Self::Approval => "approval",

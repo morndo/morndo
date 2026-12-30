@@ -110,13 +110,15 @@ struct State {
     highest: i64,
     stopped_at: i64,
     recovery_stop: i64,
+    // Advancing this in the state row ends pending questions even at the page limit.
+    question_epoch: i64,
 }
 
 impl State {
     fn load(db: &Connection) -> Result<Self, Error> {
         Ok(db.query_row(
             "SELECT open, stop, lease_end,
-                coalesce((SELECT seq FROM sqlite_sequence WHERE name='audit'),0), stopped_at, recovery_stop FROM state",
+                coalesce((SELECT seq FROM sqlite_sequence WHERE name='audit'),0), stopped_at, recovery_stop, question_epoch FROM state",
             [],
             |r| {
                 Ok(Self {
@@ -126,6 +128,7 @@ impl State {
                     highest: r.get(3)?,
                     stopped_at: r.get(4)?,
                     recovery_stop: r.get(5)?,
+                    question_epoch: r.get(6)?,
                 })
             },
         )?)
@@ -148,7 +151,8 @@ const SCHEMA: &str = "
       lease_end INTEGER NOT NULL,
       key_serial INTEGER NOT NULL, stopped_at INTEGER NOT NULL DEFAULT 0,
       control_row INTEGER, control_time INTEGER, control_data TEXT, control_mark TEXT,
-      recovery_stop INTEGER NOT NULL DEFAULT 0
+      recovery_stop INTEGER NOT NULL DEFAULT 0,
+      question_epoch INTEGER NOT NULL DEFAULT 0
     );
     INSERT OR IGNORE INTO state(singleton,open,stop,lease_end,key_serial) VALUES(1,0,1,0,0);
     CREATE TABLE IF NOT EXISTS keys (
@@ -159,7 +163,7 @@ const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS messages (
       id TEXT PRIMARY KEY, kind TEXT NOT NULL, agent TEXT NOT NULL,
       time INTEGER NOT NULL, hash TEXT NOT NULL, body TEXT, posts INTEGER NOT NULL,
-      confirmed INTEGER NOT NULL DEFAULT 0
+      confirmed INTEGER NOT NULL DEFAULT 0, question_epoch INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS deliveries (
       delivery TEXT PRIMARY KEY, message TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
@@ -355,7 +359,8 @@ impl Relay {
             }
             let now = self.now();
             tx.execute(
-                "UPDATE state SET open=0,stop=?1,lease_end=0,stopped_at=?2",
+                "UPDATE state SET open=0,stop=?1,lease_end=0,stopped_at=?2,
+                    question_epoch=question_epoch+1",
                 params![number, now],
             )?;
             (self.hooks.point)("write_stop");
@@ -415,7 +420,8 @@ impl Relay {
             let recovery_stop = state.recovery_stop.max(stop).max(state.stop);
             if seen > state.highest || recovery_stop > state.recovery_stop || state.open {
                 tx.execute(
-                    "UPDATE state SET open=0,lease_end=0,recovery_stop=?1",
+                    "UPDATE state SET open=0,lease_end=0,recovery_stop=?1,
+                        question_epoch=question_epoch+1",
                     [recovery_stop],
                 )?;
                 (self.hooks.point)("write_old_state");
@@ -555,16 +561,23 @@ impl Relay {
                 Kind::Report => {}
                 Kind::Question => self.approve(tx, state, talk, now, &message, approval)?,
                 Kind::Answer => {
-                    let exists = tx.execute("UPDATE messages SET confirmed=1 WHERE id=?1", [&question_id])?;
-                    if exists == 0 {
-                        return Err(Error::Order);
+                    let confirmed = tx.execute(
+                        "UPDATE messages SET confirmed=1 WHERE id=?1
+                         AND (confirmed=1 OR question_epoch=?2 OR EXISTS(
+                             SELECT 1 FROM deliveries WHERE message=?1))",
+                        params![question_id, state.question_epoch],
+                    )?;
+                    if confirmed == 0 {
+                        let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1)",
+                            [&question_id], |row| row.get(0))?;
+                        return Err(if exists { Error::QuestionEnded } else { Error::Order });
                     }
                     (self.hooks.point)("write_answer_confirmation");
                 }
             }
 
-            tx.execute("INSERT INTO messages(id,kind,agent,time,hash,body,posts) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-                params![id,kind,agent.name(),now,digest,message.body,message.posts as i64])?;
+            tx.execute("INSERT INTO messages(id,kind,agent,time,hash,body,posts,question_epoch) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![id,kind,agent.name(),now,digest,message.body,message.posts as i64,state.question_epoch])?;
             (self.hooks.point)("write_message");
             self.audit(tx, now, json!({"event":"message","id":id,"kind":kind,"from":agent.name(),"hash":digest}), Some(&id))?;
             (self.hooks.point)("write_row");
@@ -634,11 +647,13 @@ impl Relay {
     }
 
     pub(crate) fn fetch_digest(&self, key: &[u8; 32]) -> Result<Value, Error> {
-        self.action(key, |tx, now, _, talk, agent| {
+        self.action(key, |tx, now, state, talk, agent| {
             let (sender, kind) = agent.inbox();
             let id = format!("{}/{kind}", talk.id);
             let candidate: Option<String> = tx.query_row(
-                "SELECT body FROM messages WHERE id=?1 AND confirmed=0", [&id], |r| r.get(0),
+                "SELECT body FROM messages WHERE id=?1 AND confirmed=0
+                 AND (kind<>'question' OR question_epoch=?2)",
+                params![id, state.question_epoch], |r| r.get(0),
             ).optional()?.flatten();
             let Some(body) = candidate else { return Ok(json!({"message":null})); };
             let (sequence, until): (i64, i64) = tx.query_row(

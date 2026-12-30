@@ -16,6 +16,7 @@ const AGENT_REASONS: &[&str] = &[
     "invalid_form",
     "lease",
     "order",
+    "question_ended",
     "rate_limit",
     "stale_delivery",
     "talk_closed",

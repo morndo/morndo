@@ -263,3 +263,12 @@ pub fn fill_audit(path: &Path) -> i64 {
     db.query_row("SELECT max(row) FROM audit", [], |row| row.get(0))
         .unwrap()
 }
+
+pub fn remove_audit_fill(path: &Path, after: i64, last: i64) {
+    let db = rusqlite::Connection::open(path.join("relay.sqlite3")).unwrap();
+    db.execute(
+        "DELETE FROM audit WHERE row>?1 AND row<=?2",
+        rusqlite::params![after, last],
+    )
+    .unwrap();
+}
