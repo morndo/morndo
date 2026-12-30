@@ -16,21 +16,23 @@ class Release(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.work = Path(tmp.name)
         self.env = dict(os.environ, PATH=f"{self.work}:{os.environ['PATH']}", GH_TOKEN="",
-                        SPARKLE_ACCOUNT="fixture")
+                        SPARKLE_ACCOUNT="fixture", DEVELOPER_ID="", NOTARY_PROFILE="")
         self.log = self.work / "calls"
         self.stub("git", """
+if [ "$1" = -C ]; then shift 2; fi
 case "$1" in
   status) echo "$DIRTY" ;;
   merge-base) exit 1 ;;
   rev-parse) echo abc ;;
-  ls-remote) exit 2 ;;
+  ls-remote) exit "${REMOTE_STATUS:-2}" ;;
+  show) cat remote.xml ;;
   commit-tree) echo candidate ;;
 esac
 """)
         self.stub("gh", """
 case "$2" in
-  view) test -f released ;;
-  create) touch released ;;
+  view) cat released ;;
+  create) echo published > released ;;
 esac
 """)
         self.stub("curl", 'cat "$DOWNLOAD"')
@@ -46,7 +48,7 @@ esac
         return result.stdout + result.stderr
 
     def release(self, *args, ok=False):
-        return self.invoke("bash", scripts / "release.sh", *args, ok=ok)
+        return self.invoke("/bin/bash", scripts / "release.sh", *args, ok=ok)
 
     def helper(self, *args, ok=False):
         return self.invoke("python3", scripts / "release.py", *args, ok=ok)
@@ -85,6 +87,43 @@ esac
         self.assertIn("UserDefaults = .standard", store)
         self.assertIn("case hubURL", store)
         self.assertIn("case hubURLDev", store)
+        model = Path(self.work, "Morndo/Model/AppModel.swift").read_text()
+        self.assertIn("store.string(for: .hubURL)", model)
+        self.assertIn("store.string(for: .hubURLDev)", model)
+        launch = Path(self.work, "Morndo/App/LaunchOptions.swift").read_text()
+        self.assertIn("defaultsSuite: nil", launch)
+        self.assertNotIn('value("--defaults-suite")', launch)
+
+    def test_signing_checks_each_part(self):
+        self.env["DEVELOPER_ID"] = "Developer ID Application: Example"
+        self.stub("codesign", """
+if [ "$1" = -dvv ]; then
+    echo "flags=0x10000(runtime)"
+    echo "Timestamp=fixture"
+    echo "Authority=$DEVELOPER_ID"
+    echo "TeamIdentifier=EXAMPLE"
+elif [ "$1" = -d ]; then
+    case "$4" in
+      */Installer.xpc) echo "$DEBUG_RIGHT" ;;
+    esac
+fi
+""")
+        self.env["DEBUG_RIGHT"] = "com.apple.security.get-task-allow"
+        self.assertIn("debug entitlement", self.release("sign", self.work))
+        self.log.unlink()
+        self.env["DEBUG_RIGHT"] = ""
+        self.release("sign", self.work, ok=True)
+        calls = self.log.read_text().splitlines()
+        signing = [line for line in calls if " -s " in line]
+        self.assertEqual(len(signing), 6)
+        for line, part in zip(signing, ["Installer.xpc", "Downloader.xpc", "Autoupdate",
+                                       "Updater.app", "Sparkle.framework", "Morndo.app"]):
+            self.assertTrue(line.endswith("/" + part))
+            self.assertIn("-o runtime --timestamp", line)
+            self.assertNotIn("--deep", line)
+        self.assertIn("--preserve-metadata=entitlements", signing[1])
+        self.assertEqual(sum("codesign -dvv " in line for line in calls), 6)
+        self.assertEqual(sum("codesign -d --entitlements" in line for line in calls), 6)
 
     def test_all_builds_count(self):
         Path(self.work, "old.xml").write_text("""
@@ -95,12 +134,38 @@ esac
         self.helper("higher", "old.xml", "12")
         self.helper("higher", "old.xml", "13", ok=True)
 
-    def test_publish_resumes_after_bad_download(self):
+    def packed(self):
         for name, value in {"commit": "abc", "version": "1.2.3", "build": "1002003",
                             "notes.md": "Changes", "base": "", "appcast.xml": "feed",
                             "Morndo.zip": "archive"}.items():
             (self.work / name).write_text(value)
         self.helper("seal", ok=True)
+
+    def test_publish_stops_on_remote_error_or_moved_feed(self):
+        self.packed()
+        for code in ("128", "0"):
+            self.env["REMOTE_STATUS"] = code
+            (self.work / "remote.xml").write_text("another feed")
+            self.release("publish", self.work, "--yes")
+        self.assertNotIn("gh ", self.log.read_text())
+        self.assertNotIn("push ", self.log.read_text())
+
+    def test_draft_resumes_at_upload(self):
+        self.packed()
+        self.env["DOWNLOAD"] = "Morndo.zip"
+        state = self.work / "released"
+        state.write_text("unrelated")
+        self.release("publish", self.work, "--yes")
+        self.assertNotIn("release upload", self.log.read_text())
+        state.write_text("abc\tMorndo for Mac 1.2.3")
+        self.release("publish", self.work, "--yes", ok=True)
+        calls = self.log.read_text()
+        self.assertNotIn("release create", calls)
+        self.assertLess(calls.index("release upload"), calls.index("release edit"))
+        self.assertIn("--draft=false --latest=false", calls)
+
+    def test_publish_resumes_after_bad_download(self):
+        self.packed()
         self.assertIn("mac-build-1002003", self.release("publish", self.work, ok=True))
         self.assertFalse(self.log.exists())
         self.env["DOWNLOAD"] = "notes.md"
