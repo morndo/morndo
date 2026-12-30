@@ -73,6 +73,12 @@ pub const ROUTES: &[Route] = &[
     read!("/api-keys", ApiKeyRules),
     read!("/usage", UsageView),
     read!("/brief", BriefView),
+    read!("/briefs", BriefArchive),
+    read!(
+        "/briefs/{slot}",
+        WrittenBrief,
+        parameter("slot", "path", json!({"type": "string"}))
+    ),
     read!(
         "/comments",
         CommentsView,

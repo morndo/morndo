@@ -10,11 +10,12 @@ export const RETENTION = { picturesMs: 30 * DAY, tokensMs: 30 * DAY, sessionsMs:
 
 export type Pruned = { tokens: number; sessions: number; sends: number; links: number };
 
-type RetentionStore = Pick<Store, "pruneTokens" | "pruneSessions" | "pruneSends" | "pruneLinks" | "pruneBriefPictures">;
+type RetentionStore = Pick<Store, "pruneTokens" | "pruneSessions" | "pruneSends" | "pruneLinks" | "pruneBriefPictures" | "pruneBriefEditions">;
 
 export function pruneOnce(store: RetentionStore, now: number): Pruned {
   // Picture bytes leave 30 days after the version closes or is replaced. Its text stays.
   store.pruneBriefPictures(now - RETENTION.picturesMs);
+  store.pruneBriefEditions(now - 30 * DAY);
   return {
     tokens: store.pruneTokens(now - RETENTION.tokensMs),
     sessions: store.pruneSessions(now - RETENTION.sessionsMs),

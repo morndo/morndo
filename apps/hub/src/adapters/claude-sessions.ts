@@ -93,7 +93,7 @@ function questionParts(input: unknown): QuestionPart[] {
 // typing is a bracketed paste (tmux.ts), so a long message from the app arrives like this.
 const PASTED = /^<pasted_content id="([^"\n]+)">\n([\s\S]*)\n<\/pasted_content id="\1">$/;
 // A new machine's tag is added here.
-const MACHINE_TAGS = /^\[(hourly-check|review-done|digest-timer|manager-guard|box-health|glm-done|board-inbox|board-stale|board-merged)\b[^\]\n]*\]/;
+const MACHINE_TAGS = /^\[(hourly-check|review-done|digest-timer|brief-timer|manager-guard|box-health|glm-done|board-inbox|board-stale|board-merged)\b[^\]\n]*\]/;
 // The prompt without its wrapper, when one wrapper with matching ids is the whole prompt; anything else as written.
 const unwrapped = (text: string) => PASTED.exec(text)?.[2]?.trim() ?? text;
 // The manager's inbox (ADR-0010) types a line that carries no id of its own with a short visible one at the end of its

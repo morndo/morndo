@@ -247,3 +247,25 @@ it("a member's brief shows only the topics they can see", async () => {
     { id: DOCS, name: "Sample docs" },
   ]);
 });
+
+it("the manager's brief facts span modules and link into both topics", async () => {
+  const s = await start(Date.parse("2026-10-01T07:45:00Z"));
+  const manager = s.owner.hub.agents.issue("Sample manager", "manager");
+  const headers = { authorization: `Bearer ${manager.secret}` };
+  const path = s.owner.hub.base + "/api/agent/brief";
+  expect((await fetch(path + "/start", { method: "POST", headers })).status).toBe(200);
+  s.advance(MINUTE);
+  await openTopic(s.owner, "Sample pages", "dev");
+  await openTopic(s.owner, "Sample cards", "gtm");
+  const pages = await s.file("sample-pages", "Prepare the sample pages", "running");
+  expect((await send(s.owner, { type: "module.switch", moduleId: "gtm" })).status).toBe(200);
+  const cards = await s.file("sample-cards", "Prepare the sample cards", "running");
+  s.advance(MINUTE);
+  const reply = await fetch(path + "/facts", { headers });
+  expect(reply.status).toBe(200);
+  const facts = await reply.json() as { lines: string[] };
+  expect(facts.lines).toEqual(expect.arrayContaining([
+    expect.stringContaining(`morndo://dev/lane/${pages.laneId}`),
+    expect.stringContaining(`morndo://gtm/lane/${cards.laneId}`),
+  ]));
+});

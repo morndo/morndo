@@ -1330,6 +1330,10 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
     return !!this.db.prepare("SELECT 1 FROM brief_pictures WHERE brief_id=? AND version=?").get(id, version);
   }
 
+  pruneBriefEditions(before: number) {
+    this.db.prepare("DELETE FROM brief_editions WHERE due_at < ?").run(before);
+  }
+
   // Decision briefs (ADR-0023). The counter only grows, and is taken in the same transaction as the insert, only once
   // the brief is accepted (a refusal burns no number, as the board's counter, B7). A ref id (ny-…) takes none.
   peekBriefNumber(): number { return (this.setting<number>("brief_counter") ?? 0) + 1; }

@@ -115,7 +115,8 @@ export async function start(
   module: Module, port: number, clock?: () => string, host?: SessionHost, options?: { auth?: boolean; managerSession?: string },
 ): Promise<{ port: number; close: () => Promise<void> }> {
   const started = Date.now();
-  const now = clock ?? (() => new Date(Date.parse(DEMO_AT) + Date.now() - started).toISOString());
+  const opening = Date.parse("2026-11-16T07:15:00+01:00");
+  const now = clock ?? (() => new Date(opening + Date.now() - started).toISOString());
   const worlds = new Map<Module, World>();
   const origin = () => {
     const address = server.address();
@@ -125,9 +126,14 @@ export async function start(
   // `/__trust-mac` is read on the next command and on any world created after it.
   let macTrusted = false;
   const worldOf = (): World => {
-    const world = worlds.get(active) ?? new World(active, origin, host ? () => `new-${randomUUID()}` : undefined);
+    let world = worlds.get(active);
+    if (!world) {
+      const at = now();
+      const initialAt = Date.parse(at) < Date.parse(DEMO_AT) ? at : DEMO_AT;
+      world = new World(active, origin, host ? () => `new-${randomUUID()}` : undefined, initialAt);
+      worlds.set(active, world);
+    }
     world.setMacTrusted(macTrusted);
-    worlds.set(active, world);
     return world;
   };
   const feed = new Feed();

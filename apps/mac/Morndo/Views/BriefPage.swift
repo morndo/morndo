@@ -9,7 +9,8 @@ struct BriefPage: View {
     @State private var width: CGFloat = 0
 
     private var brief: BriefModel { model.brief }
-    private var narrow: Bool { width > 0 && width <= 860 }
+    private var narrow: Bool { Self.isNarrow(width) }
+    static func isNarrow(_ width: CGFloat) -> Bool { width > 0 && width <= 860 }
 
     var body: some View {
         Group {
@@ -40,7 +41,7 @@ struct BriefPage: View {
                         .frame(minWidth: 72, maxWidth: .infinity)
                 }
                 .padding(.top, 14)
-                .landmark("brief.masthead", label: "\(view.title), \(Clock.dayMonthYear(view.at) ?? "") \(Clock.twelveHour(view.at) ?? "")\(view.edition.map { ", edition \($0.used) of \($0.of)" } ?? "")")
+                .landmark("brief.masthead", label: ScheduledBriefWords.mastheadLabel(view))
             } else {
                 // A hub with no picture for the day (phase 1): the day's name is the head, and no empty frame stands in.
                 column {
@@ -52,7 +53,13 @@ struct BriefPage: View {
             }
 
             column {
-                under(view)
+                if view.written != nil {
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        edition(view, now: brief.hubTime(at: context.date))
+                    }
+                } else {
+                    edition(view, now: nil)
+                }
                 // The composer, where the mock-up's frame shows it at rest (its dock floats at the window's foot there,
                 // under the summary): here it stands in the page, so it covers no card and moves with the page.
                 composer
@@ -65,6 +72,11 @@ struct BriefPage: View {
                     if !view.overnight.isEmpty || hasMissingOvernightFailure(view) { overnightCard(view) }
                     if view.drafts.count > 0 { draftsCard(view) }
                     footer(view)
+                    if view.written != nil || (view.nextBriefAt != view.at && view.cadence.isEmpty) {
+                        Button("Earlier briefs") { model.navigate(to: .earlierBriefs) }
+                            .buttonStyle(PillButtonStyle(kind: .quiet))
+                            .accessibilityIdentifier("brief.earlier")
+                    }
                 }
                 .padding(.top, Tokens.Space.sp8)
                 .padding(.bottom, Tokens.Space.sp9)
@@ -95,17 +107,34 @@ struct BriefPage: View {
 
     // MARK: Under the picture
 
-    private func under(_ view: Cockpit.BriefView) -> some View {
+    @ViewBuilder private func edition(_ view: Cockpit.BriefView, now: Date?) -> some View {
+        let words = ScheduledBriefWords.home(view, zone: model.workspaceZone, now: now)
+        under(view, words: words)
+        if !words.blocks.isEmpty {
+            WrittenBriefCard(blocks: words.blocks, model: model)
+                .padding(.top, Tokens.Space.sp5)
+        }
+    }
+
+    private func under(_ view: Cockpit.BriefView, words: ScheduledBriefWords.Home) -> some View {
         HStack(alignment: .top, spacing: 32) {
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
-                Text(view.lede)
+                Text(words.live == nil ? AttributedString(words.lede) : LaneMarkdown.inline(words.lede))
                     .style(Styles.lede)
                     // Half the extra line space above the first line and below the last, as CSS sets a line box.
                     .padding(.vertical, Styles.lede.lineSpacing / 2)
                     .frame(maxWidth: 430, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("brief.lede")
-                if let next = BriefModel.nextBriefLine(view) {
+                    .environment(\.openURL, OpenURLAction { WrittenBriefLinks.open($0, model: model) })
+                if let live = words.live {
+                    Prose(text: live).accessibilityIdentifier("brief.live")
+                }
+                if let line = words.line {
+                    Text(line).style(Styles.meta).foregroundStyle(Palette.muted)
+                        .accessibilityIdentifier("brief.time")
+                }
+                if let next = words.next {
                     HStack(spacing: 6) {
                         IconView(name: "sun", size: 13)
                         Text(next)

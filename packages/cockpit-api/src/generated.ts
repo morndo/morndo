@@ -2295,6 +2295,13 @@ export type UsageState = "ok" | "near" | "limit" | "standingBy";
  * via the `definition` "ViewerRole".
  */
 export type ViewerRole = "owner" | "all" | "stages" | "view";
+/**
+ * State of the written edition at its scheduled time.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "WrittenBriefState".
+ */
+export type WrittenBriefState = "waiting" | "here" | "quiet" | "unknown";
 
 /**
  * Access grant for the cockpit.
@@ -3636,6 +3643,70 @@ export interface Target2 {
     | "settings";
 }
 /**
+ * Earlier editions in descending order of their scheduled times.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "BriefArchive".
+ */
+export interface BriefArchive {
+  /**
+   * The editions kept for the owner.
+   */
+  items: WrittenBrief[];
+}
+/**
+ * The hub's edition times and the manager's words.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "WrittenBrief".
+ */
+export interface WrittenBrief {
+  /**
+   * The sections of the brief.
+   */
+  blocks: WrittenBriefBlock[];
+  /**
+   * A point in time with an RFC 3339 UTC offset.
+   */
+  dueAt: string;
+  /**
+   * When the first version was filed, if the manager filed one.
+   */
+  filedAt: Timestamp | null;
+  /**
+   * The result in one sentence.
+   */
+  lede: string;
+  /**
+   * The local date and hour of the workspace slot.
+   */
+  slot: string;
+  /**
+   * Whether this edition has words to read.
+   */
+  state: "waiting" | "here" | "quiet" | "unknown";
+  /**
+   * When the latest replacement was filed.
+   */
+  updatedAt: Timestamp | null;
+}
+/**
+ * One section of the manager's words.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "WrittenBriefBlock".
+ */
+export interface WrittenBriefBlock {
+  /**
+   * The section's fixed heading.
+   */
+  heading: string;
+  /**
+   * The body in Markdown.
+   */
+  markdown: string;
+}
+/**
  * Brief decision for the cockpit.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -3836,6 +3907,10 @@ export interface BriefView {
    * Topics for this record.
    */
   topics: BriefTopic[];
+  /**
+   * The owner’s written edition, if the hub runs the brief schedule.
+   */
+  written?: WrittenBrief | null;
 }
 /**
  * Artwork for this record.

@@ -326,7 +326,18 @@ async function gtm() {
     // settings refuse what the UI cannot show, and recompute
     ok((await act(url, { type: "prefs.set", briefsPerDay: 7 })).status === 400, "seven briefs a day is refused");
     ok((await act(url, { type: "decisionRight.set", rule: "inYourName", who: "agent", dailyLimit: 999 })).status === 400, "a daily limit of 999 is refused");
-    ok((await act(url, { type: "prefs.set", briefsPerDay: 2 })).status === 200 && (await get(url, "/brief")).body?.nextBriefAt !== nextBriefBefore, "two briefs a day moves the next brief");
+    const briefHours = async () => ((await get(url, "/manager")).body?.schedules ?? [])
+      .filter((schedule: any) => schedule.kind === "brief" && schedule.on)
+      .map((schedule: any) => schedule.time).sort().join(", ");
+    const hoursBefore = await briefHours();
+    ok((await act(url, { type: "prefs.set", briefsPerDay: 2 })).status === 200, "two briefs a day is accepted");
+    const twoBriefs = (await get(url, "/brief")).body;
+    ok(twoBriefs?.edition?.of === 2, "with two briefs a day the edition is of 2");
+    const morning = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Berlin", hour: "2-digit", minute: "2-digit" });
+    ok(isTime(twoBriefs?.nextBriefAt) && twoBriefs.nextBriefAt === nextBriefBefore
+      && morning.format(new Date(twoBriefs.nextBriefAt)) === "08:00", "with two briefs a day the next brief stays at 08:00 Berlin time");
+    ok(hoursBefore === "08:00, 13:00, 18:00" && await briefHours() === "08:00, 18:00",
+      "with two briefs a day the 13:00 slot is removed");
     const glass = await act(url, { type: "prefs.set", theme: { glass: null } });
     const theme = (await get(url, "/workspace")).body?.workspace?.theme;
     ok(glass.status === 200 && theme?.glass === null && typeof theme?.effectiveGlass === "number", "glass can follow the theme default");

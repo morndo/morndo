@@ -1377,6 +1377,22 @@
       ],
       "type": "object"
     },
+    "BriefArchive": {
+      "description": "Earlier editions in descending order of their scheduled times.",
+      "properties": {
+        "items": {
+          "description": "The editions kept for the owner.",
+          "items": {
+            "$ref": "#/$defs/WrittenBrief"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "type": "object"
+    },
     "BriefDecision": {
       "description": "Brief decision for the cockpit.",
       "properties": {
@@ -1667,6 +1683,18 @@
             "$ref": "#/$defs/BriefTopic"
           },
           "type": "array"
+        },
+        "written": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WrittenBrief"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The owner’s written edition, if the hub runs the brief schedule."
         }
       },
       "required": [
@@ -15047,9 +15075,113 @@
         "chatMode"
       ],
       "type": "object"
+    },
+    "WrittenBrief": {
+      "description": "The hub's edition times and the manager's words.",
+      "properties": {
+        "blocks": {
+          "description": "The sections of the brief.",
+          "items": {
+            "$ref": "#/$defs/WrittenBriefBlock"
+          },
+          "type": "array"
+        },
+        "dueAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "The slot with its original workspace offset."
+        },
+        "filedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the first version was filed, if the manager filed one."
+        },
+        "lede": {
+          "description": "The result in one sentence.",
+          "type": "string"
+        },
+        "slot": {
+          "description": "The local date and hour of the workspace slot.",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/WrittenBriefState",
+          "description": "Whether this edition has words to read."
+        },
+        "updatedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the latest replacement was filed."
+        }
+      },
+      "required": [
+        "slot",
+        "dueAt",
+        "state",
+        "filedAt",
+        "updatedAt",
+        "lede",
+        "blocks"
+      ],
+      "type": "object"
+    },
+    "WrittenBriefBlock": {
+      "description": "One section of the manager's words.",
+      "properties": {
+        "heading": {
+          "description": "The section's fixed heading.",
+          "type": "string"
+        },
+        "markdown": {
+          "description": "The body in Markdown.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "heading",
+        "markdown"
+      ],
+      "type": "object"
+    },
+    "WrittenBriefState": {
+      "$comment": "cockpit-reader:enum",
+      "description": "State of the written edition at its scheduled time.",
+      "oneOf": [
+        {
+          "const": "waiting",
+          "description": "The current edition has not been filed.",
+          "type": "string"
+        },
+        {
+          "const": "here",
+          "description": "The manager filed text for this edition.",
+          "type": "string"
+        },
+        {
+          "const": "quiet",
+          "description": "The hub found no work to report.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "The filing window has closed without text.",
+          "type": "string"
+        }
+      ]
     }
   },
   "$id": "urn:morndo:cockpit-api:1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-contract-version": "1.18.0"
+  "x-contract-version": "1.19.0"
 }

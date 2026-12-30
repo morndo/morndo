@@ -108,6 +108,16 @@ A Decision is a Command under Access (AC7). It is recorded only after the asker 
 - **The short form:** an Ask may carry the asker's own short form: `shortTitle` (a few words), `summary` (one sentence), `minutes`, `link` (http(s) only) and `details`. The list's own `options` make it answerable by a tap, under E9 like any option.
 - **A task's Done** is an answer in the task's words ("Done" when it has none) under E8 to E12. Cockpit Later is shared owner view state (C6).
 
+### Workspace briefs
+
+A workspace brief is one edition at one scheduled local time. The
+managing agent starts the schedule and files the words. The hub keeps
+the calendar, counts and open work, and writes the quiet edition when
+there is nothing to report. Early text waits for its slot and can be
+replaced until ten minutes before the next slot. The owner can read
+the sealed editions for 30 days.
+([ADR-0053](adr/0053-scheduled-cockpit-briefs.md))
+
 ### Decision briefs: the case for one decision
 
 Added 2026-10-11 by [ADR-0023](adr/0023-decision-briefs.md); code in `packages/domain/src/brief.ts`. A Decision brief is one value in this context, linted once (DB10) and shown as one compact card, brief or plain. An agent files one with `morndo-decide` or `POST /api/agent/decisions`; the hub stores it and sights it as an Ask (`tracking: "hub"`, or the list item its `ref` names). The guide an asker follows is `docs/agents/decision-requests.md`.

@@ -48,8 +48,9 @@ pub use auth::{
     CodeChallengeMethod, HubIdentityProof, SessionPolicy, TlsKey, TlsKeyStatement,
 };
 pub use brief::{
-    Artwork, BriefDecision, BriefTopic, BriefView, Burn, DraftsSummary, OutcomeKind,
-    OvernightAction, OvernightOutcome, SpendLine,
+    Artwork, BriefArchive, BriefDecision, BriefTopic, BriefView, Burn, DraftsSummary, OutcomeKind,
+    OvernightAction, OvernightOutcome, SpendLine, WrittenBrief, WrittenBriefBlock,
+    WrittenBriefState,
 };
 pub use command::{Attachment, Command, CommandResult, InvitationLink};
 pub use comment::{

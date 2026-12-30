@@ -534,7 +534,7 @@ async function gtmReads(url: string) {
   const brief = await view("E4", url, "/brief", "BriefView");
   const settings = await view("E4", url, "/settings", "SettingsView");
   const e = brief?.edition;
-  ok(e && e.of === settings?.briefsPerDay && e.used >= 1 && e.used <= e.of, `E4 gtm brief edition is n of briefsPerDay (got ${short(e)}, ${settings?.briefsPerDay} a day)`);
+  ok(e && e.of === settings?.briefsPerDay && e.used >= 0 && e.used <= e.of, `E4 gtm brief edition is n of briefsPerDay (got ${short(e)}, ${settings?.briefsPerDay} a day)`);
 
   // E2 connection scopes
   const skills = await view("E2", url, "/skills", "SkillsView");
@@ -688,7 +688,7 @@ async function devReads(url: string) {
   const owner: string = w.body?.me?.id;
   const brief = await view("E4", url, "/brief", "BriefView");
   const settings = await view("E4", url, "/settings", "SettingsView");
-  ok(brief?.edition && brief.edition.of === settings?.briefsPerDay && brief.edition.used >= 1 && brief.edition.used <= brief.edition.of,
+  ok(brief?.edition && brief.edition.of === settings?.briefsPerDay && brief.edition.used >= 0 && brief.edition.used <= brief.edition.of,
     `E4 dev brief edition is n of briefsPerDay (got ${short(brief?.edition)})`);
   const skills = await view("E2", url, "/skills", "SkillsView");
   const conns: any[] = skills?.connections ?? [];
@@ -1349,9 +1349,11 @@ const said = (gc: any) => short(gc && [gc.field, gc.topicId, gc.to, gc.unit, gc.
 async function faithful() {
   // plain asks in the mockup's words are understood
   await scenario("G1 plain asks are understood", "gtm", async url => {
-    // A guardrail that already has the limit asked for is not changed, so the number is never the one it has.
+    // A guardrail or budget that already has the number asked for is not changed, so the number is never one they have.
     const sends = ((await get(url, "/topics/outbound")).body?.goal?.guardrails?.items ?? []).find((x: any) => x.id === "outbound-sends-a-day")?.limit?.value;
-    const drawn = rand(31, 89), n = drawn === sends ? drawn + 1 : drawn;
+    const caps = await Promise.all(["seo", "content", "outbound"].map(async id => (await get(url, `/topics/${id}`)).body?.spend?.cap?.amountMinor / 100));
+    let n = rand(31, 89);
+    while (n === sends || caps.includes(n)) n += 1;
     const [month, year, monthNumber] = (() => { const m = rand(1, 5); return [MONTHS[m]!, 2027, String(m + 1).padStart(2, "0")] as const; })();
     const day = rand(10, 28);
     const plain: [string, string, Want][] = [

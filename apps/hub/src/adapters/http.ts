@@ -9,7 +9,7 @@ import { extname, join, normalize, sep } from "node:path";
 import { hostname } from "node:os";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
-import { CONTROL_FRESHNESS_MS, CONVERSATION_CAP, LONGEST_SESSION_MS, STAY_CHOICES, STEP_UP_CHOICES, formatFingerprint, mayCommand, type AccountUsage, type BoardActor, type FeedEvent, type Transcription } from "@morndo/domain";
+import { CONTROL_FRESHNESS_MS, CONVERSATION_CAP, LONGEST_SESSION_MS, STAY_CHOICES, STEP_UP_CHOICES, formatFingerprint, mayCommand, safeZone, type AccountUsage, type BoardActor, type FeedEvent, type Transcription } from "@morndo/domain";
 import { Flight, HoldWatch, productStamp } from "@morndo/service-kit";
 import { catchUp } from "../application/catchup.ts";
 import { chats, digest } from "../application/chats.ts";
@@ -20,6 +20,10 @@ import { accountViews, watchAccountViews } from "../application/cockpit-views/ac
 import { managerActor, memberActor } from "../application/cockpit-views/actors.ts";
 import { eveningCut } from "../application/cockpit-views/brief.ts";
 import { laterEvents } from "@morndo/cockpit-api";
+import { ScheduledBriefs } from "../application/scheduled-briefs.ts";
+import { scheduledFacts } from "../application/scheduled-brief-facts.ts";
+import type { DeliverText } from "../application/board-inbox.ts";
+import { fleetDeliveries } from "./fleet-deliveries.ts";
 import { DecisionLater } from "../application/decision-later.ts";
 import { askForDecision, decisionIdOf, openAskCount, watchDecisions } from "../application/cockpit-views/decisions.ts";
 import { membersView } from "../application/cockpit-views/members.ts";
@@ -275,6 +279,8 @@ export function startHttp(p: {
   updates?: { schema?: number; holdPath?: string; now?: () => number };
   presence?: PresenceService | null;                                        // ADR-0011: his last activity per device
   laterTimers?: Pick<typeof globalThis, "setTimeout" | "clearTimeout">;
+  /** In the process, wait for the first observation and escalation reads before calling a period quiet. */
+  deferBriefSchedule?: boolean;
   push?: { publicKey: Buffer; notifications: NotificationService } | null;   // web push (phase F); null: off
   engines?: EnginesService | null;                                          // ADR-0013: the Engines page; null: not connected
   updatesService?: UpdatesService | null;                                   // updates §8.1 (PR 6c): every machine's Version; null: no fleet and no CLI
@@ -834,6 +840,21 @@ export function startHttp(p: {
     if (!p.board) return json(res, 404, { error: "board_off" });
     const topicPath = /^\/api\/agent\/topics(?:\/([a-z0-9][a-z0-9-]{0,199}))?$/.exec(path);
     const placementPath = /^\/api\/agent\/lanes\/([^/]+)\/topic$/.exec(path);
+    const briefAction = /^\/api\/agent\/brief\/(start|stop|facts|file)$/.exec(path)?.[1];
+    if (briefAction) {
+      if (!agentCaller(req, res, p.board.agents, true)) return;
+      if (briefAction === "facts" && method === "GET") return json(res, 200, scheduled.facts());
+      if (method !== "POST" || briefAction === "facts") throw new HttpError(405, "Use GET for facts or POST to change the brief.");
+      if (briefAction === "file") {
+        if (!(req.headers["content-type"] ?? "").startsWith("text/markdown")) throw new HttpError(415, "Send Markdown.");
+        const result = scheduled.file((await readRaw(req, 16_384)).toString("utf8"));
+        return json(res, result.ok ? 200 : 422, result);
+      }
+      if (briefAction === "start") scheduled.start();
+      else scheduled.stop();
+      void tickBriefs();
+      return json(res, 200, { ok: true, running: briefAction === "start" });
+    }
     const who = agentCaller(req, res, p.board.agents, Boolean(topicPath || placementPath));
     if (!who) return;
     if (topicPath) {
@@ -1029,7 +1050,13 @@ export function startHttp(p: {
         manager: officeViews.manager,
         lane: cockpitLaneView,
         signIn: id => readSignIn(p.signin, id),
-        command: (who, body, key) => cockpitCommands.run(who, body, key),
+        command: async (who, body, key) => {
+          const answer = await cockpitCommands.run(who, body, key);
+          if (answer.status === 200 && who.person === OWNER_ID && body && typeof body === "object"
+            && "briefsPerDay" in body) void tickBriefs();
+          return answer;
+        },
+        scheduled,
         comments,
         asks: () => escalations.board().items,
         later: () => decisionLater.read(),
@@ -1694,6 +1721,51 @@ export function startHttp(p: {
     conflicted: id => observation.conflicted(id),
     tasks: () => [...p.store.tasksInProgress(), ...p.store.tasksIn("review")],
   });
+  const deliverBrief = config.fleetSocket
+    ? fleetDeliveries(new FleetClient(config.fleetSocket, { log }), clock)
+    : null;
+  const sendBrief: DeliverText = async message => {
+    if (heldNow() || !deliverBrief) return false;
+    const id = `hub:${message.id}`;
+    const outcome = await deliverBrief.deliver({ ...message, id });
+    if (outcome.ok) return true;
+    if ("refused" in outcome || deliverBrief.unstored?.(id)) return false;
+    throw new Error("The fleet did not confirm the brief request.");
+  };
+  const briefZone = () => timeZoneOf(p.store.setting("time_zone"));
+  const scheduled = new ScheduledBriefs({
+    store: p.store, now: clock, zone: briefZone, count: () => cockpitPrefs.preferences(OWNER_ID).briefsPerDay,
+    lane: config.managerWindow, send: sendBrief,
+    facts: (since, now) => scheduledFacts(
+      officeViews.briefFacts(OWNER_ID, since, true), escalations.board().items, decisionLater.read(), since, now, safeZone(briefZone()),
+      topicId => work.topic(topicId)?.module,
+    ),
+    publish: type => publishDecisions([{ type }]),
+  });
+  let briefBoundary: ReturnType<typeof setTimeout> | undefined;
+  let briefClockStarted = !p.deferBriefSchedule;
+  const briefPassFailed = (error: unknown) => {
+    // The pass sends only the clock notice. It never gives edition copy to the transport or to the logger.
+    const detail = error instanceof Error ? `${error.name}: ${error.message}` : "Unknown error";
+    log.error(`scheduled brief pass failed: ${detail}`);
+  };
+  const armBriefs = () => {
+    clearTimeout(briefBoundary);
+    if (draining || !briefClockStarted) return;
+    try {
+      const next = scheduled.nextCheck();
+      if (next !== null) briefBoundary = setTimeout(() => { void tickBriefs(); }, Math.max(1, next - clock())).unref();
+    } catch (error) {
+      briefPassFailed(error);
+    }
+  };
+  const tickBriefs = () => {
+    if (draining || !briefClockStarted) return;
+    const pass = scheduled.tick().catch(briefPassFailed);
+    armBriefs();
+    return pass.finally(armBriefs);
+  };
+  const briefTimer = setInterval(() => { void tickBriefs(); }, 60_000).unref();
   // A topic the console wrote from its own process reaches the feed too (it publishes nothing itself).
   const topicWatch = new TopicWatch(p.store, work);
   const publishWork = (events: Event[]) => {
@@ -2368,16 +2440,21 @@ export function startHttp(p: {
   });
   const ready = Promise.all([listening, sessionsReady]).then(() => undefined);
   server.listen(config.port, "127.0.0.1");
+  void sessionsReady.then(() => { if (!draining) return tickBriefs(); }).catch(() => {});
   return {
     server,
     ready,
     flight,
+    startBriefSchedule: () => { briefClockStarted = true; void tickBriefs(); },
     idle: (timeoutMs = 10_000) => { draining = true; return flight.idle(timeoutMs); },
     close: () => new Promise<void>(resolve => {
       watch.stop();
       stopCockpitRoster();
       cockpitDecisions.stop();
       decisionLater.stop();
+      briefClockStarted = false;
+      clearInterval(briefTimer);
+      clearTimeout(briefBoundary);
       stopAccountWatch?.();
       stopLaneTasks?.();
       clearInterval(commentRetry);

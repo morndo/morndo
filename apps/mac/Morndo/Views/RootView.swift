@@ -548,6 +548,8 @@ struct PageContent: View {
         Group {
             switch model.page {
             case .brief: BriefPage(model: model)
+            case .earlierBriefs: EarlierBriefsPage(model: model)
+            case .earlierBrief(let slot): EarlierBriefPage(model: model, slot: slot)
             case .decide: DecidePage(model: model)
             case .decision: if let decision = model.decision { DecisionPage(model: model, decision: decision) }
             case .manager: ManagerPage(model: model)

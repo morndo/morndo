@@ -1,3 +1,4 @@
+import type { ScheduledBriefs } from "../application/scheduled-briefs.ts";
 // HTTP for /api/cockpit/. The views are built in application/cockpit-views/. This file matches the path
 // and refuses what the hub does not do. The cockpit tests check the answer against the contract.
 import { hostname } from "node:os";
@@ -52,6 +53,7 @@ export type CockpitHttp = {
   lane: (id: string, person: string) => LaneView | null;
   signIn: (id: string) => Promise<SignInState | null>;
   asks: () => readonly EscalationView[];
+  scheduled: ScheduledBriefs;
   later?: () => LaterFor;
   /** The topics, lanes and history the reader may see, by the topic page's own rule. */
   briefFacts: (person: string, since: number) => BriefFacts;
@@ -112,7 +114,7 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
   const place = officeNameOf(http.officeName, who.person === OWNER_ID ? hostname() : "Morndo");
   const zone = timeZoneOf(http.timeZone());
   // What only the owner reads: refused before any lookup, so a member learns nothing of what is there (H22 c).
-  if (reader.kind !== "owner" && (parts[0] === "comments" || (parts.length === 3 && parts[0] === "topics" && parts[2] === "access")
+  if (reader.kind !== "owner" && (parts[0] === "comments" || parts[0] === "briefs" || (parts.length === 3 && parts[0] === "topics" && parts[2] === "access")
     || (parts.length === 1 && OWNER_VIEWS.has(parts[0] ?? "")))) {
     return refuse(res, http.headers, 403, "forbidden", "This is the owner's.");
   }
@@ -127,6 +129,13 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
     });
     res.end(method === "HEAD" ? undefined : file.bytes);
     return;
+  }
+  if (parts[0] === "briefs" && parts.length <= 2) {
+    if (method !== "GET" && method !== "HEAD") return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for earlier briefs.");
+    const slot = parts[1];
+    if (slot === undefined) return send(res, http.headers, 200, { items: http.scheduled.list() });
+    const row = http.scheduled.read(slot);
+    return row ? send(res, http.headers, 200, row) : refuse(res, http.headers, 404, "notFound", "There is no brief for that time.");
   }
   if (parts[0] === "comments" && parts.length <= 2) {
     if (method !== "GET" && method !== "HEAD") return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for comments.");
@@ -214,7 +223,9 @@ function one(
     const now = http.now();
     const asks = reader.kind === "owner" ? http.asks() : [];
     const view = briefView(asks, now, http.briefFacts(http.person(who), eveningCut(now, zone)), http.later?.());
-    return send(res, http.headers, 200, reader.kind === "owner" ? view : { ...view, lede: "Nothing waits for you." });
+    if (reader.kind !== "owner") return send(res, http.headers, 200, { ...view, written: null, lede: "Nothing waits for you." });
+    const next = http.scheduled.next();
+    return send(res, http.headers, 200, { ...view, written: http.scheduled.current(), ...(next && { nextBriefAt: next }) });
   }
   if (head === "decisions") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for decisions.");
