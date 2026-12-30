@@ -39,8 +39,8 @@ enum UsageWords {
     }
 
     /// An account without lanes is standing by, unless it is at its limit: it cannot take one then. A count is "1 lane" or "6 lanes".
-    static func lanes(_ account: Cockpit.UsageAccount) -> String {
-        account.lanes == 0 && account.state != .limit ? "Standing by" : AccountWords.lanes(account.lanes)
+    static func lanes(_ account: Cockpit.UsageAccount, count: (Int64) -> String = AccountWords.lanes) -> String {
+        account.lanes == 0 && account.state != .limit ? "Standing by" : count(account.lanes)
     }
 
     /// Near or at its limit, when none of its meters says so: the hub can know that a plan is out of usage without a window that

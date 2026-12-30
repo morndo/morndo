@@ -78,7 +78,10 @@ private final class PhoneTestBundle: NSObject {}
             return UIHostingController(rootView: stamp).sizeThatFits(in: CGSize(width: 200, height: 100)).width
         }
         #expect(abs(width("11:11") - width("00:00")) < 1)
-        #expect(width("09:18") < width("09018") - 1)
+        let digits = Text("09018").phoneSans(13).monospacedDigit().dynamicTypeSize(.large)
+        let host = UIHostingController(rootView: digits)
+        let fiveDigits = host.sizeThatFits(in: CGSize(width: 200, height: 100)).width
+        #expect(width("09:18") < fiveDigits - 1)
     }
 
     @Test func aFiledBriefShowsEveryComparisonCellWithoutMarkdownSource() throws {

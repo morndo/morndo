@@ -46,16 +46,18 @@ struct PhoneHome: View {
 
     var body: some View {
         NavigationStack(path: $tabs.path) {
-            ZStack {
-                PhoneBrief(workspace: workspace, session: session, tabs: $tabs).page(.brief, in: tabs)
-                PhonePage(workspace: workspace, tabs: $tabs, page: .agents, capture: session.captureScreen)
-                    .page(.agents, in: tabs)
-                PhonePage(workspace: workspace, tabs: $tabs, page: .usage, capture: session.captureScreen)
-                    .page(.usage, in: tabs)
-            }
-            .background(PhoneColor.background.ignoresSafeArea())
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if tabs.barVisible { bar }
+            GeometryReader { geometry in
+                ZStack {
+                    PhoneBrief(workspace: workspace, session: session, tabs: $tabs).page(.brief, in: tabs)
+                    PhonePage(workspace: workspace, tabs: $tabs, page: .agents, capture: session.captureScreen)
+                        .page(.agents, in: tabs)
+                    PhonePage(workspace: workspace, tabs: $tabs, page: .usage, capture: session.captureScreen)
+                        .page(.usage, in: tabs)
+                }
+                .background(PhoneColor.background.ignoresSafeArea())
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if tabs.barVisible { bar(bottomInset: geometry.safeAreaInsets.bottom) }
+                }
             }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Cockpit.DecisionId.self) { id in
@@ -84,27 +86,34 @@ struct PhoneHome: View {
         }
     }
 
-    private var bar: some View {
+    private func button(_ tab: PhoneTabs.Tab) -> some View {
+        let selected = tabs.selected == tab
+        let select: () -> Void = { tabs.select(tab) }
+        return Button(action: select) {
+            VStack(spacing: 2) {
+                IconView(name: tab.icon, size: 22)
+                PhoneTabWord(word: tab.rawValue, selected: selected)
+            }
+            .foregroundStyle(selected ? PhoneColor.white : PhoneColor.secondary)
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(.white.opacity(selected ? 0.14 : 0), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityShowsLargeContentViewer {
+            Label { Text(tab.rawValue) } icon: { IconView(name: tab.icon, size: 64) }
+        }
+        // Expose one stop even when the viewer hosts its own control.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: tab.rawValue))
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction(.default, select)
+    }
+
+    private func bar(bottomInset: CGFloat) -> some View {
         HStack(spacing: 2) {
             ForEach(PhoneTabs.Tab.allCases, id: \.self) { tab in
-                let selected = tabs.selected == tab
-                Button {
-                    tabs.select(tab)
-                } label: {
-                    VStack(spacing: 2) {
-                        IconView(name: tab.icon, size: 22)
-                        PhoneTabWord(word: tab.rawValue, selected: selected)
-                    }
-                    .foregroundStyle(selected ? PhoneColor.white : PhoneColor.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 50)
-                    .background(.white.opacity(selected ? 0.14 : 0), in: Capsule())
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityShowsLargeContentViewer {
-                    Label { Text(tab.rawValue) } icon: { IconView(name: tab.icon, size: 64) }
-                }
-                .accessibilityAddTraits(selected ? .isSelected : [])
+                button(tab)
             }
         }
         .padding(5)
@@ -112,10 +121,17 @@ struct PhoneHome: View {
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(PhoneColor.rim))
         .padding(.horizontal, 16)
-        .padding(.bottom, 4)
+        // Lower the capsule by eight points while keeping the design's minimum clearance.
+        .padding(.bottom, max(-4, 24 - bottomInset))
         .background {
-            LinearGradient(colors: [.clear, PhoneColor.background], startPoint: .top, endPoint: .bottom)
-                .padding(.top, -44).ignoresSafeArea(edges: .bottom).allowsHitTesting(false)
+            VStack(spacing: 0) {
+                LinearGradient(colors: [.clear, PhoneColor.background], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 44)
+                PhoneColor.background
+            }
+            .padding(.top, -14) // The fade ends at the capsule's midline.
+            .ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false)
         }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)

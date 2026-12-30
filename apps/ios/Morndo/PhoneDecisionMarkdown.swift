@@ -157,10 +157,15 @@ private struct PhoneMarkdownTable: View {
 
     private var cards: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let factor = columns.first { columnLabel(factor) }
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 VStack(alignment: .leading, spacing: 7) {
-                    if let heading = row.first { cell(heading, heading: true).accessibilityAddTraits(.isHeader) }
+                    if let heading = row.first {
+                        let words = String(DecisionLinks.attributed(heading).characters)
+                        let label = columns.first.map { "\($0.plainText): \(words)" } ?? words
+                        cell(heading, heading: true)
+                            .accessibilityLabel(Text(verbatim: label))
+                            .accessibilityAddTraits(.isHeader)
+                    }
                     ForEach(Array(row.enumerated().dropFirst()), id: \.offset) { index, value in
                         if columns.indices.contains(index) {
                             pair(columns[index], value: value)
@@ -191,10 +196,22 @@ private struct PhoneMarkdownTable: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func columnLabel(_ column: Column) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(DecisionLinks.attributed(column.name)).phoneSans(13).foregroundStyle(PhoneColor.muted).phoneWrap()
-            if column.suggested { PhoneSuggestedLabel() }
+    @ViewBuilder private func columnLabel(_ column: Column) -> some View {
+        let name = Text(DecisionLinks.attributed(column.name)).phoneSans(13).foregroundStyle(PhoneColor.muted).phoneWrap()
+        if column.suggested {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    name
+                    PhoneSuggestedLabel()
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 2) {
+                    name
+                    PhoneSuggestedLabel()
+                }
+            }
+        } else {
+            name
         }
     }
 

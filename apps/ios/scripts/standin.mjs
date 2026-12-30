@@ -209,21 +209,39 @@ function designSidebar(view) {
   return { ...view, groups, managerLanes: [] };
 }
 
-function designUsage(view) {
-  const [studio, night, research] = view.subscriptions;
-  const [backup] = view.keys;
-  function reset(account, name, lanes, times) {
-    const meters = account.meters.map((meter, index) => ({ ...meter, resetsAt: times[index] }));
-    return { ...account, name, lanes, meters, note: null, failsOverTo: null };
+// The world's meters have already rolled over by capture day. Keep each
+// reading, pressure and reset together on the design clock.
+function designUsage() {
+  function meter(what, used, resetsAt) {
+    return { what, used, resetsAt, note: null, spend: null, cap: null, count: null };
+  }
+  function account(name, lanes, state, meters) {
+    return { name, lanes, state, meters, note: null, failsOverTo: null };
   }
   return {
     at: "2026-12-30T09:40:00+01:00", missing: [],
     subscriptions: [
-      reset(studio, "Studio account", 4, ["2026-12-30T14:20:00+01:00", "2027-01-04T17:00:00+01:00"]),
-      reset(night, "Night account", 2, ["2026-12-30T12:05:00+01:00", "2026-12-31T17:00:00+01:00"]),
-      reset(research, "Research account", 1, ["2027-01-01T00:00:00+01:00"]),
+      account("Studio account", 4, "near", [
+        meter("5 hours", 0.86, "2026-12-30T14:20:00+01:00"),
+        meter("Week", 0.41, "2027-01-04T17:00:00+01:00"),
+      ]),
+      account("Night account", 2, "ok", [
+        meter("5 hours", 0.18, "2026-12-30T12:05:00+01:00"),
+        meter("Week", 0.33, "2026-12-31T17:00:00+01:00"),
+      ]),
+      account("Research account", 1, "ok", [{
+        ...meter("Requests this month", 0.62, "2027-01-01T00:00:00+01:00"),
+        count: { used: 312, of: 500 },
+      }]),
     ],
-    keys: [{ ...backup, name: "Backup key", note: "Takes over when Studio is at its limit.", failsOverTo: null }],
+    keys: [{
+      ...account("Backup key", 0, "standingBy", [{
+        ...meter("This month", 0.64, null),
+        spend: { amountMinor: 9600, currency: "EUR" },
+        cap: { amountMinor: 15000, currency: "EUR" },
+      }]),
+      note: "Takes over when Studio is at its limit.",
+    }],
   };
 }
 

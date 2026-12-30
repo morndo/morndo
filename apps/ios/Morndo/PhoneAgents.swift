@@ -93,6 +93,27 @@ struct PhoneAgents: View {
     }
 }
 
+struct PhoneAgentStamp: View {
+    let time: String
+
+    var body: some View {
+        // Tabular figures in the bundled face also widen punctuation.
+        let parts = time.split(separator: ":")
+        HStack(spacing: 0) {
+            if parts.count == 2 {
+                Text(parts[0]).monospacedDigit()
+                Text(":")
+                Text(parts[1]).monospacedDigit()
+            } else {
+                Text(time)
+            }
+        }
+        .phoneSans(13)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(time)
+    }
+}
+
 private struct PhoneAgentRow: View {
     let row: PhoneAgents.Row
     let zone: TimeZone
@@ -106,9 +127,10 @@ private struct PhoneAgentRow: View {
 
     var body: some View {
         HStack(spacing: 13) {
-            Text(row.lane.title.prefix(1).uppercased()).phoneSans(15, weight: 600)
+            Text(row.lane.title.prefix(1).uppercased()).phoneSans(15, weight: 700)
+                .foregroundStyle(PhoneColor.inkForeground)
                 .frame(minWidth: 36, minHeight: 36)
-                .background(PhoneColor.fill, in: RoundedRectangle(cornerRadius: 10))
+                .background(PhoneColor.secondary, in: RoundedRectangle(cornerRadius: 10))
                 .overlay(alignment: .bottomTrailing) {
                     Circle().fill(row.needsYou || row.lane.state == .ok ? dot : PhoneColor.background)
                         .strokeBorder(dot, lineWidth: 2)
@@ -129,7 +151,7 @@ private struct PhoneAgentRow: View {
                     }
                     Spacer(minLength: 0)
                     if let stamp = row.lane.changedAt, let time = Clock.agentChange(stamp, now: now, zone: zone) {
-                        Text(time).phoneSans(13).monospacedDigit().foregroundStyle(PhoneColor.muted)
+                        PhoneAgentStamp(time: time).foregroundStyle(PhoneColor.muted)
                             .fixedSize().layoutPriority(1)
                     }
                 }

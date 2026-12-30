@@ -5,6 +5,10 @@ struct PhoneUsage: View {
     let zone: TimeZone
     @Environment(\.dynamicTypeSize) private var size
 
+    static func agents(_ account: Cockpit.UsageAccount) -> String {
+        UsageWords.lanes(account) { $0 == 1 ? "1 agent" : "\($0) agents" }
+    }
+
     static func reading(_ account: Cockpit.UsageAccount) -> String? {
         UsageWords.state(account) ?? (account.meters.isEmpty ? "No reading yet" : nil)
     }
@@ -47,7 +51,7 @@ struct PhoneUsage: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(item.name).phoneSans(16, weight: 600).foregroundStyle(PhoneColor.white).phoneWrap()
                 Spacer(minLength: 0)
-                Text(item.lanes == 1 ? "1 agent" : "\(item.lanes) agents")
+                Text(Self.agents(item))
                     .phoneSans(14).foregroundStyle(PhoneColor.secondary).phoneWrap()
             }
             if let words = Self.reading(item) {
