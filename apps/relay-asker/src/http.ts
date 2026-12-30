@@ -40,6 +40,8 @@ function jsonPost(base: string, key: string, max: number) {
     if (!response) return undefined;
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
+      // A proxy answers for a peer that is restarting.
+      if (response.status >= 500) return undefined;
       throw new Refused(response.status);
     }
     const bytes = await boundedBody(response, max).catch((error: unknown) => {
