@@ -9227,18 +9227,26 @@
             "description": "Time the message arrived, when confirmed."
           },
           "echoId": {
-            "description": "The observed item that confirmed arrival, when available.",
-            "type": [
-              "string",
-              "null"
-            ]
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The observed item that confirmed arrival, when available."
           },
           "reason": {
-            "description": "Reason for a failed send.",
-            "type": [
-              "string",
-              "null"
-            ]
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Reason for a failed send."
           },
           "receiptTag": {
             "description": "Paste marker from the hub send record, for joining a live session echo.",
@@ -9253,10 +9261,10 @@
           }
         },
         "required": [
+          "state",
           "at",
-          "echoId",
           "reason",
-          "state"
+          "echoId"
         ],
         "type": "object"
       },
@@ -9269,7 +9277,10 @@
           },
           "id": {
             "description": "Stable identifier of the observed note.",
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "kind": {
             "description": "Kind recorded by the transcript reader.",
@@ -9285,9 +9296,9 @@
           }
         },
         "required": [
-          "at",
-          "kind",
           "sender",
+          "kind",
+          "at",
           "text"
         ],
         "type": "object"
@@ -9798,18 +9809,14 @@
             "description": "Model for this record."
           },
           "notes": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/ManagerChatNote"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The notes behind a folded Manager chat row. Added in 1.20.0."
+            "description": "The notes behind a folded Manager chat row. Added in 1.20.0.",
+            "items": {
+              "$ref": "#/components/schemas/ManagerChatNote"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "page": {
             "anyOf": [
