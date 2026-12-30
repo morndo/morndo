@@ -21,6 +21,7 @@ class Release(unittest.TestCase):
         self.env = dict(os.environ, PATH=f"{self.work}:{os.environ['PATH']}", GH_TOKEN="",
                         SPARKLE_ACCOUNT="fixture", DEVELOPER_ID="", NOTARY_PROFILE="")
         self.log = self.work / "calls"
+        (self.work / ".morndo-release").write_text(bundle.removesuffix(".rehearsal"))
         self.env["REMOTE_MAIN"] = "abc"
         self.stub("xcrun", "exit 0")
         self.stub("spctl", "exit 0")
@@ -47,6 +48,7 @@ esac
 
     def stub(self, name, body):
         path = self.work / name
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f'#!/bin/sh\necho "{name} $*" >> "{self.log}"\n{body}\n')
         path.chmod(0o700)
 
@@ -60,6 +62,105 @@ esac
 
     def helper(self, *args, ok=False):
         return self.invoke("python3", scripts / "release.py", *args, ok=ok)
+
+    def test_refuse_nonempty_unowned_folder(self):
+        for step in ("build", "rehearse"):
+            with self.subTest(step=step):
+                folder = self.work / step
+                (folder / "source").mkdir(parents=True)
+                keep = folder / "source/example"
+                keep.write_text("example")
+                self.assertIn("work folder", self.release(step, folder))
+                self.assertEqual(list(folder.iterdir()), [folder / "source"])
+                self.assertEqual(keep.read_text(), "example")
+
+    def build_fixture(self):
+        # Exercise the archive and compile steps offline with a tiny source tree.
+        snapshot = self.work / "snapshot"
+        mac = snapshot / "apps/mac/scripts"
+        mac.mkdir(parents=True)
+        (mac / "build-core.sh").write_text("exit 0")
+        (mac / "version.sh").write_text("echo MARKETING_VERSION = 1.2.3\necho CURRENT_PROJECT_VERSION = 1002003")
+        self.env["SNAPSHOT"] = str(snapshot)
+        self.stub("git", """
+if [ "$1" = -C ]; then shift 2; fi
+case "$1" in
+  rev-parse) echo abc ;;
+  archive) tar -cf - -C "$SNAPSHOT" . ;;
+esac
+""")
+        self.stub("xcodegen", "mkdir -p .build && cp fixture.plist .build/Info.plist.in")
+        self.stub("xcodebuild", """
+case "$*" in
+  *-resolvePackageDependencies*)
+    tools="$OUTPUT/SourcePackages/artifacts/sparkle/Sparkle/bin"
+    mkdir -p "$tools" && cp "$OUTPUT/../generate_keys" "$tools/"
+    exit $? ;;
+esac
+dest="$OUTPUT/DerivedData/Build/Products/Release/Morndo.app/Contents"
+mkdir -p "$dest"
+cp .build/Info.plist.in "$dest/Info.plist"
+""")
+        self.stub("lipo", "exit 0")
+        settings = dict(CFBundleVersion="1002003", CFBundleShortVersionString="1.2.3",
+                        CFBundleDisplayName="Morndo", CFBundleIdentifier=bundle.removesuffix(".rehearsal"),
+                        SUFeedURL="https://raw.githubusercontent.com/morndo/morndo/mac-feed/appcast.xml",
+                        SUPublicEDKey="", SUVerifyUpdateBeforeExtraction=True, SURequireFeedBundleIdentifier=True,
+                        SURequireSignedFeed=True)
+        (mac.parent / "fixture.plist").write_bytes(plistlib.dumps(settings))
+        folder = self.work / "output"
+        self.env["OUTPUT"] = str(folder)
+        self.stub("generate_keys", "echo fixture")
+        self.release("build", folder, ok=True)
+        return folder
+
+    def test_compile_stamps_commit(self):
+        folder = self.build_fixture()
+        info = plistlib.loads((folder / "Morndo.app/Contents/Info.plist").read_bytes())
+        self.assertEqual(info.get("MorndoCommit"), "abc")
+
+    def test_failed_compile_discards_app(self):
+        folder = self.build_fixture()
+        self.stub("lipo", "exit 1")
+        self.release("build", folder)
+        self.assertFalse((folder / "Morndo.app").exists())
+
+    def test_reuse_clears_products_but_keeps_caches(self):
+        folder = self.build_fixture()
+        caches = ("DerivedData", "SourcePackages", "cargo")
+        for directory in caches:
+            (folder / directory).mkdir(exist_ok=True)
+            (folder / directory / "keep").touch()
+        for step in ("build", "rehearse"):
+            with self.subTest(step=step):
+                for name in ("source/obsolete.swift", "Morndo.app/obsolete", "www/old", "N/old", "N+1/old",
+                             "Morndo.zip", "appcast.xml", "notes.md", "archive.sha256", "packed",
+                             "submission.json", "submission.zip", "public", "version", "build", "commit"):
+                    path = folder / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("old")
+                self.stub("git", 'echo "M changed"')
+                self.release(step, folder)
+                for name in ("source", "Morndo.app", "www", "N", "N+1", "Morndo.zip", "appcast.xml",
+                             "notes.md", "archive.sha256", "packed", "submission.json", "submission.zip",
+                             "public", "version", "build", "commit"):
+                    self.assertFalse((folder / name).exists(), name)
+                for directory in caches:
+                    self.assertTrue((folder / directory / "keep").exists())
+
+    def test_commit_mismatch_blocks_every_shipping_step(self):
+        self.packed()
+        (self.work / "Morndo.app/Contents/Info.plist").write_bytes(plistlib.dumps({"MorndoCommit": "def"}))
+        for step in ("sign", "notarize", "pack", "publish"):
+            with self.subTest(step=step):
+                self.assertIn("commit mismatch", self.release(step, self.work))
+
+    def test_local_hardened_runtime_exception(self):
+        spec = (scripts.parent / "project.yml").read_text()
+        self.assertTrue("ENABLE_HARDENED_RUNTIME: YES" in spec, "local app lacks hardened runtime")
+        setting = next(line for line in spec.splitlines() if "CODE_SIGN_ENTITLEMENTS:" in line)
+        path = scripts.parent / setting.split(":")[1].strip()
+        self.assertEqual(plistlib.loads(path.read_bytes()), {"com.apple.security.cs.disable-library-validation": True})
 
     def test_refusals(self):
         self.release()
@@ -134,7 +235,7 @@ fi
 
     def test_signing_checks_each_part(self):
         self.fake_signing()
-        (self.work / "Morndo.app").mkdir()
+        self.app_stamp()
         self.env["DEBUG_RIGHT"] = "com.apple.security.get-task-allow"
         self.assertIn("debug entitlement", self.release("sign", self.work))
         self.log.unlink()
@@ -152,7 +253,7 @@ fi
         self.assertEqual(sum("codesign -dvv " in line for line in calls), 6)
         self.assertEqual(sum("codesign -d --entitlements" in line for line in calls), 6)
 
-    def test_ad_hoc_signatures_are_readable_by_other_accounts(self):
+    def ad_hoc_fixture(self):
         app = self.work / "Morndo.app"
         framework = app / "Contents/Frameworks/Sparkle.framework"
         current = framework / "Versions/B"
@@ -184,6 +285,22 @@ fi
         script = scripts / "release.sh"
         functions, dispatch, _ = script.read_text().partition('\ncase $step in')
         self.assertTrue(dispatch)
+        return script, functions, app
+
+    def test_rejects_library_validation_exception_on_signed_app(self):
+        script, functions, app = self.ad_hoc_fixture()
+        rights = self.work / "local.plist"
+        rights.write_bytes(plistlib.dumps({"com.apple.security.cs.disable-library-validation": True}))
+        # Exercise the guard with a real, valid signature carrying the local exception.
+        functions = functions.replace('codesign --verify', """
+    /usr/bin/codesign -f -s - --timestamp=none --entitlements local.plist "$app"
+    codesign --verify""")
+        result = self.invoke("/bin/bash", "-c", functions + "\nstep=fixture\nsign_app",
+                             script, "sign", self.work)
+        self.assertIn("disable-library-validation", result)
+
+    def test_ad_hoc_signatures_are_readable_by_other_accounts(self):
+        script, functions, app = self.ad_hoc_fixture()
         self.invoke("/bin/bash", "-c", functions + "\nstep=fixture\nsign_app",
                     script, "sign", self.work, ok=True)
         resources = app / "Contents/_CodeSignature/CodeResources"
@@ -204,11 +321,18 @@ fi
             file.write_text("example")
             file.chmod(mode)
             file.parent.chmod(0o700)
+        self.app_stamp()
         app.chmod(0o777)
         self.release("sign", self.work, ok=True)
         self.env["NOTARY_PROFILE"] = "fixture"
-        self.stub("xcrun", 'echo \'{"status":"Accepted"}\'')
+        self.stub("xcrun", """
+case "$2" in
+  submit) echo '{"status":"Accepted"}' ;;
+  staple) echo ticket > "$3/Contents/CodeResources" ;;
+esac
+""")
         self.release("notarize", self.work, ok=True)
+        self.assertEqual((app / "Contents/CodeResources").stat().st_mode & 0o777, 0o644)
         self.invoke("ditto", "-x", "-k", "submission.zip", "expanded", ok=True)
         for root in (app, self.work / "expanded" / app.name):
             with self.subTest(root=root.parent.name):
@@ -240,7 +364,7 @@ esac
         self.app = self.work / "Morndo.app"
         (self.app / "Contents").mkdir(parents=True)
         self.info = self.app / "Contents/Info.plist"
-        self.settings = dict(CFBundleVersion="1002003", CFBundleShortVersionString="1.2.3",
+        self.settings = dict(MorndoCommit="abc", CFBundleVersion="1002003", CFBundleShortVersionString="1.2.3",
                              CFBundleDisplayName="Example", LSMinimumSystemVersion="26.0",
                              CFBundleIdentifier=bundle.removesuffix(".rehearsal"),
                              SUFeedURL="https://raw.githubusercontent.com/morndo/morndo/mac-feed/appcast.xml",
@@ -319,7 +443,14 @@ echo "$ZIP_COMMENT" | zip -q -z Morndo.zip
         self.helper("higher", "old.xml", "12")
         self.helper("higher", "old.xml", "13", ok=True)
 
+    def app_stamp(self):
+        info = self.work / "Morndo.app/Contents/Info.plist"
+        info.parent.mkdir(exist_ok=True, parents=True)
+        info.write_bytes(plistlib.dumps({"MorndoCommit": "abc"}))
+        (self.work / "commit").write_text("abc")
+
     def packed(self):
+        self.app_stamp()
         for name, value in {"commit": "abc", "version": "1.2.3", "build": "1002003",
                             "notes.md": "Changes", "base": "", "appcast.xml": "feed",
                             "Morndo.zip": "archive"}.items():
