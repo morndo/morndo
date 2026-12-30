@@ -189,7 +189,7 @@ describe("refreshing a ref the list does not have yet", () => {
     const filed = await call("POST", "/api/agent/decisions", { markdown: withRef("ny-405") });
     expect(filed.status).toBe(201);
     expect.soft((await json(filed)).warnings).toMatchObject([
-      { level: "warning", where: "ref", text: expect.stringMatching(/ny-405.*ten minutes.*unless.*leave out.*ref/i) },
+      { level: "warning", where: "ref", text: expect.stringMatching(/ny-405.*ten minutes.*unless.*withdraw the (draft|request).*without the ref/i) },
     ]);
     const plain = await json(await call("POST", "/api/agent/decisions", { markdown: example() }));
     expect(plain.warnings).toEqual([]);

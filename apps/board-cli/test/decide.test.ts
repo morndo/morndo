@@ -164,8 +164,8 @@ describe("filing", () => {
     expect(draft.code).toBe(0);
     const forwarded = await cli(["forward", draft.out], manager);
     expect(forwarded.code).toBe(0);
-    expect(draft.err).toMatch(/warning .*ny-742.*manager's list.*draft.*ten minutes after forwarding.*unless.*leave out.*ref/i);
-    expect(forwarded.err).toMatch(/warning .*ny-742.*manager's list.*ten minutes.*unless.*leave out.*ref/i);
+    expect(draft.err).toMatch(/warning .*ny-742.*manager's list.*draft.*ten minutes after forwarding.*unless.*withdraw the (draft|request).*without the ref/i);
+    expect(forwarded.err).toMatch(/warning .*ny-742.*manager's list.*ten minutes.*unless.*withdraw the (draft|request).*without the ref/i);
   });
 
   it("explains a changed reference on restate", async () => {

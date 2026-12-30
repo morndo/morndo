@@ -419,9 +419,7 @@ export class BriefService {
     const timing = draft
       ? "The draft can wait for the manager to forward it. The request closes ten minutes after forwarding"
       : `The request closes ten minutes after ${action}`;
-    const advice = action === "restating"
-      ? `To file without a reference, withdraw the ${draft ? "draft" : "request"} and file it again without the ref line.`
-      : "To file without a reference, leave out the ref line.";
+    const advice = `To ask without a reference, withdraw the ${draft ? "draft" : "request"} and file it again without the ref line.`;
     return [{
       level: "warning", code: "ref_missing", where: "ref",
       text: `${ref} is missing from the manager's list. ${timing} unless the manager adds the item. ${advice}`,
