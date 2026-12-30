@@ -12,18 +12,18 @@ final class SingleMainWindowTests: XCTestCase {
             .resolvingSymlinksInPath()
         _ = try XCTUnwrap(Bundle(url: bundle).flatMap { $0.bundleIdentifier == bundleIdentifier ? $0 : nil },
                           "The built Morndo bundle must be beside the test runner")
-        // Other installations are exempt by PID. Only this build's copies can be stopped.
+        let app = XCUIApplication(url: bundle)
+        // Other installations are exempt by PID. The runner is sandboxed, so only XCTest can end an earlier copy.
         let otherInstallations = Set(runningCopies().filter { !isFromBuild($0, bundle: bundle) }.map(\.processIdentifier))
-        stopBuildCopies(at: bundle)
+        app.terminate()
         waitUntil("Earlier copies from this build have quit") {
             !self.runningCopies().contains { self.isFromBuild($0, bundle: bundle) }
         }
 
         let hub = try await Pool.fresh()
-        let app = XCUIApplication(url: bundle)
         app.launchArguments = ["--hub-url", hub.absoluteString, "--window-size", "1440x900", "--reset-state",
                                "--defaults-suite", "com.morndo.Morndo.ui-tests"]
-        defer { stopBuildCopies(at: bundle) }
+        defer { app.terminate() }
         app.launch()
         waitExists(app.el("brief.page"))
         let running = try XCTUnwrap(runningCopies().first { isFromBuild($0, bundle: bundle) })
@@ -82,12 +82,6 @@ final class SingleMainWindowTests: XCTestCase {
 
     private func isFromBuild(_ app: NSRunningApplication, bundle: URL) -> Bool {
         app.bundleURL?.resolvingSymlinksInPath().path == bundle.path
-    }
-
-    private func stopBuildCopies(at bundle: URL) {
-        for app in runningCopies() where isFromBuild(app, bundle: bundle) {
-            _ = app.forceTerminate()
-        }
     }
 
     private func assertSingleCopy(_ pid: pid_t, excluding otherInstallations: Set<pid_t>,
