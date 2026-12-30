@@ -43,6 +43,20 @@ async function cli(argv: string[], token: string | null, o: { lane?: string; fil
 }
 
 describe("lint and usage", () => {
+  it("explains which commands read JSON and which print it", async () => {
+    const { out } = await cli(["help"], null);
+    for (const cmd of ["lint", "card", "new", "restate", "show", "list"]) {
+      expect(out.split("\n").find(line => line.startsWith("  " + cmd + " "))).toContain("[--json]");
+    }
+    expect(out).toMatch(/lint.*card.*new.*restate.*--json reads the file as JSON/);
+    expect(out).toMatch(/show.*list.*--json prints.*JSON/);
+  });
+
+  it("tells a Markdown filer how to undo --json", async () => {
+    expect(await cli(["new", "ask.md", "--json"], manager, { files: { "ask.md": example() } }))
+      .toMatchObject({ code: 2, err: "--json reads the file as JSON; leave it out for a Markdown brief" });
+  });
+
   it("the blank is refused, one problem a line, and the example is clean", async () => {
     const blank = await cli(["lint", "blank.md"], null, { files: { "blank.md": (await cli(["template"], null)).out + "\n" } });
     expect(blank.code).toBe(1);
@@ -63,6 +77,35 @@ describe("lint and usage", () => {
 });
 
 describe("filing", () => {
+  it("checks the optional reference locally before sending a brief", async () => {
+    const withRef = (ref: string) => example().replace("project: support", "project: support\nref: " + ref);
+    for (const ref of ["other", "ny-", "ny-a.b", "ny-" + "a".repeat(30)]) {
+      for (const argv of [["lint", "ask.md"], ["new", "ask.md", "--dry"], ["new", "ask.md"]]) {
+        const err: string[] = [];
+        const code = await run(argv, { MORNDO_HUB: hub.base, MORNDO_AGENT_TOKEN: manager }, {
+          fetch: async () => { throw new Error("sent an invalid reference"); },
+          lane: async () => null, now: () => NOW, read: async () => withRef(ref),
+          out: () => {}, err: line => err.push(line),
+        });
+        expect(code).toBe(1);
+        expect(err).toEqual(["refused: use ny- followed by 1 to 29 letters, digits, - or _ (for example ny-742), or leave out ref"]);
+      }
+    }
+    for (const ref of ["ny-1", "ny-A_-" + "b".repeat(26)]) {
+      expect((await cli(["lint", "ask.md"], null, { files: { "ask.md": withRef(ref) } })).code).toBe(0);
+    }
+  });
+
+  it("explains a changed reference on restate", async () => {
+    const filed = await cli(["new", "-"], manager);
+    const shown = await cli(["show", filed.out, "--json"], manager);
+    const brief = JSON.parse(shown.out).brief;
+    const files = { "ask.json": JSON.stringify({ ...brief, ref: "ny-742" }) };
+    const changed = await cli(["restate", filed.out, "ask.json", "--json"], manager, { files });
+    expect(changed.code).toBe(1);
+    expect(changed.err).toContain("earlier version");
+  });
+
   it("the manager files the example, and a lane's draft is forwarded or declined", async () => {
     const filed = await cli(["new", "brief.md"], manager, { files: { "brief.md": example() } });
     expect(filed.code).toBe(0);

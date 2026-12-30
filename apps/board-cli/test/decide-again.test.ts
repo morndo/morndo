@@ -20,6 +20,29 @@ function rig(status: number, reply: unknown) {
   return { io, calls, err };
 }
 
+it("checks a JSON reference before sending a dry run", async () => {
+  const { io, calls, err } = rig(200, { dry: true });
+  io.read = async () => JSON.stringify({ ref: "wrong" });
+  expect(await run(["new", "ask.json", "--json", "--dry"], env, io)).toBe(1);
+  expect(calls).toEqual([]);
+  expect(err[0]).toContain("ny-742");
+});
+
+it.each([
+  ["bad_ref", "ny-742"],
+  ["ref_taken", "already uses that reference"],
+  ["too_many_open", "settle or withdraw"],
+  ["not_allowed", "permission"],
+  ["no_ledger", "leave out ref"],
+  ["bad_text", "control character"],
+  ["too_long", "300"],
+  ["not_open", "no longer open"],
+])("explains a hub refusal of %s", async (error, hint) => {
+  const { io, err } = rig(422, { error });
+  expect(await run(["new", "sample.json", "--json"], env, io)).toBe(1);
+  expect(err[0]).toContain(hint);
+});
+
 it("sends --again together with --dry on new", async () => {
   const { io, calls } = rig(200, { dry: true, warnings: [] });
   expect(await run(["new", "sample.json", "--json", "--dry", "--again", "d-42"], env, io)).toBe(0);
