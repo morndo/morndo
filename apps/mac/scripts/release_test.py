@@ -152,6 +152,47 @@ fi
         self.assertEqual(sum("codesign -dvv " in line for line in calls), 6)
         self.assertEqual(sum("codesign -d --entitlements" in line for line in calls), 6)
 
+    def test_ad_hoc_signatures_are_readable_by_other_accounts(self):
+        app = self.work / "Morndo.app"
+        framework = app / "Contents/Frameworks/Sparkle.framework"
+        current = framework / "Versions/B"
+        current.mkdir(parents=True)
+        (current.parent / "Current").symlink_to("B")
+        for name in ("Resources", "Sparkle", "XPCServices"):
+            (framework / name).symlink_to("Versions/Current/" + name)
+
+        def bundle(root, name, kind):
+            binary = root / "MacOS" / name
+            info = root / "Info.plist"
+            if kind == "FMWK":
+                binary = root / name
+                info = root / "Resources/Info.plist"
+            binary.parent.mkdir(parents=True, exist_ok=True)
+            info.parent.mkdir(exist_ok=True)
+            shutil.copyfile("/usr/bin/true", binary)
+            binary.chmod(0o700)
+            info.write_bytes(plistlib.dumps(dict(CFBundleExecutable=name, CFBundlePackageType=kind,
+                                                CFBundleIdentifier="test.example." + name, CFBundleVersion="1")))
+
+        bundle(app / "Contents", "Morndo", "APPL")
+        bundle(current, "Sparkle", "FMWK")
+        bundle(current / "Updater.app/Contents", "Updater", "APPL")
+        for service in ("Installer", "Downloader"):
+            bundle(current / f"XPCServices/{service}.xpc/Contents", service, "XPC!")
+        shutil.copy("/usr/bin/true", current / "Autoupdate")
+        # Run the same signing function as the ad-hoc builds without building or launching anything.
+        script = scripts / "release.sh"
+        functions, dispatch, _ = script.read_text().partition('\ncase $step in')
+        self.assertTrue(dispatch)
+        self.invoke("/bin/bash", "-c", functions + "\nstep=fixture\nsign_app",
+                    script, "sign", self.work, ok=True)
+        resources = app / "Contents/_CodeSignature/CodeResources"
+        self.assertTrue(resources.is_file())
+        self.assertEqual(resources.stat().st_mode & 0o777, 0o644)
+        for file in app.rglob("*"):
+            if file.is_file():
+                self.assertTrue(file.stat().st_mode & 0o004, str(file.relative_to(app)))
+
     def test_modes_survive_zip(self):
         self.fake_signing()
         app = self.work / "Morndo.app"

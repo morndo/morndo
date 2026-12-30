@@ -347,6 +347,88 @@ struct UpdateTests {
         #expect(installs == 1)
     }
 
+    @Test(arguments: [true, false])
+    func restartRetriesFiveTimesAndRemainsReady(fromMenu: Bool) async {
+        let driver = TestUpdater()
+        let updates = AppUpdates(updater: driver, idleSeconds: { 1800 }, busyReasons: { [] })
+        defer { updates.clearInstallation() }
+        var installs = 0
+        updates.stageInstallation { installs += 1 }
+        if fromMenu { updates.performMenuAction() } else { updates.checkForIdleInstallation() }
+        #expect(installs == 1)
+        await driver.drainRetries()
+        #expect(installs == 6)
+        #expect(driver.waits == 5)
+        #expect(updates.menuTitle == "Restart to Update")
+        updates.performMenuAction()
+        #expect(installs == 7)
+    }
+
+    @Test(arguments: [UpdateBusyReason.modalWindow, .unsentInput, .command])
+    func newActivityStopsRestartSilently(_ reason: UpdateBusyReason) async {
+        let driver = TestUpdater()
+        let activity = TestActivity()
+        activity.busyReasons = []
+        var prompts = 0
+        var installs = 0
+        let updates = AppUpdates(updater: driver, idleSeconds: { 1800 }, busyReasons: { activity.busyReasons },
+                                 confirmRestart: { prompts += 1; return false },
+                                 showOpenWindowNotice: { prompts += 1 })
+        defer { updates.clearInstallation() }
+        updates.stageInstallation { installs += 1 }
+        driver.onWait = { if $0 == 2 { activity.busyReasons.insert(reason) } }
+        updates.checkForIdleInstallation()
+        await driver.drainRetries()
+        #expect(installs == 2)
+        #expect(prompts == 0)
+        updates.performMenuAction()
+        #expect(prompts == 1)
+        #expect(installs == 2)
+    }
+
+    @Test func clearDuringWaitCancelsTheOutstandingRestart() async {
+        let driver = TestUpdater()
+        let updates = AppUpdates(updater: driver, idleSeconds: { 0 }, busyReasons: { [] })
+        defer { updates.clearInstallation() }
+        var installs = 0
+        updates.stageInstallation { installs += 1 }
+        driver.onWait = { [weak updates] in if $0 == 2 { updates?.clearInstallation() } }
+        updates.performMenuAction()
+        await driver.drainRetries()
+        #expect(installs == 2)
+        #expect(updates.menuTitle == "Check for Updates…")
+    }
+
+    @Test func aSecondPressDoesNotStartAnotherSeries() async {
+        let driver = TestUpdater()
+        let updates = AppUpdates(updater: driver, idleSeconds: { 0 }, busyReasons: { [] })
+        defer { updates.clearInstallation() }
+        var installs = 0
+        updates.stageInstallation { installs += 1 }
+        driver.onWait = { [weak updates] in if $0 == 2 { updates?.performMenuAction() } }
+        updates.performMenuAction()
+        await driver.drainRetries()
+        #expect(driver.waits == 5)
+        #expect(installs == 6)
+    }
+
+    @Test func confirmedDraftDoesNotBlockRetriesButANewCommandDoes() async {
+        let driver = TestUpdater()
+        let activity = TestActivity()
+        activity.busyReasons = [.unsentInput]
+        var asks = 0
+        var installs = 0
+        let updates = AppUpdates(updater: driver, idleSeconds: { 0 }, busyReasons: { activity.busyReasons },
+                                 confirmRestart: { asks += 1; return true })
+        defer { updates.clearInstallation() }
+        driver.onWait = { if $0 == 4 { activity.busyReasons.insert(.command) } }
+        updates.stageInstallation { installs += 1 }
+        updates.performMenuAction()
+        await driver.drainRetries()
+        #expect(asks == 1)
+        #expect(installs == 4)
+    }
+
     @Test func testIdlePollReadsActivityOnlyWhileWaitingAndRechecksBusyState() {
         let activity = TestActivity()
         let updates = AppUpdates(updater: TestUpdater(), idleSeconds: {
@@ -372,6 +454,18 @@ struct UpdateTests {
 @MainActor
 private final class TestUpdater: UpdateChecking {
     var canCheckForUpdates = true
+    var waits = 0
+    var onWait: (Int) -> Void = { _ in }
+
+    func waitForRestartRetry() async throws {
+        waits += 1
+        onWait(waits)
+    }
+
+    func drainRetries() async {
+        for _ in 0..<20 { await Task.yield() }
+    }
+
     var checks = 0
     func checkForUpdates() { checks += 1 }
 }
