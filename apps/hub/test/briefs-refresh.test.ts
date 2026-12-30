@@ -4,7 +4,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { LEDGER_GRACE_MS } from "@morndo/domain";
 import { ledgerReader } from "../src/adapters/ledger.ts";
 import { ORIGIN, startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
@@ -40,6 +40,144 @@ const call = (method: string, path: string, body?: { markdown?: string }) => {
   return fetch(hub.base + path, { method, headers, ...(body ? { body: body.markdown } : {}) });
 };
 const json = (r: Response) => r.json() as Promise<Record<string, unknown>>;
+
+describe("when a missing list item's ten minutes start", () => {
+  const owner = { kind: "manager", name: "manager", token: "sample-m" } as const;
+  const lane = { kind: "worker", name: "sprout", token: "sample-w" } as const;
+  const ref = "ny-518";
+  const request = (text = withRef(ref)) => ({ kind: "markdown" as const, text });
+
+  let dir: string;
+  let path: string;
+  const start = () => startInProcessHub({
+    dataDir: join(dir, "data"), now: () => now, watch, ledger: ledgerReader(path, () => now),
+  });
+  beforeEach(async () => {
+    now = NOW;
+    dir = mkdtempSync(join(tmpdir(), "brief-list-"));
+    extras.push(dir);
+    path = join(dir, "ledger.json");
+    writeFileSync(path, JSON.stringify({ needsYou: [], needsYouClosed: [] }));
+    hub = await start();
+  });
+
+  function file(actor: typeof owner | typeof lane = owner, body = request()) {
+    const result = hub.briefs.file(body, actor, false);
+    if (result.ok !== "filed") throw new Error(JSON.stringify(result));
+    return result;
+  }
+
+  function status(id: string) {
+    hub.escalations.poll();
+    return hub.escalations.board().items.find(item => item.id === id)?.status;
+  }
+
+  function addItem() {
+    writeFileSync(path, JSON.stringify({ needsYou: [{ id: ref, kind: "tap", question: "How should triage work?" }], needsYouClosed: [] }));
+  }
+
+  it.each([
+    { route: "fresh ref", reuse: false, restart: false },
+    { route: "restart after forwarding", reuse: false, restart: true },
+    { route: "withdrawn ref", reuse: true, restart: false },
+    { route: "withdrawn ref and restart", reuse: true, restart: true },
+  ])("gives an hour-old draft ten minutes from forwarding ($route)", async ({ reuse, restart }) => {
+    if (reuse) {
+      const earlier = file();
+      expect(hub.briefs.withdraw(owner, earlier.id, "Plans changed")).toMatchObject({ ok: true });
+    }
+    const draft = file(lane);
+    now += 60 * 60_000;
+    const forwarded = hub.briefs.forward(owner, draft.id);
+    expect(forwarded).toMatchObject({ ok: true, id: ref, version: reuse ? 2 : 1 });
+    expect(hub.store.brief(ref)?.filedAt).toBe(NOW);
+    expect.soft(status(ref)).toBe("open");
+    if (restart) {
+      now += 60_000;
+      await hub.close();
+      hub = await start();
+    }
+    now = NOW + 60 * 60_000 + LEDGER_GRACE_MS - 1;
+    expect.soft(status(ref)).toBe("open");
+    now += 1;
+    expect(status(ref)).toBe("settled");
+  });
+
+  it("a missing item can be added during the ten minutes after forwarding", () => {
+    const draft = file(lane);
+    now += 60 * 60_000;
+    expect(hub.store.brief(draft.id)?.state).toBe("draft");
+    expect(hub.briefs.forward(owner, draft.id)).toMatchObject({ ok: true, warnings: [
+      { text: expect.stringMatching(/ten minutes.*unless.*add/i) },
+    ] });
+    now += LEDGER_GRACE_MS - 1;
+    expect.soft(status(ref)).toBe("open");
+    addItem();
+    now += 1;
+    expect(status(ref)).toBe("open");
+  });
+
+  it("a restated draft still waits for forwarding and can be withdrawn and refiled without ref", () => {
+    const draft = file(lane);
+    now += LEDGER_GRACE_MS;
+    expect(hub.briefs.restate(draft.id, request(example()), lane, false)).toMatchObject({ problem: "bad_ref" });
+    const updated = hub.briefs.restate(draft.id, request(), lane, false);
+    expect.soft(updated).toMatchObject({ ok: "filed", warnings: [
+      { text: expect.stringMatching(/draft.*ten minutes after forwarding.*unless.*withdraw.*file.*without.*ref/i) },
+    ] });
+    now += LEDGER_GRACE_MS;
+    expect(status(draft.id)).toBeUndefined();
+    expect(hub.briefs.withdraw(lane, draft.id, "Replace the draft")).toMatchObject({ ok: true });
+    const replacement = file(lane, request(example()));
+    expect(hub.briefs.forward(owner, replacement.id)).toMatchObject({ ok: true, warnings: [] });
+    now += LEDGER_GRACE_MS;
+    expect(status(replacement.id)).toBe("open");
+  });
+
+  it("restating a forwarded request gives the new version exactly ten minutes", () => {
+    const draft = file(lane);
+    now += 60_000;
+    expect(hub.briefs.forward(owner, draft.id)).toMatchObject({ ok: true });
+    now += LEDGER_GRACE_MS;
+    expect(status(ref)).toBe("settled");
+    const updated = hub.briefs.restate(ref, request(), owner, false);
+    expect.soft(updated).toMatchObject({ ok: "filed", warnings: [
+      { text: expect.stringMatching(/ten minutes after restating.*unless.*add/i) },
+    ] });
+    now += LEDGER_GRACE_MS - 1;
+    expect(status(ref)).toBe("open");
+    now += 1;
+    expect(status(ref)).toBe("settled");
+  });
+
+  it("restating an open request starts a new ten minutes to add the item", () => {
+    file();
+    now += LEDGER_GRACE_MS + 1;
+    expect(status(ref)).toBe("settled");
+    const updated = hub.briefs.restate(ref, request(), owner, false);
+    expect.soft(updated).toMatchObject({ ok: "filed", warnings: [
+      { text: expect.stringMatching(/ten minutes after restating.*unless.*add.*withdraw.*file.*without.*ref/i) },
+    ] });
+    now += LEDGER_GRACE_MS - 1;
+    expect(status(ref)).toBe("open");
+    addItem();
+    now += 1;
+    expect(status(ref)).toBe("open");
+  });
+
+  it("the manager can withdraw and refile a restated request without the ref", () => {
+    file();
+    expect(hub.briefs.restate(ref, request(example()), owner, false)).toMatchObject({ problem: "bad_ref" });
+    const updated = hub.briefs.restate(ref, request(), owner, false);
+    expect.soft(updated).toMatchObject({ ok: "filed", warnings: [
+      { text: expect.stringMatching(/withdraw.*file.*without.*ref/i) },
+    ] });
+    expect(hub.briefs.withdraw(owner, ref, "File independently")).toMatchObject({ ok: true });
+    const replacement = file(owner, request(example()));
+    now += LEDGER_GRACE_MS;
+    expect(status(replacement.id)).toBe("open");
+  });
+});
 
 describe("refreshing a ref the list does not have yet", () => {
   it("warns for a missing ref and settles only that ask after ten minutes", async () => {
