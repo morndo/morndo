@@ -242,10 +242,6 @@ impl<'a> StandIn<'a> {
         }
         self.call("relay_send", args, refusal).await
     }
-
-    async fn tap_or_give_up(&self, since: i64, tap: Option<i64>) -> bool {
-        tap.is_some_and(|time| (since..since + 30 * 60).contains(&time))
-    }
 }
 
 const TOOLS: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#;
@@ -412,7 +408,7 @@ async fn both_protocols_complete_a_whole_talk_and_keep_secrets_out_of_logs() {
 }
 
 #[tokio::test]
-async fn late_report_and_missing_in_app_tap_leave_no_answer() {
+async fn late_report_and_unanswered_question_over_http() {
     let edge = Edge::new(true).await;
     let grok = StandIn::connect(&edge, &edge.grok, CURRENT).await;
     let asker = StandIn::connect(&edge, &edge.asker, LEGACY).await;
@@ -430,8 +426,6 @@ async fn late_report_and_missing_in_app_tap_leave_no_answer() {
             Some("window"),
         )
         .await;
-    assert!(!grok.tap_or_give_up(AM, Some(AM + 1800)).await);
-    assert!(grok.tap_or_give_up(AM, Some(AM + 1799)).await);
     edge.finish().await;
 
     let edge = Edge::new(true).await;
@@ -446,10 +440,6 @@ async fn late_report_and_missing_in_app_tap_leave_no_answer() {
         "question"
     );
     edge.advance(1800).await;
-    if grok.tap_or_give_up(AM, None).await {
-        grok.send("answer", json!({"text":"A tap happened."}), None, None)
-            .await;
-    }
     let copied = edge.hub("/v1/read", read(0, AM + 1800)).await.json();
     assert!(
         !copied["rows"]
@@ -1058,4 +1048,36 @@ async fn bad_hub_signatures_are_rejected_while_the_writer_is_locked() {
         [400, 400, 400]
     );
     edge.finish().await;
+}
+
+async fn assert_extreme_http_gap(stop_gap: i64, row_gap: i64) {
+    let edge = Edge::new(true).await;
+    let before = edge.hub("/v1/read", read(0, AM)).await.json();
+    let highest = before["highest"].as_i64().unwrap();
+    let seen = if row_gap == 0 { 0 } else { highest + row_gap };
+    let rejected = edge
+        .hub("/v1/lease", lease(1 + stop_gap, seen, AM, 120))
+        .await;
+    assert_eq!(rejected.status, 400);
+    assert_eq!(rejected.json()["error"], "lease");
+    let after = edge.hub("/v1/read", read(0, AM)).await.json();
+    for field in ["state", "stop", "highest", "rows", "lease_end"] {
+        assert_eq!(after[field], before[field], "{field}");
+    }
+    let agent = StandIn::connect(&edge, &edge.grok, CURRENT).await;
+    assert_eq!(
+        agent.call("relay_fetch", json!({}), None).await["message"],
+        Value::Null
+    );
+    edge.finish().await;
+}
+
+#[tokio::test]
+async fn extreme_stop_gap_is_refused_at_the_http_edge() {
+    assert_extreme_http_gap(1_000_001, 0).await;
+}
+
+#[tokio::test]
+async fn extreme_seen_gap_is_refused_at_the_http_edge() {
+    assert_extreme_http_gap(0, 1_000_001).await;
 }

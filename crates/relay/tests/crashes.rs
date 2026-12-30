@@ -10,7 +10,7 @@ use std::{
 };
 
 use common::*;
-use morndo_relay::Relay;
+use morndo_relay::{Agent, Relay};
 use serde_json::{Value, json};
 
 fn perform(core: &Relay, request: &Value) {
@@ -38,6 +38,9 @@ fn perform(core: &Relay, request: &Value) {
         }
         "ack_close" => {
             core.ack(key, delivery, true).unwrap();
+        }
+        "rotate" => {
+            core.rotate(Agent::Grok).unwrap();
         }
         "stop" => {
             core.stop(&common::stop(2, AM)).unwrap();
@@ -270,3 +273,5 @@ fn emergency_old_copy() {
         true,
     );
 }
+
+crash_case!(rotate, "write_key_row");
