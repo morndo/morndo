@@ -342,7 +342,7 @@ it("shows a tmux pane's run in the lane view and keeps the lane state independen
       { kind: "ok", text: "Checked: Sample lint", who: "passed" },
     ],
     doneNote: "",
-    standing: { headline: "Build", detail: "Packing the sample 2 questions open." },
+    standing: { headline: "Build", detail: "Packing the sample. 2 questions open." },
   });
 
   run.review.p1 = 0;

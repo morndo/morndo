@@ -66,11 +66,26 @@ it("keeps check outcomes through the display cut and the pane byte limit", () =>
     { ...check, result: `pass, ${"x".repeat(145)} failed: 0` },
     { ...check, result: `did${" ".repeat(170)}not pass` },
     { ...check, result: `passed locally, ${"sample ".repeat(30)} red in CI` },
+    { ...check, result: `FAIL, ${"sample ".repeat(30)} as expected` },
+    { ...check, result: `PASS, ${"sample ".repeat(30)} except size` },
   ];
   const payloads = [[], Array.from({ length: 12 }, () => ({ ...step, note: "界".repeat(160) }))];
   for (const steps of payloads) {
     const run = projectPaneRun({ ...base, checks, steps });
     expect.soft(run?.checks.map(c => classifyCheckResult(c.result))).toEqual(["passed", "failed"]);
     expect.soft(run?.checks[1]?.result).toMatch(/^failed\b/i);
+  }
+});
+
+it("handles an intention or qualifier at the end of 640 repeated-word characters in under 3 ms", () => {
+  for (const [prefix, suffix] of [["FAIL, ", " as expected"], ["PASS, ", " apart from the docs"]] as const) {
+    const middle = "sample ".repeat(100).slice(0, 640 - prefix.length - suffix.length);
+    const result = prefix + middle + suffix;
+    expect(result.length).toBe(640);
+    const start = performance.now();
+    const outcome = classifyCheckResult(result);
+    const elapsed = performance.now() - start;
+    expect.soft(outcome).toBeNull();
+    expect.soft(elapsed).toBeLessThan(3);
   }
 });
