@@ -171,6 +171,115 @@ struct LaneCloseTests {
         #expect(app.laneCloseConfirmation == nil)
     }
 
+    @Test func aConfirmedStopReportsThatTheLaneWentOffline() async throws {
+        let hub = LaneCloseHub(sessionState: "idle")
+        let (app, lane) = try await openLane(hub, from: .manager, attached: true)
+        await lane.changeLife("stop")
+        try #require(app.laneCloseConfirmation != nil)
+        let receive = try #require(hub.mock.laneReceiver)
+        receive(.state(.offline))
+
+        await app.confirmLaneClose()
+
+        #expect(app.laneCloseConfirmation == nil)
+        #expect(hub.mock.sent.isEmpty)
+        #expect(lane.failure == "Not stopped: this lane is not connected right now. Try again.")
+    }
+
+    @Test func anEndedLaneClosesFromItsRowWhileThePageLoads() async throws {
+        let gate = LaneReadGate()
+        let hub = LaneCloseHub(sessionState: "exited", gate: gate)
+        let (app, lane) = try await startLanePage(hub, from: .manager)
+        var reads = gate.reads.makeAsyncIterator()
+        let pageLoad = Task { await lane.load() }
+        let pageRead = try #require(await reads.next())
+        let rowClose = Task { await closeFromRow(app, state: .done) }
+        let rowRead = try #require(await reads.next())
+
+        pageRead.resume()
+        await pageLoad.value
+        #expect(app.laneCloseConfirmation == nil)
+        rowRead.resume()
+        await rowClose.value
+
+        assertSent("close", to: hub)
+        #expect(app.page == .manager)
+    }
+
+    @Test func paletteCloseWaitsForThePageRead() async throws {
+        let gate = LaneReadGate()
+        let hub = LaneCloseHub(sessionState: "idle", gate: gate)
+        let (app, lane) = try await startLanePage(hub, from: .manager)
+        app.openPalette()
+        let row = try #require(app.palette.visibleRows.first { $0.title == "Close this lane" })
+        let pageLoad = Task { await lane.load() }
+        var reads = gate.reads.makeAsyncIterator()
+        let pageRead = try #require(await reads.next())
+        let finishRead = Task { pageRead.resume() }
+
+        await app.runPalette(row: row.id)
+
+        #expect(app.laneCloseConfirmation == "Close \(LaneCloseHub.title)? The agent stops.")
+        #expect(hub.mock.sent.isEmpty)
+        await finishRead.value
+        await pageLoad.value
+    }
+
+    @Test func paletteCloseUsesPlainWordsWhenThePageReadFails() async throws {
+        let hub = LaneCloseHub()
+        hub.mock.fail("/lanes/\(LaneCloseHub.id)", HubFailure.unreachable("Sample hub offline"))
+        let (app, _) = try await startLanePage(hub, from: .manager)
+        app.openPalette()
+        let row = try #require(app.palette.visibleRows.first { $0.title == "Close this lane" })
+
+        await app.runPalette(row: row.id)
+
+        #expect(app.laneCloseConfirmation == "Close this lane? The agent stops.")
+        #expect(hub.mock.sent.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func theQuestionFollowsNewReadsInBothDirections(_ onLanePage: Bool) async throws {
+        let hub = LaneCloseHub(sessionState: "idle")
+        let app: AppModel
+        if onLanePage {
+            let (opened, lane) = try await openLane(hub, from: .manager)
+            app = opened
+            await app.requestLaneClose(lane)
+        } else {
+            app = makeApp(hub)
+            await app.start()
+            await closeFromRow(app, state: .idle)
+        }
+        let quiet = "Close \(LaneCloseHub.title)? The agent stops."
+        #expect(app.laneCloseConfirmation == quiet)
+
+        hub.setLane(state: "ok", word: "Working", sessionState: "running")
+        await app.handle(.unreadable)
+        #expect(app.laneCloseConfirmation == "\(LaneCloseHub.title) is still working. Close it? The agent stops.")
+
+        hub.setLane(state: "idle", word: "Idle", sessionState: "idle")
+        await app.handle(.unreadable)
+        #expect(app.laneCloseConfirmation == quiet)
+        #expect(hub.mock.sent.isEmpty)
+    }
+
+    @Test func aLaneThatStartedWorkingNeedsFreshConfirmation() async throws {
+        let hub = LaneCloseHub(sessionState: "idle")
+        let (app, lane) = try await openLane(hub, from: .manager)
+        await app.requestLaneClose(lane)
+        try #require(app.laneCloseConfirmation == "Close \(LaneCloseHub.title)? The agent stops.")
+
+        hub.setLane(state: "warn", word: "Waits for you", sessionState: "waiting")
+        await app.confirmLaneClose()
+
+        #expect(hub.mock.sent.isEmpty)
+        #expect(app.laneCloseConfirmation == "\(LaneCloseHub.title) is still working. Close it? The agent stops.")
+        await app.confirmLaneClose()
+        assertSent("close", to: hub)
+        #expect(app.laneCloseConfirmation == nil)
+    }
+
     private func closeFromRow(_ app: AppModel, state: Cockpit.LaneState) async {
         await app.requestLaneClose(id: LaneCloseHub.id, title: LaneCloseHub.title, state: state, source: .sidebar)
     }
@@ -184,11 +293,7 @@ struct LaneCloseTests {
     private func openLane(_ hub: LaneCloseHub, from previous: Page, attached: Bool = false,
                           sessionState: String = "idle") async throws -> (AppModel, LaneModel) {
         if attached { hub.mock.laneRelay = LaneCloseRelay() }
-        let app = makeApp(hub)
-        await app.start()
-        app.navigate(to: previous)
-        app.navigate(to: .lane(LaneCloseHub.id))
-        let lane = try #require(app.lane)
+        let (app, lane) = try await startLanePage(hub, from: previous)
         await lane.load()
         #expect(lane.view?.id == LaneCloseHub.id)
         if attached {
@@ -203,6 +308,14 @@ struct LaneCloseTests {
             try #require(lane.attached)
         }
         return (app, lane)
+    }
+
+    private func startLanePage(_ hub: LaneCloseHub, from previous: Page) async throws -> (AppModel, LaneModel) {
+        let app = makeApp(hub)
+        await app.start()
+        app.navigate(to: previous)
+        app.navigate(to: .lane(LaneCloseHub.id))
+        return (app, try #require(app.lane))
     }
 
     private func refuseCommands(on hub: LaneCloseHub, with words: String) {
@@ -225,14 +338,25 @@ private struct LaneCloseRelay: LaneRelay {
     func close() {}
 }
 
+private struct LaneReadGate {
+    let reads: AsyncStream<CheckedContinuation<Void, Never>>
+    private let pending: AsyncStream<CheckedContinuation<Void, Never>>.Continuation
+
+    init() { (reads, pending) = AsyncStream.makeStream() }
+
+    func hold() async { await withCheckedContinuation { pending.yield($0) } }
+}
+
 private final class LaneCloseHub: Hub {
     static let id: Cockpit.LaneId = "webinar"
     static let title = "Check the sample notes"
     let mock = MockHub.gtm()
+    private let gate: LaneReadGate?
     let clockOffset: TimeInterval? = nil
     var actionKeys: ActionKeys { mock.actionKeys }
 
-    init(state: String = "idle", word: String = "Idle", sessionState: String? = nil) {
+    init(state: String = "idle", word: String = "Idle", sessionState: String? = nil, gate: LaneReadGate? = nil) {
+        self.gate = gate
         mock.reply("/manager", "manager")
         setLane(state: state, word: word, sessionState: sessionState)
     }
@@ -254,7 +378,10 @@ private final class LaneCloseHub: Hub {
         }
     }
 
-    func get(_ path: String) async throws -> Data { try await mock.get(path) }
+    func get(_ path: String) async throws -> Data {
+        if path == "/lanes/\(Self.id)" { await gate?.hold() }
+        return try await mock.get(path)
+    }
     func subscribe(_ receive: @escaping @Sendable (FeedSignal) -> Void) -> any FeedSubscription { mock.subscribe(receive) }
     func close() { mock.close() }
     func openLaneRelay(_ receive: @escaping @MainActor @Sendable (LaneSignal) -> Void) -> (any LaneRelay)? {
