@@ -4,7 +4,10 @@ import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+// Every test starts several Node processes: 10 s on a normal runner, over the 20 s default on a slow one.
+vi.setConfig({ testTimeout: 60_000 });
 
 const KEYS: [string, string, string] = ["sk-ant-synthetic-pool-key-0001", "sk-ant-synthetic-pool-key-0002", "sk-ant-synthetic-pool-key-0003"];
 const catalogPath = join(import.meta.dirname, "../../../packages/protocol/catalog/vendors.json");
