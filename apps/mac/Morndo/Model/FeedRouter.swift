@@ -24,7 +24,7 @@ enum FeedRouter {
         /// The Accounts page.
         static let accounts = Views(rawValue: 1 << 13)
         static let pulls = Views(rawValue: 1 << 14)
-        static let all: Views = [.sidebar, .brief, .queue, .decision, .thread, .workspace, .manager, .topic, .drafts, .skills, .settings, .comments, .usage, .accounts]
+        static let all: Views = [.sidebar, .brief, .queue, .decision, .thread, .workspace, .manager, .topic, .drafts, .skills, .settings, .comments, .usage, .accounts, .pulls]
     }
 
     static func affected(by frame: Cockpit.FeedFrame) -> Views {
@@ -41,6 +41,7 @@ enum FeedRouter {
         case .briefChanged, .briefPublished: .brief
         case .agentActionChanged: [.brief, .topic]
         case .draftsChanged: [.brief, .drafts]
+        case .pullChanged: .pulls
         case .attentionRaised: [.sidebar, .brief, .topic]
         case .laneFiled, .laneChanged, .laneRemoved, .topicChanged: [.sidebar, .brief, .manager, .topic]
         // The workspace keeps the chat's place and the glass; Settings shows them.

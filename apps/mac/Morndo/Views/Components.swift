@@ -66,11 +66,15 @@ struct IconButtonStyle: ButtonStyle {
 /// Chips that wrap onto the next line when the row is full.
 struct FlowLayout: Layout {
     var spacing: CGFloat = 6
+    var rowSpacing: CGFloat? = nil
     var wrapLabels = false
     var alignTrailing = false
+    var trailingLast = false
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        arrange(width: proposal.width ?? .infinity, subviews: subviews).size
+        var size = arrange(width: proposal.width ?? .infinity, subviews: subviews).size
+        if trailingLast, let width = proposal.finiteWidth { size.width = width }
+        return size
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -80,8 +84,14 @@ struct FlowLayout: Layout {
             for item in result.items { rowEnds[item.origin.y] = item.origin.x + item.width }
         }
         for (index, item) in result.items.enumerated() {
-            let offset = rowEnds[item.origin.y].map { bounds.width - $0 } ?? 0
-            subviews[index].place(at: CGPoint(x: bounds.minX + item.origin.x + offset, y: bounds.minY + item.origin.y),
+            let x: CGFloat
+            if trailingLast && index == result.items.count - 1 {
+                x = bounds.width - item.width
+            } else {
+                let offset = rowEnds[item.origin.y].map { bounds.width - $0 } ?? 0
+                x = item.origin.x + offset
+            }
+            subviews[index].place(at: CGPoint(x: bounds.minX + x, y: bounds.minY + item.origin.y),
                                   proposal: item.proposal)
         }
     }
@@ -100,7 +110,11 @@ struct FlowLayout: Layout {
             let wraps = wrapLabels && ideal.width > width
             let proposal = wraps ? ProposedViewSize(width: width, height: nil) : .unspecified
             let size = wraps ? subview.sizeThatFits(proposal) : ideal
-            if x > 0, x + size.width > width { x = 0; y += rowHeight + spacing; rowHeight = 0 }
+            if x > 0, x + size.width > width {
+                x = 0
+                y += rowHeight + (rowSpacing ?? spacing)
+                rowHeight = 0
+            }
             items.append(Item(origin: CGPoint(x: x, y: y), width: size.width, proposal: proposal))
             x += size.width + spacing
             rowHeight = max(rowHeight, size.height)

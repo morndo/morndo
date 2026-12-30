@@ -54,6 +54,7 @@ final class AppModel {
     /// The open topic's or project's page, while one is open (look round 09).
     private(set) var topic: TopicModel?
     private(set) var drafts: DraftsModel
+    private(set) var pulls: PullsModel
     private(set) var skills: SkillsModel
     private(set) var settings: SettingsModel
     private(set) var usage: UsageModel
@@ -213,6 +214,7 @@ final class AppModel {
         queue = QueueModel(hub: offline)
         manager = ManagerModel(hub: offline)
         drafts = DraftsModel(hub: offline)
+        pulls = PullsModel(hub: offline)
         skills = SkillsModel(hub: offline)
         settings = SettingsModel(hub: offline)
         usage = UsageModel(hub: offline)
@@ -313,6 +315,7 @@ final class AppModel {
         queue = QueueModel(hub: next)
         manager = ManagerModel(hub: next)
         drafts = DraftsModel(hub: next)
+        pulls = PullsModel(hub: next)
         skills = SkillsModel(hub: next)
         settings = SettingsModel(hub: next)
         usage = UsageModel(hub: next)
@@ -803,6 +806,7 @@ final class AppModel {
         case .manager: views.insert(.manager)
         case .topic: views.insert(.topic)
         case .drafts: views.insert(.drafts)
+        case .pulls: views.insert(.pulls)
         case .skills: views.insert(.skills)
         case .settings: views.insert(.settings)
         case .usage: views.insert(.usage)
@@ -872,6 +876,7 @@ final class AppModel {
         if views.contains(.topic), topic != nil { tasks.append(request(.topic) { await self.topic?.load(); self.syncComments() }) }
         if views.contains(.comments), comments.source != nil { tasks.append(request(.comments) { await self.comments.load() }) }
         if views.contains(.drafts), page == .drafts { tasks.append(request(.drafts) { await self.drafts.load() }) }
+        if views.contains(.pulls), page == .pulls { tasks.append(request(.pulls) { await self.pulls.load() }) }
         if views.contains(.skills), page == .skills { tasks.append(request(.skills) { await self.skills.load() }) }
         if views.contains(.settings), page == .settings { tasks.append(request(.settings) { await self.settings.load() }) }
         if views.contains(.usage), page == .usage { tasks.append(request(.usage) { await self.usage.load() }) }
@@ -1373,6 +1378,7 @@ final class AppModel {
         case .topic(let id): topicCrumb(id)
         // "Drafts / 4 waiting in your mail", "Skills / Skills and setup", "Settings / Workspace".
         case .drafts: ["Drafts"] + (drafts.view.map { [DraftWords.crumb($0.count)] } ?? [])
+        case .pulls: [page.title] + (pulls.view.map { [PullWords.crumb($0)] } ?? [])
         case .skills: ["Skills", "Skills and setup"]
         case .settings: ["Settings", "Workspace"]
         case .usage: ["Usage"]

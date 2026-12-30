@@ -226,6 +226,13 @@ enum Clock {
         dayAndTime(sent, now: now).map { "\($0.day) \($0.time)" }
     }
 
+    /// Pull requests include the time for today and yesterday, and use the day alone for earlier dates.
+    static func shortOpenedWords(_ opened: Cockpit.Timestamp, now: Date) -> String? {
+        dayAndTime(opened, now: now).map { day, time in
+            day == "today" || day == "yesterday" ? "\(day) \(time)" : day
+        }
+    }
+
     private static func dayAndTime(_ moment: Cockpit.Timestamp, now: Date) -> (day: String, time: String)? {
         guard let wall = wall(moment), let time = hourMinute(moment) else { return nil }
         var zoned = Calendar(identifier: .gregorian)

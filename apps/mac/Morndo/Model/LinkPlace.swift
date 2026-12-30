@@ -20,6 +20,7 @@ struct LinkPlace: Equatable, Sendable {
         switch parts.count {
         case 1 where parts[0] == "brief": return LinkPlace(module: module, page: .brief)
         case 1 where parts[0] == "decide": return LinkPlace(module: module, page: .decide)
+        case 1 where parts[0] == "pulls": return LinkPlace(module: module, page: .pulls)
         case 2 where isId(parts[1]):
             switch parts[0] {
             case "decision": return LinkPlace(module: module, page: .decision(Cockpit.DecisionId(parts[1])))

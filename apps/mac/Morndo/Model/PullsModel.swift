@@ -1,16 +1,53 @@
 import Foundation
+import Observation
 
-// Compile-time stubs for the tests-first commit.
-@MainActor final class PullsModel {
-    var view: Cockpit.PullsView? { nil }
-    var failure: String? { nil }
+@MainActor @Observable
+final class PullsModel {
+    private let hub: any Hub
+    private(set) var view: Cockpit.PullsView?
+    private(set) var failure: String?
 
-    init(hub: any Hub) {}
-    func load() async {}
+    init(hub: any Hub) { self.hub = hub }
+
+    func load() async {
+        do {
+            view = try await hub.read(Cockpit.PullsView.self, "/pulls")
+            failure = nil
+        } catch HubFailure.http(let status, _) where status == 404 || status == 501 {
+            view = nil
+            failure = "Pull requests aren't available on this hub."
+        } catch {
+            failure = (error as? HubFailure)?.words() ?? "The hub cannot be reached."
+        }
+    }
 }
 
 enum PullWords {
-    static func gate(_ gate: Cockpit.Gate) -> String { "" }
-    static func voice(_ gate: Cockpit.Gate) -> String { "" }
-    static func opened(_ pull: Cockpit.PullRequest, now: Date) -> String { "" }
+    static func crumb(_ view: Cockpit.PullsView) -> String {
+        "\(view.items.count { $0.state != .released }) open"
+    }
+
+    static func opened(_ pull: Cockpit.PullRequest, now: Date) -> String {
+        let author = "opened by \(pull.author)"
+        return Clock.shortOpenedWords(pull.openedAt, now: now).map { "\(author), \($0)" } ?? author
+    }
+
+    static func gate(_ gate: Cockpit.Gate) -> String {
+        if gate.state == .running, let round = gate.round, round > 1 {
+            return "\(gate.name), round \(round)"
+        }
+        return gate.name
+    }
+
+    static func voice(_ gate: Cockpit.Gate) -> String {
+        let state = switch gate.state {
+        case .pass: "passed"
+        case .running: "running"
+        case .todo: "to do"
+        case .fail: "failed"
+        case .skipped: "skipped"
+        case .unknown: "unknown state"
+        }
+        return "\(Self.gate(gate)), \(state)"
+    }
 }
