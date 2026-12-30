@@ -31,7 +31,30 @@ name=Morndo
 identifier=com.morndo.Morndo
 app=$work/Morndo.app
 
+marker=.morndo-release
+if [[ ! -f $marker || -L $marker || $(cat "$marker") != "$identifier" ]]; then
+    contents=$(ls -A)
+    [[ -z $contents ]] || die "unmarked nonempty work folder: choose a new or empty folder"
+    echo "$identifier" > "$marker"
+fi
+
+reset_products() {
+    [[ ! -e server.pid ]] || die "stop the old server and remove server.pid first"
+    rm -rf source Morndo.app N N+1 www
+    rm -f commit settings version build public core.log resolve.log build.log \
+        Morndo.zip wrong.zip appcast.xml previous.xml notes.md archive.sha256 packed \
+        submission.zip submission.json remote-ref current base downloaded.zip checksum \
+        port server.log rehearsal.key rehearsal.key.public other.key other.key.public
+}
+
+check_commit() {
+    local commit
+    commit=$(cat commit)
+    [[ -n $commit && $(read_info MorndoCommit) == "$commit" ]] || die "app commit mismatch"
+}
+
 prepare() {
+    reset_products
     cd "$root"
     if [[ $step == build ]]; then
         local changes
@@ -76,7 +99,6 @@ compile() {
     plutil -replace SUPublicEDKey -string "$(cat public)" "$template"
     (cd "$mac" && "${xc[@]}" "PRODUCT_NAME=$name" "PRODUCT_BUNDLE_IDENTIFIER=$identifier" \
         "SU_FEED_URL=$feed" build > "$work/build.log" 2>&1) || die "see build.log"
-    rm -rf "$target"
     ditto "$work/DerivedData/Build/Products/Release/$name.app" "$target"
     app=$target
     [[ $(read_info CFBundleVersion) == "$number" &&
@@ -89,6 +111,15 @@ compile() {
        $(read_info SURequireFeedBundleIdentifier) == true &&
        $(read_info SURequireSignedFeed) == true ]] || die "wrong build settings"
     lipo "$app/Contents/MacOS/$name" -verify_arch arm64
+    plutil -replace MorndoCommit -string "$(cat commit)" "$app/Contents/Info.plist"
+}
+
+# Both codesign and stapler create files under the private build umask.
+readable_bundle() {
+    chmod -R u+rwX,go+rX,go-w "$app"
+    local unreadable
+    unreadable=$(find "$app" -type f ! -perm -004 -print)
+    [[ -z $unreadable ]] || die "bundle files unreadable by other accounts: $unreadable"
 }
 
 sign_app() {
@@ -110,11 +141,7 @@ sign_app() {
             codesign "${opts[@]}" "$part"
         fi
     done
-    # codesign creates new CodeResources files under the private umask.
-    chmod -R u+rwX,go+rX,go-w "$app"
-    local unreadable
-    unreadable=$(find "$app" -type f ! -perm -004 -print)
-    [[ -z $unreadable ]] || die "bundle files unreadable by other accounts: $unreadable"
+    readable_bundle
     codesign --verify --deep --strict "$app"
     for part in "${parts[@]}"; do
         details=$(codesign -dvv "$part" 2>&1)
@@ -128,6 +155,9 @@ sign_app() {
         fi
         rights=$(codesign -d --entitlements :- "$part" 2>/dev/null)
         [[ $rights != *get-task-allow* ]] || die "debug entitlement on $part"
+        if [[ $rights == *disable-library-validation* ]]; then
+            die "disable-library-validation on $app"
+        fi
     done
 }
 
@@ -148,6 +178,7 @@ notarize() {
         die "notarization refused"
     fi
     xcrun stapler staple "$app"
+    readable_bundle
     xcrun stapler validate "$app"
     spctl -a -vv "$app"
 }
@@ -246,11 +277,9 @@ publish() {
 rehearse() {
     local server first second base_url
     mkdir -p www N N+1
-    [[ ! -e server.pid ]] || die "stop the old server and remove server.pid first"
-    rm -f port
     (cd www && exec nohup python3 "$scripts/release.py" serve) </dev/null >server.log 2>&1 &
     server=$!
-    trap 'kill "$server" 2>/dev/null || true' EXIT
+    trap 'kill "$server" 2>/dev/null || true; rm -rf N N+1' EXIT
     for _ in {1..100}; do
         [[ -s port ]] && break
         sleep 0.1
@@ -303,10 +332,17 @@ case $step in
     build|rehearse)
         prepare "${3-}"
         build=$(cat build)
-        if [[ $step == rehearse ]]; then rehearse; else compile "$app" "$build"; fi ;;
-    sign) sign_app ;;
-    notarize) notarize ;;
+        if [[ $step == rehearse ]]; then
+            rehearse
+        else
+            trap 'rm -rf "$app"' EXIT
+            compile "$app" "$build"
+            trap - EXIT
+        fi ;;
+    sign) check_commit; sign_app ;;
+    notarize) check_commit; notarize ;;
     pack|publish)
+        check_commit
         version=$(cat version)
         build=$(cat build)
         tag=mac-build-$build

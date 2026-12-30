@@ -336,19 +336,22 @@ commands are clear. Restart to Update asks for confirmation if you have unsent
 text or a command is still waiting for a reply.
 
 The feed URL and public key default to empty. Debug and test launches skip the
-updater and its menu item. Xcode's ad-hoc builds load Sparkle with plain signing.
-Published builds use Developer ID signing with the hardened runtime.
+updater and its menu item. Local Xcode builds use the hardened runtime with library validation
+disabled so the ad-hoc app can load Sparkle. Published builds use Developer ID signing with the hardened
+runtime and library validation enabled.
 
 ### Rehearse locally
 
 Use an Apple silicon Mac with the build tools above, Python 3.9 or newer and OpenSSL 3 or newer on PATH.
 Run the script from a checkout at the commit to rehearse. Give it a dedicated, private work folder outside the checkout.
-Seed `SourcePackages` from a local Xcode build of this project with its checkouts, package state and Sparkle artifacts.
+Run `rehearse` once on the empty folder to mark it. When it stops for missing packages, copy
+`SourcePackages` from a local Xcode build with its checkouts, package state and Sparkle artifacts.
 Cargo needs the locked dependencies in its local cache. The rehearsal uses offline Cargo and skips Swift package updates.
 
 ```sh
 release=apps/mac/scripts/release.sh
 work=$(mktemp -d)
+"$release" rehearse "$work"    # stops at the offline cache check
 ditto "$cachedDerivedData/SourcePackages" "$work/SourcePackages"
 "$release" rehearse "$work"
 ```
@@ -370,7 +373,9 @@ Stop the server with `kill "$(cat "$work/server.pid")"` and remove `$work/server
 
 ### Publish a Mac build
 
-Use a fresh work folder per release. Refresh `origin/main` before building. The clean commit must be on that
+Start with a new or empty work folder. On reuse, build and rehearse clear the previous products in a
+folder marked by the script (`.morndo-release`). They keep SourcePackages, cargo and DerivedData.
+Refresh `origin/main` before building. The clean commit must be on that
 branch. `build --allow-off-main` (flag after the folder) permits a branch build for practice. The source snapshot,
 Cargo output, Xcode project, packages, DerivedData, logs and release files live under the work folder.
 The script uses the version in the root `package.json` and the matching section in `CHANGELOG.md`.
