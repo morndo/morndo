@@ -62,8 +62,11 @@ export async function addPerson(hub: InProcessHub, person: { id: string; name: s
   return cookie;
 }
 
-export async function startRights(o: { now?: () => number; people?: boolean; lanes?: boolean; officeName?: string | null } = {}): Promise<Rig> {
-  const fleet = fakeSessionFleet();
+export async function startRights(o: {
+  now?: () => number; people?: boolean; lanes?: boolean; officeName?: string | null;
+  sessions?: NonNullable<Parameters<typeof fakeSessionFleet>[0]>["sessions"];
+} = {}): Promise<Rig> {
+  const fleet = fakeSessionFleet(o.sessions ? { sessions: o.sessions } : undefined);
   const observation = new ObservationService({ listWorkers: async () => [], captureMany: async () => new Map() }, 1000);
   const hub = await startInProcessHub({ observation, fleetSocket: "/sample/fleet.sock", officeName: o.officeName === undefined ? "North Annex" : o.officeName, ...(o.now ? { now: o.now } : {}) });
   try {

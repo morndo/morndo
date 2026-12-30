@@ -288,10 +288,105 @@ struct ManagerThreadTests {
         #expect(confirmed.map(\.id) == ["answer", "orchard-send"])
     }
 
-    private func withOldFailedSend(_ page: [String: Any]) throws -> [String: Any] {
+    @Test(arguments: ["failed", "uncertain", "waiting", "arrived"])
+    func aSharedSendCannotHideTheGapBetweenPages(state: String) async throws {
+        let hub = MockHub()
+        let chat = ChatModel(hub: hub)
+        let url = "/threads/manager"
+        hub.scriptGet(url, try withOldFailedSend(page(11...60, cursor: "before-11"), state: state))
+        chat.open(.manager)
+        await chat.load()
+        hub.scriptGet(url, try withOldFailedSend(page(121...170, cursor: "before-121"), state: state))
+        await chat.load()
+
+        #expect(chat.messages.map(\.id.rawValue) == ["spruce-failed"] + (121...170).map { "orchard-\($0)" })
+        #expect(chat.nextCursor == "before-121")
+        hub.scriptGet(url + "?cursor=before-121", try page(61...120, cursor: "before-61"))
+        hub.scriptGet(url + "?cursor=before-61", try page(11...60, cursor: "before-11"))
+        await chat.loadEarlier()
+        await chat.loadEarlier()
+        #expect(hub.reads.filter { $0.contains("?cursor=") } == [url + "?cursor=before-121", url + "?cursor=before-61"])
+        #expect(chat.messages.map(\.id.rawValue) == ["spruce-failed"] + (11...170).map { "orchard-\($0)" })
+        #expect(chat.nextCursor == "before-11")
+    }
+
+    @Test(arguments: [false, true])
+    func aLocalManagerSendDoesNotReappearAfterASnapshotWithoutItsEcho(sawEcho: Bool) async throws {
+        let hub = MockHub(["/lanes/lane-orchard-call": "lane-session"])
+        hub.laneRelay = WaitSendAcceptingRelayForManager()
+        let lane = LaneModel(hub: hub, id: "lane-orchard-call")
+        await lane.load()
+        let receive = try #require(hub.laneReceiver)
+        let session = "session-orchard"
+        func snapshot(_ items: String, sequence: Int) throws -> SessionAPI.SessionSnapshot {
+            try JSONDecoder().decode(SessionAPI.SessionSnapshot.self, from: Data("""
+            {"items":[\(items)],"olderItems":true,"pendingActions":[],"session":{"createdAt":"2026-01-01T00:00:00.000Z","cwd":"/example/orchard","engine":"claude","lastSeq":\(sequence),"pendingActions":0,"sessionId":"session-orchard","state":"idle","title":"Orchard notes"}}
+            """.utf8))
+        }
+        let echo = #"{"kind":"user","itemId":"orchard-echo","by":"owner","text":"Check the gate.","managerReceiptTag":"orchard-tag"}"#
+        receive(.snapshot(session, try snapshot("", sequence: 1)))
+        let chat = ChatModel(hub: hub)
+        var row = try message("orchard-send", "Check the gate.", second: 2)
+        row["delivery"] = ["state": "waiting", "at": NSNull(), "reason": NSNull(), "echoId": NSNull(), "receiptTag": "orchard-tag"]
+        hub.scriptCommands([["ok": true, "message": row, "events": [], "receipt": NSNull(), "laneId": NSNull()]])
+        hub.scriptGet("/threads/manager", thread([]))
+        chat.open(.manager)
+        chat.draft = "Check the gate."
+        #expect(await chat.sendReporting(managerSession: session))
+        let me = Fixture.decode(Cockpit.WorkspaceView.self, "workspace").me
+        func conversation() -> LaneConversation {
+            let sends = chat.managerSends(for: session)
+            return lane.conversation(me: me, people: PersonNames(me: me), managerMessages: sends.messages, localManagerSends: sends.local)
+        }
+        if sawEcho { receive(.snapshot(session, try snapshot(echo, sequence: 2))) }
+        #expect(conversation().newestOwnMessage == "orchard-send")
+        let reply = #"{"kind":"assistant","itemId":"later-reply","text":"The spruce gate is open.","complete":true}"#
+        func reconnect() throws {
+            receive(.state(.reconnecting))
+            receive(.snapshot(session, try snapshot(reply, sequence: 3)))
+        }
+        if sawEcho {
+            try reconnect()
+            #expect(conversation().newestOwnMessage == nil)
+        }
+        row["delivery"] = ["state": "arrived", "at": "2099-01-01T09:41:03.000Z", "reason": NSNull(), "echoId": "orchard-echo"]
+        row["at"] = "2099-01-01T09:41:02.000Z"
+        hub.scriptGet("/threads/manager", thread([row]))
+        await chat.load()
+        if !sawEcho {
+            #expect(conversation().newestOwnMessage == "orchard-send")
+            try reconnect()
+        }
+        let reconnected = conversation()
+        #expect(reconnected.groups.flatMap(\.blocks).map(\.id) == ["later-reply"])
+        #expect(reconnected.newestOwnMessage == nil)
+    }
+
+    @Test func aLocalSendCannotGoBackToWaitingAfterTheHubDropsItsRow() async throws {
+        let hub = MockHub()
+        let chat = ChatModel(hub: hub)
+        var row = try message("orchard-send", "Check the gate.")
+        row["delivery"] = ["state": "waiting", "at": NSNull(), "reason": NSNull(), "echoId": NSNull()]
+        hub.scriptCommands([["ok": true, "message": row, "events": [], "receipt": NSNull(), "laneId": NSNull()]])
+        hub.scriptGet("/threads/manager", thread([]))
+        chat.open(.manager)
+        chat.draft = "Check the gate."
+        #expect(await chat.sendReporting(managerSession: "session-orchard"))
+        #expect(chat.managerSends(for: "session-orchard").messages.first?.delivery?.state == "waiting")
+        row["delivery"] = ["state": "arrived", "at": "2026-01-01T09:41:03.000Z", "reason": NSNull(), "echoId": "orchard-echo"]
+        hub.scriptGet("/threads/manager", thread([row]))
+        await chat.load()
+        #expect(chat.managerSends(for: "session-orchard").messages.first?.delivery?.state == "arrived")
+        hub.scriptGet("/threads/manager", thread([]))
+        await chat.load()
+        #expect(chat.managerSends(for: "session-orchard").messages.allSatisfy { $0.delivery?.state == "arrived" })
+    }
+
+    private func withOldFailedSend(_ page: [String: Any], state: String = "failed") throws -> [String: Any] {
         var failed = try message("spruce-failed", "Check the north gate.")
         failed["at"] = "2025-12-29T09:41:00.000Z"
-        failed["delivery"] = ["state": "failed", "at": NSNull(), "reason": "The window was closed.", "echoId": NSNull()]
+        failed["delivery"] = ["state": state, "at": NSNull(), "reason": "The window was closed.",
+                              "echoId": state == "arrived" ? "spruce-echo" as Any : NSNull()]
         var result = page
         result["messages"] = [failed] + (page["messages"] as? [[String: Any]] ?? [])
         return result
@@ -323,23 +418,24 @@ struct ManagerThreadTests {
         #expect(chat.nextCursor == nil)
     }
 
-    @Test func trimmingSelectsTheOldestRetainedPageDespiteAnOldFailedSend() async throws {
+    @Test(arguments: ["failed", "arrived"])
+    func trimmingSelectsTheOldestRetainedPageDespiteAnOldSend(state: String) async throws {
         let hub = MockHub()
         let chat = ChatModel(hub: hub)
         let url = "/threads/manager"
-        hub.scriptGet(url, try withOldFailedSend(page(1...50, cursor: "A")))
+        hub.scriptGet(url, try withOldFailedSend(page(1...50, cursor: "A"), state: state))
         chat.open(.manager)
         chat.setNearBottom(false)
         await chat.load()
 
         for lower in stride(from: 50, through: 500, by: 50) {
-            hub.scriptGet(url, try withOldFailedSend(page(lower...(lower + 50), cursor: "before-\(lower)")))
+            hub.scriptGet(url, try withOldFailedSend(page(lower...(lower + 50), cursor: "before-\(lower)"), state: state))
             await chat.load()
         }
         #expect(chat.messages.count == 551)
         chat.setNearBottom(true)
-        #expect(chat.messages.count == 451)
-        #expect(chat.messages.first?.id.rawValue == "orchard-100")
+        #expect(chat.messages.count == (state == "arrived" ? 452 : 451))
+        #expect(chat.messages.first(where: { $0.delivery == nil })?.id.rawValue == "orchard-100")
         #expect(chat.nextCursor == "before-100")
 
         await chat.load()
@@ -402,4 +498,9 @@ struct ManagerThreadTests {
                                             person: { _ in .person("You", viewer: true) })
         #expect(conversation.newestOwnMessage == send.id.rawValue)
     }
+}
+
+private struct WaitSendAcceptingRelayForManager: LaneRelay {
+    func call(_ method: String, params: Data, key: String?, byPerson: Bool) async throws -> Data { Data("{}".utf8) }
+    func close() {}
 }
