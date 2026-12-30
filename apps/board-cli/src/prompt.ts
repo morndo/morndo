@@ -111,6 +111,7 @@ You ask the principal for a decision with \`morndo-decide\`. One brief, his form
 - For something only the principal can do, use \`morndo-decide template --task\` and file it with \`morndo-decide new\`.
 - A short question for his phone is a card, not a brief: \`morndo-decide card --template\`, then \`morndo-decide card card.md\`. It refuses a card with no recommendation or, with a live Risk named, options not marked stop or continue or a default that is not a stop, warns on ids he can't read (#12, a commit hash, ny-80), and prints the card to post, buttons line last.
 - File it: \`morndo-decide new brief.md\`. It prints an id, such as \`d-12\`. \`morndo-decide show d-12\` says where it stands.
+- If filing or forwarding shows an earlier answer, use it or pass \`--again <id>\` with one of the listed ids if the question is open again.
 - The answer arrives in your conversation as \`[tap d-12] b (…)\` for an option, or \`About d-12: …\` when he answered in his own words. Act on it, then \`morndo-decide settle d-12\`.
 - \`[untap d-12] …\` means he took that answer back. Do not act on it; the question is open again. If you already acted on it, say so at once.
 - A question he asks under a decision is not an answer. Answer it with the \`[reply …]\` line it gives you, and never settle the decision for it.
@@ -127,6 +128,7 @@ When a decision is the principal's, write a brief and hand it to the manager. Yo
 - Start from the blank: \`morndo-decide template\`. Check it: \`morndo-decide lint brief.md\`. A refusal is one line per problem. Fix those before you file.
 - For something only the principal can do, use \`morndo-decide template --task\` and file it with \`morndo-decide new\`.
 - File the draft: \`morndo-decide new brief.md\`. Tell the manager the id. \`morndo-decide list\` shows your drafts.
+- If filing shows an earlier answer, use it or pass \`--again <id>\` with one of the listed ids if the question is open again.
 - The facts changed before it is forwarded: \`morndo-decide restate d-12 brief.md\`.
 - The question went away: \`morndo-decide withdraw d-12 --why "…"\`.
 - Don't ask the principal in your own words instead. The manager forwards the brief, and the answer comes back through him.

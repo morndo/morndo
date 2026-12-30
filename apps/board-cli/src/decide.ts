@@ -28,11 +28,11 @@ export const HELP = `morndo-decide: a decision brief for the principal.
   lint <file.md|->                        check a brief; files nothing
   card <file.md|->                        check a short card (outcome, 2 to 4 options, a recommendation, a default); prints the card to post
   card --template                         print the blank card
-  new <file.md|-> [--json] [--dry]         file it and print its id. --dry only checks it
+  new <file.md|-> [--json] [--dry] [--again <id>]  file it and print its id. --dry only checks it
   restate <id> <file.md|-> [--json] [--dry]  file the next version. Answers to the old one are refused
   show <id> [--json] [--pictures <folder>]     the brief as filed, its status, and the answer once given
   list [--open] [--drafts] [--json]       your requests (the manager: --drafts adds the lanes' drafts)
-  forward <id>                            manager: send a lane's draft to the principal
+  forward <id> [--again <id>]              manager: send a lane's draft to the principal
   decline <id> --why "…"                  manager: turn a lane's draft down
   withdraw <id> --why "…"                 the question went away
   settle <id> [--note "…"]                you acted on the answer; it leaves the principal's list
@@ -47,6 +47,7 @@ Use Picture: file | caption | alt alone or under Today: or After: in place of a 
 Crop to what matters. Remove names and secrets first because the hub cannot hide them in a picture.
 The caption says why it matters. The alt says what the reader learns from it.
 A worker's brief is a draft until the manager forwards it.
+If new or forward shows an earlier answer, use it or pass --again <id> with one of the listed ids if the question is open again.
 \`[untap <id>]\` in the manager's conversation: the principal took the answer back. Do not act on it; the question is
 open again. A question he writes under a decision is answered with its \`[reply …]\` line, never by settling.`;
 
@@ -224,6 +225,8 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
     const problemsOf = (data: Record<string, unknown>) => (Array.isArray(data.problems) ? data.problems.filter(isProblem) : []);
     const refused = (data: Record<string, unknown>) => {
       const problems = problemsOf(data);
+      const badAgain = problems.find(p => p.where === "again" && p.code === "bad_again");
+      if (badAgain) throw new Usage(badAgain.text);
       if (problems.some(p => p.where === "kind" && p.code === "unknown_section"
         && p.text === "the template has no section by that name; check its spelling")) {
         throw new Refused("This hub does not support owner tasks yet. Update it before filing.");
@@ -267,10 +270,19 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
     };
 
     const dry = flags.dry === true ? "?dry=1" : "";
+    const filingQuery = (query = "") => {
+      if (flags.again === undefined) return query;
+      const id = text("again");
+      if (!id?.trim()) throw new Usage("give the earlier decision's id after --again");
+      const params = new URLSearchParams(query);
+      params.set("again", id);
+      return `?${params.toString()}`;
+    };
     switch (cmd) {
       case "new": {
+        const query = filingQuery(dry);
         const body = await load(rest[0]);
-        const { status, data } = await call("POST", "/api/agent/decisions" + dry, body);
+        const { status, data } = await call("POST", "/api/agent/decisions" + query, body);
         if (status === 422 || !status.toString().startsWith("2")) refused(data);
         warn(data);
         io.out(data.dry === true ? "Would file" : asText(data.id));
@@ -325,7 +337,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
         return 0;
       }
       case "forward": {
-        const { status, data } = await call("POST", `/api/agent/decisions/${idOf(rest[0])}/forward`);
+        const { status, data } = await call("POST", `/api/agent/decisions/${idOf(rest[0])}/forward${filingQuery()}`);
         if (status !== 200) refused(data);
         io.out(`${rest[0]} forwarded`);
         return 0;

@@ -4,7 +4,8 @@
 // token, never the text. A refusal is a log line of its codes, not an audit row.
 import {
   HUB_TTL_MS, KEEP_SETTLED_MS,
-  briefPictures, type Asker, type BoardActor, type BriefProblem, type FiledBrief,
+  briefPictures, briefQuestionScore, decidedChoice, isTaskBrief, safeZone, zonedClock,
+  type Asker, type BoardActor, type BriefProblem, type FiledBrief,
 } from "@morndo/domain";
 import { lintRequestForFiling, parseBriefMarkdown } from "../adapters/brief-template.ts";
 import { preparePictures } from "../adapters/brief-pictures.ts";
@@ -15,6 +16,8 @@ import type { EscalationService } from "./escalation-service.ts";
 export type Filing = ({ kind: "markdown"; text: string } | { kind: "json"; value: unknown }) & { pictures?: unknown };
 const MAX_OPEN = 20;
 const WHY_CAP = 300;
+const EARLIER_ANSWER_MS = 180 * 86_400_000;
+const SAME_QUESTION = 0.6;
 const REF = /^ny-[A-Za-z0-9_-]{1,29}$/;
 // C0 controls and DEL, except tab and newline. Checked by code point so the pattern is not a control-character regex.
 const hasControl = (text: string) => {
@@ -40,15 +43,17 @@ export type BriefSighting = {
 
 type Filer = { kind: "manager" | "worker"; name: string; token: string };
 type Warning = BriefProblem;
+type BriefRefusal = { ok: "refused"; problems: BriefProblem[] };
 
 export type FileResult =
   | { ok: "filed"; id: string; version: number; warnings: Warning[] }
   | { ok: "dry"; warnings: Warning[] }
-  | { ok: "refused"; problems: BriefProblem[] }
+  | BriefRefusal
   | { ok: false; problem: "bad_ref" | "ref_taken" | "too_many_open" | "not_allowed" | "no_ledger" };
 
 export type BriefAction =
   | { ok: true; id: string; version: number; status: BriefState }
+  | BriefRefusal
   | { ok: false; problem: "unknown" | "not_allowed" | "reason_needed" | "too_long" | "bad_text" | "too_many_open" | "not_open" | "bad_ref" | "ref_taken" | "due_past" | "no_ledger" };
 
 export type BriefAnswer = { kind: "option"; key: string; label: string } | { kind: "words" } | null;
@@ -119,11 +124,11 @@ export class BriefService {
     };
   }
 
-  file(body: Filing, actor: BoardActor, dry: boolean): FileResult {
+  file(body: Filing, actor: BoardActor, dry: boolean, again: string | null = null): FileResult {
     const who = filer(actor);
     if (!who) return { ok: false, problem: "not_allowed" };
     const { draft, problems } = body.kind === "markdown" ? parseBriefMarkdown(body.text, this.#zone()) : { draft: body.value, problems: [] as BriefProblem[] };
-    return this.#accept(draft, problems, body.pictures, who, dry, null);
+    return this.#accept(draft, problems, body.pictures, who, dry, null, again);
   }
 
   restate(id: string, body: Filing, actor: BoardActor, dry: boolean): FileResult | { ok: false; problem: "unknown" | "not_allowed" | "not_open" } {
@@ -137,13 +142,17 @@ export class BriefService {
     return this.#accept(draft, problems, body.pictures, who, dry, row);
   }
 
-  #accept(draft: unknown, adapterProblems: BriefProblem[], pictures: unknown, who: Filer, dry: boolean, previous: BriefRecord | null): FileResult {
+  #accept(draft: unknown, adapterProblems: BriefProblem[], pictures: unknown, who: Filer, dry: boolean, previous: BriefRecord | null, again: string | null = null): FileResult {
     const now = this.#now();
     const lint = lintRequestForFiling(draft, now);
     const errors = [...adapterProblems.filter(p => p.level === "error"), ...lint.problems.filter(p => p.level === "error")];
     if (errors.length || !lint.brief) {
       log.info(`brief refused (${errors.length}): ${[...new Set(errors.map(p => p.code))].join(", ")}`);
       return { ok: "refused", problems: errors };
+    }
+    if (!previous) {
+      const earlier = this.#earlierRefusal(lint.brief, who, now, again);
+      if (earlier) return earlier;
     }
     const warnings = lint.problems.filter(p => p.level === "warning");
     let prepared;
@@ -181,7 +190,7 @@ export class BriefService {
       this.#store.insertBrief(row);
       this.#store.saveBriefPictures(id, version, rows);
       if (n !== null) this.#store.takeBriefNumber(n);
-      this.#audit(previous ? "BriefRestated" : "BriefFiled", row, who, now);
+      this.#audit(previous ? "BriefRestated" : "BriefFiled", row, who, now, again);
       return { ok: "filed" as const, id, version, warnings };
     });
     if (result.ok === "filed") this.#refresh();
@@ -236,13 +245,15 @@ export class BriefService {
     this.#audit("BriefDeclined", row, who, now);
     return { ok: true, id, version: row.version, status: "declined" };
   }
-  forward(actor: BoardActor, id: string): BriefAction {
+  forward(actor: BoardActor, id: string, again: string | null = null): BriefAction {
     const who = filer(actor);
     if (!who || who.kind !== "manager") return { ok: false, problem: "not_allowed" };
     const row = this.#store.brief(id);
     if (!row) return { ok: false, problem: "unknown" };
     if (row.state !== "draft") return { ok: false, problem: "not_open" };
     const now = this.#now();
+    const earlier = this.#earlierRefusal(row.brief, who, now, again);
+    if (earlier) return earlier;
     if (row.brief.due <= now) return { ok: false, problem: "due_past" };
     const ref = row.brief.ref;
     if (ref !== null && !REF.test(ref)) return { ok: false, problem: "bad_ref" };
@@ -253,11 +264,12 @@ export class BriefService {
     }
     if (this.#openCount("manager", this.#managerName) >= MAX_OPEN) return { ok: false, problem: "too_many_open" };
     const claimed = this.#store.transaction(() => {
-      if (ref !== null) return this.#store.claimForward(id, row.version, ref, this.#managerName, who.token, row.askerName);
-      this.#store.forwardBrief(id, row.version, this.#managerName, who.token, row.askerName);
-      return { id, version: row.version };
+      const opened = ref === null ? { id, version: row.version }
+        : this.#store.claimForward(id, row.version, ref, this.#managerName, who.token, row.askerName);
+      if (ref === null) this.#store.forwardBrief(id, row.version, this.#managerName, who.token, row.askerName);
+      this.#audit("BriefForwarded", { ...row, ...opened }, who, now, again);
+      return opened;
     });
-    this.#audit("BriefForwarded", { ...row, id: claimed.id, version: claimed.version }, who, this.#now());
     this.#refresh();
     return { ok: true, id: claimed.id, version: claimed.version, status: "open" };
   }
@@ -293,6 +305,36 @@ export class BriefService {
   #zone(): string {
     const z = this.#store.setting<string>("time_zone");
     return typeof z === "string" && z.trim() ? z.trim() : "UTC";
+  }
+
+  #earlierRefusal<P>(brief: FiledBrief<P>, who: Filer, now: number, again: string | null): BriefRefusal | null {
+    const since = now - EARLIER_ANSWER_MS;
+    const task = isTaskBrief(brief);
+    const matches = this.#store.answeredBriefs(since).flatMap(({ row, decision }) => {
+      if (!this.#canSee(row, who) || isTaskBrief(row.brief) !== task) return [];
+      const at = decision?.at ?? (row.state === "settled" && row.resolution?.trim() ? row.closedAt : null);
+      if (at === null || at < since || at > now) return [];
+      const score = briefQuestionScore(brief, row.brief);
+      return score >= SAME_QUESTION ? [{ row, decision, at, score }] : [];
+    }).sort((a, b) => b.score - a.score || b.at - a.at || a.row.id.localeCompare(b.row.id)).slice(0, 3);
+
+    if (!matches.length) return again === null ? null : { ok: "refused", problems: [{
+      level: "error", code: "bad_again", where: "again", text: "Use --again only when the hub names an earlier decision.",
+    }] };
+    if (matches.some(({ row }) => row.id === again)) return null;
+    const zone = safeZone(this.#zone());
+    const problems = matches.map(({ row, decision, at }): BriefProblem => {
+      const { id, brief: earlier, resolution } = row;
+      const { year, month, day } = zonedClock(at, zone);
+      const date = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      const choice = decision ? decidedChoice(decision.choice, isTaskBrief(earlier) ? [] : earlier.options) : null;
+      const answer = choice === null ? "settled" : choice.kind === "option" ? `${choice.key}: ${choice.label}`
+        : `answered in words, look for [${id}] in your conversation`;
+      const text = [id, date, earlier.headline, answer, resolution?.trim(), `If it is really open again, file it with --again ${id}`]
+        .filter(Boolean).join(" · ").replace(/\s+/g, " ");
+      return { level: "error", code: "already_answered", where: "headline", text };
+    });
+    return { ok: "refused", problems };
   }
 
   // Open, settled and expired rows hold the ref. A draft never does, and neither does a withdrawn or declined row.
@@ -343,8 +385,9 @@ export class BriefService {
     };
   }
 
-  #audit(type: BriefAudit["type"], row: BriefRecord, who: Filer, at: number) {
-    const event: BriefAudit = { type, id: row.id, version: row.version, asker: { kind: who.kind, name: who.name }, token: who.token, at };
+  #audit(type: BriefAudit["type"], row: BriefRecord, who: Filer, at: number, again: string | null = null) {
+    const event: BriefAudit = { type, id: row.id, version: row.version, asker: { kind: who.kind, name: who.name }, token: who.token, at,
+      ...(again === null ? {} : { again }) };
     this.#store.record([event]);
   }
 
