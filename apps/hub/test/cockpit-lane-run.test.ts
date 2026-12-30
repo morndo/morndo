@@ -9,14 +9,27 @@ const lane = {
 const at = "2026-02-04T12:05:00.000Z";
 const run = { slug: "sample-run", updatedAt: at, size: "small", steps: [], checks: [], review: null, finished: null, waiting: 0 };
 
-it("gives a check a tick and time only for a clear pass", () => {
+it("shows only clear leading check outcomes", () => {
   const cases: { kind: "ok" | "todo" | null; results: string[] }[] = [
-    { kind: "ok", results: ["pass", "PASSED", "Ok", "green", "clean", "all pass locally", "all green in CI",
-      "0 failed", "pass, 2 warnings", "passed, 0 failed", "all checks passed", "  green."] },
-    { kind: "todo", results: ["fail", "FAILED", "failing", "red", "broken", "not ok", "not green", "does not pass",
-      "passed locally, red in CI", "ok but 1 failed", "clean then failing", "pass, 10 failed"] },
-    { kind: null, results: ["round 2", "sent", "ready", "no findings", "", "sample pending", "queued", "awaiting review",
-      "running", "skipped"] },
+    { kind: "ok", results: [
+      "pass", "PASSED", "Ok", "green", "clean", "all pass locally", "all green in CI",
+      "0 failed", "pass, 2 warnings", "passed, 0 failed", "all checks passed", "  green.",
+      "pass, no failures", "ok, 0 broken", "all green, fail=0", "PASS; failed: 0",
+      "clean, 0 tests failed", "passed without failures", "  [green]", '  "Passed" ',
+    ] },
+    { kind: "todo", results: [
+      "fail", "fails", "FAILED", "failing", "broken", "not ok", "not green",
+      "not passed", "not passing", "does not pass", "did not pass", "  [failed]",
+      '  "Broken" on the sample', "  (‘not passing’)", "failed, 0 failed in the other suite",
+    ] },
+    { kind: null, results: [
+      "red as planned", "red for the right reasons", "red on the old commit, green on the new one",
+      "fixed with a test that was red before", "passed locally, red in CI",
+      "PASS; the run without the line FAILED as expected", "five suites green, fail=0",
+      "ready", "round 2", "ok but 1 failed", "clean then failing", "pass, 10 failed",
+      "pass, failed: 2", "pass, fail=0.5", "fail=0", "failed: 0", "no failures", "0 broken",
+      "sent", "no findings", "",
+    ] },
   ];
   for (const { kind, results } of cases) for (const result of results) {
     const check = { kind: "check" as const, text: "Sample check", result, at };

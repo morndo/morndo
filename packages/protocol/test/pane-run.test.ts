@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { projectPaneRun, parsePaneRun } from "../src/pane-run.ts";
+import { classifyCheckResult, projectPaneRun, parsePaneRun } from "../src/pane-run.ts";
 import { redactKeyMaterial } from "../src/redact.ts";
 
 vi.mock("../src/redact.ts", { spy: true });
@@ -61,7 +61,16 @@ it("limits the number of source rows before validating their contents", () => {
   expect(projectPaneRun({ ...base, checks })).toBeNull();
 });
 
-it("retains a clear failure when its deciding word falls beyond the display cut", () => {
-  const result = `passed locally, ${"sample ".repeat(30)} red in CI`;
-  expect(projectPaneRun({ ...base, checks: [{ ...check, result }] })?.checks[0]?.result).toMatch(/^failed\b/i);
+it("keeps check outcomes through the display cut and the pane byte limit", () => {
+  const checks = [
+    { ...check, result: `pass, ${"x".repeat(145)} failed: 0` },
+    { ...check, result: `did${" ".repeat(170)}not pass` },
+    { ...check, result: `passed locally, ${"sample ".repeat(30)} red in CI` },
+  ];
+  const payloads = [[], Array.from({ length: 12 }, () => ({ ...step, note: "界".repeat(160) }))];
+  for (const steps of payloads) {
+    const run = projectPaneRun({ ...base, checks, steps });
+    expect.soft(run?.checks.map(c => classifyCheckResult(c.result))).toEqual(["passed", "failed"]);
+    expect.soft(run?.checks[1]?.result).toMatch(/^failed\b/i);
+  }
 });
