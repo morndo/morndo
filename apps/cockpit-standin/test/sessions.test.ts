@@ -157,8 +157,8 @@ async function daemon(options: { deferCreate?: boolean; deferInitializeFor?: str
   };
 }
 
-async function cockpit(host?: { socketPath: string; cwd: string; allowTerminalLanes?: boolean }) {
-  const hub = await start("gtm", 0, undefined, host);
+async function cockpit(host?: { socketPath: string; cwd: string; allowTerminalLanes?: boolean }, managerSession?: string) {
+  const hub = await start("gtm", 0, undefined, host, managerSession ? { managerSession } : undefined);
   cleanup.push(hub.close);
   const base = `http://127.0.0.1:${hub.port}/api/cockpit`;
   const post = (command: object, person?: string) => fetch(base + "/actions" + (person ? `?as=${person}` : ""), {
@@ -235,6 +235,43 @@ it("maps a Claude lane to a private working directory and follows state without 
   host.notice(sessionId, { type: "state", state: "waiting" });
   await expect.poll(async () => (await hub.lane(laneId)).stateWord).toBe("Waits for you");
   expect(host.calls.find(call => call.method === "session.subscribe")?.by).toBe("cockpit-standin");
+});
+
+it("keeps a Manager send waiting until the session returns its exact echo", async () => {
+  const host = await daemon();
+  const hub = await cockpit(host, "Watch the orchard");
+  const sidebar = await (await hub.get("/sidebar")).json() as { manager: { laneId: string } };
+  const id = sidebar.manager.laneId;
+  await expect.poll(async () => (await hub.lane(id)).session?.sessionId).toBeDefined();
+  const sessionId = (await hub.lane(id)).session!.sessionId;
+  const owner = await hub.relay();
+  expect((await owner.call("session.subscribe", { sessionId })).result).toBeDefined();
+  const text = "Check the spruce gate.";
+  const response = await hub.post({ type: "message.send", threadId: "manager", text });
+  const result = await response.json() as { message: { id: string; delivery: { state: string; echoId: string | null; receiptTag?: string } } };
+  expect(response.status).toBe(200);
+  expect(result.message.delivery).toMatchObject({ state: "waiting", echoId: null, receiptTag: expect.any(String) });
+  const marked = `${text} ⟨m:${result.message.delivery.receiptTag}⟩`;
+  const sends = () => host.calls.filter(call => call.method === "session.send" && call.params.text === marked);
+  await expect.poll(sends).toHaveLength(1);
+  const call = sends()[0]!;
+  expect(call.params).toEqual({ sessionId, text: marked });
+  const messages = async () => (await (await hub.get("/threads/manager")).json() as { messages: { id: string; text: string; delivery?: object }[] }).messages;
+  const delivery = async () => (await messages()).find(row => row.id === result.message.id)?.delivery;
+  expect(await delivery()).toMatchObject({ state: "waiting", echoId: null });
+  host.notice(sessionId, { type: "item.completed", item: {
+    kind: "user", itemId: "orchard-other", by: call.by, text,
+  } });
+  await expect.poll(() => owner.notices.at(-1)?.params.event?.item).toMatchObject({ itemId: "orchard-other", text });
+  expect(await delivery()).toMatchObject({ state: "waiting", echoId: null });
+  host.notice(sessionId, { type: "item.completed", item: {
+    kind: "user", itemId: "spruce-echo", by: call.by, text: call.params.text,
+  } });
+  await expect.poll(delivery).toMatchObject({ state: "arrived", echoId: "spruce-echo" });
+  await expect.poll(() => owner.notices.at(-1)?.params.event?.item).toMatchObject({
+    itemId: "spruce-echo", text, managerReceiptTag: result.message.delivery.receiptTag,
+  });
+  expect((await messages()).filter(row => row.text === text).map(row => row.id)).toEqual([result.message.id]);
 });
 
 it("checks owner, full, view and no-access rights on every call and notice, and credits the person", async () => {

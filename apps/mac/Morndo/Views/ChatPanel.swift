@@ -25,8 +25,6 @@ struct ChatPanel: View {
     /// Kept as a sidebar: full height beside the page, no card around it, no close button.
     var docked = false
     @FocusState private var composing: Bool
-    @Environment(\.motion) private var motion
-    @State private var scroller = ChatScroller()
 
     private var chat: ChatModel { model.chat }
 
@@ -37,12 +35,23 @@ struct ChatPanel: View {
             } else {
                 VStack(alignment: .leading, spacing: 14) {
                     ChatHeader(model: model, docked: docked, title: title, sub: sub)
-                    reading
-                    messages
+                    if chat.pointsToManager {
+                        Button("Open Manager chat") {
+                            model.navigate(to: .manager)
+                            if !model.chatOpen { model.toggleChat() }
+                        }
+                        .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                        .accessibilityIdentifier("chat.openManager")
+                        Spacer(minLength: 0)
+                    } else {
+                        reading
+                        ChatMessages(model: model)
+                            .id(ChatScrollStart(place: chat.place, opening: model.chatOpening, populated: !chat.messages.isEmpty))
+                    }
                     if let words = chat.actionFailure {
                         FailureLine(words: words, id: "chat.failure") { chat.dismissFailure() }
                     }
-                    composer
+                    if !chat.pointsToManager { composer }
                 }
                 .onAppear { takeKeyboard() }
                 .onChange(of: chat.focusRequest) { _, _ in takeKeyboard() }
@@ -116,69 +125,6 @@ struct ChatPanel: View {
         }
     }
 
-    private var messages: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 17) {
-                    ForEach(chat.messages, id: \.id) { message in
-                        MessageRow(message: message, mine: message.author.id == model.workspace?.me.id)
-                            .id(message.id)
-                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(ChatScroller.space)).maxY } action: {
-                                scroller.row(message.id, bottom: $0)
-                            }
-                    }
-                    if let request = changeRequest {
-                        ChangeRequestRow(text: request)
-                    }
-                    if chat.actionFailure == nil, let failure = chat.readFailure {
-                        Text(failure).font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.warn)
-                            .accessibilityIdentifier("chat.failure")
-                    }
-                    suggestions
-                }
-                .padding(.vertical, 2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .coordinateSpace(.named(ChatScroller.space))
-                .background(NoBounce { scroller.scrollView = $0 })
-            }
-            .scrollIndicators(.never)
-            // To someone else's new message in 180 ms; to the person's own, and to their change request, at once (LD7).
-            .onChange(of: chat.messages.last?.id) { _, last in
-                guard let last else { return }
-                scroller.scroll(to: last, .scroll(toOwn: chat.newestIsMine(me: model.workspace?.me.id)), motion)
-            }
-            .onChange(of: changeRequest) { _, request in
-                if request != nil { Motion.perform(.sentScroll, motion) { proxy.scrollTo(ChangeRequestRow.id, anchor: .bottom) } }
-            }
-        }
-        .frame(maxHeight: .infinity)
-    }
-
-    /// The open decision's change request, shown in its chat after the messages.
-    private var changeRequest: String? {
-        chat.changeRequest(of: model.decision?.view, me: model.workspace?.me.id)
-    }
-
-    @ViewBuilder private var suggestions: some View {
-        let items = chat.thread?.suggestions ?? []
-        if !items.isEmpty {
-            FlowLayout(spacing: 6) {
-                ForEach(items, id: \.self) { text in
-                    Button(text) {
-                        chat.draft = text
-                        Task { await chat.send() }
-                    }
-                    .buttonStyle(.plain)
-                    .font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.text2)
-                    .padding(.horizontal, 12).frame(height: 30)
-                    .overlay(Capsule().stroke(Palette.line2, lineWidth: 1).allowsHitTesting(false))
-                    .accessibilityIdentifier("chat.suggestion")
-                    .disabled(chat.sending)
-                }
-            }
-        }
-    }
-
     /// The small composer (`.composer.s`): the words, then the plus, the engine and Send.
     private var composer: some View {
         @Bindable var chat = chat
@@ -209,6 +155,138 @@ struct ChatPanel: View {
             }
         }
     }
+}
+
+/// A new viewport starts at its bottom even when the thread finished loading before the panel appeared.
+private struct ChatScrollStart: Hashable {
+    let place: ChatPlace?
+    let opening: Int
+    let populated: Bool
+}
+
+private struct ChatMessages: View {
+    let model: AppModel
+    @Environment(\.motion) private var motion
+    @State private var scroller = ChatScroller()
+
+    private var chat: ChatModel { model.chat }
+
+    var body: some View {
+        let me = model.workspace?.me.id
+        let newestOwn = me.flatMap { person in chat.messages.last { $0.author.id == person }?.id }
+        return ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 17) {
+                    if chat.nextCursor != nil {
+                        Button(chat.paging ? "Loading…" : "Show earlier") {
+                            if let first = chat.messages.first { scroller.keepReading(at: first.id) }
+                            Task { await chat.loadEarlier() }
+                        }
+                        .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                        .disabled(chat.paging)
+                    }
+                    ForEach(chat.messages, id: \.id) { message in
+                        messageRow(message, mine: message.author.id == me, newestOwn: newestOwn)
+                            .id(message.id)
+                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(ChatScroller.space)).maxY } action: {
+                                scroller.row(message.id, bottom: $0)
+                            }
+                    }
+                    if let request = changeRequest {
+                        ChangeRequestRow(text: request)
+                    }
+                    if chat.actionFailure == nil, let failure = chat.readFailure {
+                        Text(failure).font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.warn)
+                            .accessibilityIdentifier("chat.failure")
+                    }
+                    suggestions
+                }
+                .padding(.vertical, 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .coordinateSpace(.named(ChatScroller.space))
+                .background(NoBounce { scroller.scrollView = $0 })
+            }
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.top, for: .alignment)
+            .scrollIndicators(.never)
+            .accessibilityIdentifier("chat.messages")
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentSize.height - geometry.visibleRect.maxY <= 120
+            } action: { _, nearBottom in
+                chat.setNearBottom(nearBottom)
+            }
+            // To someone else's new message in 180 ms; to the person's own, and to their change request, at once (LD7).
+            .onChange(of: chat.messages.last?.id) { _, last in
+                let mine = chat.newestIsMine(me: model.workspace?.me.id)
+                guard let last, mine || chat.shouldFollowNewest(nearBottom: scroller.nearBottom) else { return }
+                scroller.scroll(to: last, .scroll(toOwn: mine), motion)
+            }
+            .onChange(of: chat.sentMessage.flatMap { id in chat.messages.contains(where: { $0.id == id }) ? id : nil }) { _, id in
+                if let id { scroller.scroll(to: id, .sentScroll, motion) }
+            }
+            .onChange(of: changeRequest) { _, request in
+                if request != nil { Motion.perform(.sentScroll, motion) { proxy.scrollTo(ChangeRequestRow.id, anchor: .bottom) } }
+            }
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    @ViewBuilder private func messageRow(_ message: Cockpit.Message, mine: Bool, newestOwn: Cockpit.MessageId?) -> some View {
+        if let notes = message.notes, !notes.isEmpty {
+            ManagerNotesRow(message: message, notes: notes, open: chat.notesOpen(message.id)) {
+                scroller.keepReading()
+                chat.toggleNotes(message.id)
+            }
+        } else {
+            VStack(alignment: mine ? .trailing : .leading, spacing: 5) {
+                MessageRow(message: message, mine: mine)
+                if let file = message.attachment {
+                    Button {
+                        Task { await chat.openFile(file) }
+                    } label: {
+                        HStack(spacing: 6) {
+                            IconView(name: "file", size: 13).accessibilityHidden(true)
+                            Text(verbatim: file.name).lineLimit(1).truncationMode(.middle)
+                        }
+                    }
+                    .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                    .padding(.leading, mine ? 0 : 34)
+                    .accessibilityIdentifier("chat.file.\(message.id.rawValue)")
+                }
+                if mine, let delivery = message.delivery,
+                   ChatMessageCopy.showsDelivery(delivery.state, for: message.id, newestOwn: newestOwn) {
+                    ChatDeliveryLine(delivery: delivery, sending: chat.sending) { Task { await chat.retry(message) } }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+        }
+    }
+
+    /// The open decision's change request, shown in its chat after the messages.
+    private var changeRequest: String? {
+        chat.changeRequest(of: model.decision?.view, me: model.workspace?.me.id)
+    }
+
+    @ViewBuilder private var suggestions: some View {
+        let items = chat.thread?.suggestions ?? []
+        if !items.isEmpty {
+            FlowLayout(spacing: 6) {
+                ForEach(items, id: \.self) { text in
+                    Button(text) {
+                        chat.draft = text
+                        Task { await chat.send() }
+                    }
+                    .buttonStyle(.plain)
+                    .font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.text2)
+                    .padding(.horizontal, 12).frame(height: 30)
+                    .overlay(Capsule().stroke(Palette.line2, lineWidth: 1).allowsHitTesting(false))
+                    .accessibilityIdentifier("chat.suggestion")
+                    .disabled(chat.sending)
+                }
+            }
+        }
+    }
+
 }
 
 /// What the chat is about, in one line under it, then keep as a sidebar and close (`.chat header`).
@@ -276,7 +354,12 @@ struct LaneChat: View {
             }
             if lane.stepUpWaiting { StepUpLine(lane: lane).clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rLg)) }
             if lane.attached {
-                LaneTimeline(lane: lane, conversation: lane.conversation(me: model.workspace?.me, people: model.people))
+                let chat = asManager ? model.chat : nil
+                let sends = chat?.managerSends(for: lane.session?.sessionId)
+                let conversation = lane.conversation(me: model.workspace?.me, people: model.people,
+                                                     managerMessages: sends?.messages ?? [], localManagerSends: sends?.local ?? [])
+                LaneTimeline(lane: lane, conversation: conversation, managerChat: chat)
+                    .id(LaneChatScrollStart(place: model.chat.place, session: lane.session?.sessionId, opening: model.chatOpening))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ProgressView().controlSize(.small)
@@ -286,6 +369,12 @@ struct LaneChat: View {
             LaneDock(lane: lane, agent: agent, manager: asManager ? model.chat : nil)
         }
     }
+}
+
+private struct LaneChatScrollStart: Hashable {
+    let place: ChatPlace?
+    let session: String?
+    let opening: Int
 }
 
 /// Under the conversation, above the composer: the open requests in the decide bar's style, what the composer has to
@@ -370,11 +459,8 @@ struct LaneDock: View {
 
     private func send() {
         if let manager {
-            // What is written goes through the hub's queue, which may hold it until the Manager is free: until the
-            // conversation has it the thread shows it as waiting, so the person never sees a message vanish.
-            let words = manager.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-            let before = lane.arrivedCount(of: words)
-            Task { if await manager.sendReporting() { lane.noteSent(words, waiting: "Waiting for the Manager", by: nil, before: before) } }
+            let session = lane.session?.sessionId ?? lane.view?.session?.sessionId
+            Task { await manager.send(managerSession: session) }
         } else {
             Task { await lane.send() }
         }
@@ -518,14 +604,16 @@ private struct MessageRow: View {
     let mine: Bool
 
     var body: some View {
+        let words = ChatMessageCopy.words(message.text, fileName: message.attachment?.name)
         Group {
             if mine {
-                Text(message.text)
-                    .font(Fonts.sans(Tokens.FontSize.fsMd)).foregroundStyle(Palette.text)
-                    .padding(.horizontal, 13).padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).fill(Palette.fill))
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.leading, 56)
+                if let words {
+                    Text(verbatim: words)
+                        .font(Fonts.sans(Tokens.FontSize.fsMd)).foregroundStyle(Palette.text)
+                        .padding(.horizontal, 13).padding(.vertical, 9)
+                        .background(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).fill(Palette.fill))
+                        .padding(.leading, 56)
+                }
             } else {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 10) {
@@ -537,23 +625,58 @@ private struct MessageRow: View {
                             }
                         }
                     }
-                    Text(message.text)
-                        .font(Fonts.sans(Tokens.FontSize.fsMd)).foregroundStyle(Palette.prose)
-                        .lineSpacing(Fonts.lineSpacing(size: Tokens.FontSize.fsMd, multiple: Tokens.LineHeight.lhBody))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                        .padding(.leading, 34)
+                    if let words {
+                        Text(verbatim: words)
+                            .font(Fonts.sans(Tokens.FontSize.fsMd)).foregroundStyle(Palette.prose)
+                            .lineSpacing(Fonts.lineSpacing(size: Tokens.FontSize.fsMd, multiple: Tokens.LineHeight.lhBody))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                            .padding(.leading, 34)
+                    }
                 }
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(mine ? "You" : message.author.shortName): \(message.text)")
+        .accessibilityLabel(words.map { "\(mine ? "You" : message.author.shortName): \($0)" } ?? (mine ? "You" : message.author.shortName))
         .accessibilityIdentifier("chat.message.\(message.id)")
     }
 
     private var author: ConversationAuthor {
         let initial = message.author.avatar.flatMap { $0.count <= 2 ? $0 : nil } ?? ConversationAuthor.initial(of: message.author.name)
         return ConversationAuthor(kind: message.author.kind == .person ? .person : .agent, name: message.author.shortName, initial: initial)
+    }
+}
+
+/// The same receipt under a window chat message and a session chat message.
+struct ChatDeliveryLine: View {
+    let delivery: Cockpit.ManagerChatDelivery
+    let sending: Bool
+    let retry: () -> Void
+
+    private var words: String {
+        switch delivery.state {
+        case "waiting": "Waiting for the Manager"
+        case "arrived": delivery.at.flatMap { Clock.hourMinute($0) }.map { "Arrived \($0)" } ?? "Arrived"
+        case "failed": "Could not be sent"
+        default: "Arrival not confirmed"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 3) {
+            HStack(spacing: 8) {
+                Text(words)
+                    .accessibilityIdentifier("chat.delivery")
+                if delivery.state == "failed" {
+                    Button("Try again", action: retry)
+                        .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                        .disabled(sending)
+                }
+            }
+            if delivery.state == "failed", let reason = delivery.reason { Text(reason).multilineTextAlignment(.trailing) }
+        }
+        .font(Fonts.sans(Tokens.FontSize.fsSm))
+        .foregroundStyle(Palette.muted)
     }
 }
 
@@ -570,11 +693,43 @@ private struct MessageRow: View {
     }
     private var bottoms: [Cockpit.MessageId: CGFloat] = [:]
     private var pending: (id: Cockpit.MessageId, kind: Motion.Kind, setting: Motion.Setting)?
+    private var anchor: (id: Cockpit.MessageId, bottom: CGFloat, origin: CGFloat)?
+
+    var nearBottom: Bool {
+        guard let scrollView, let document = scrollView.documentView else { return true }
+        return document.frame.height - scrollView.documentVisibleRect.maxY <= 120
+    }
+
+    /// Opening a visible disclosure keeps the top of the viewport, including when a scroll was pending.
+    func keepReading() {
+        pending = nil
+        guard let scrollView else { return }
+        let y = scrollView.contentView.bounds.origin.y
+        DispatchQueue.main.async { [weak scrollView] in
+            guard let scrollView else { return }
+            Motion.scroll(scrollView, toY: y, .sentScroll, .on)
+        }
+    }
+
+    /// Older rows enter above the first visible message. Keep that message at its prior offset.
+    func keepReading(at id: Cockpit.MessageId) {
+        guard let bottom = bottoms[id], let scrollView else { return }
+        pending = nil
+        anchor = (id, bottom, scrollView.contentView.bounds.origin.y)
+    }
 
     /// A message's row was laid out: where its bottom is in the content.
     func row(_ id: Cockpit.MessageId, bottom: CGFloat) {
         if bottoms.count > 400 { bottoms.removeAll() }
         bottoms[id] = bottom
+        if let anchor, anchor.id == id, let scrollView, anchor.bottom != bottom {
+            self.anchor = nil
+            let y = anchor.origin + bottom - anchor.bottom
+            DispatchQueue.main.async { [weak scrollView] in
+                guard let scrollView else { return }
+                Motion.scroll(scrollView, toY: y, .sentScroll, .on)
+            }
+        }
         if pending?.id == id { startSoon() }
     }
 

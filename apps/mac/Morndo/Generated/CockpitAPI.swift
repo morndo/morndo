@@ -1117,12 +1117,16 @@ extension Cockpit {
         var page: TargetInput? = nil
         /// Status viewer receiving a private reply from the owner.
         var recipientId: PersonId? = nil
+        /// Failed Manager message to retry as the same row.
+        var retryMessageId: MessageId? = nil
         /// Stage to post in when the thread covers several stages.
         var stage: String? = nil
         /// Text shown to the reader.
         var text: String
         /// Identifier of the associated thread.
         var threadId: ThreadId
+        /// IDs returned by the existing upload route, for Manager window messages.
+        var uploadIds: [String]? = nil
     }
     struct CommandMessageRelabel: Codable, Hashable, Sendable {
         /// Label for this record.
@@ -4707,6 +4711,34 @@ extension Cockpit {
         @Present var url: String?
     }
 
+    /// Delivery of an owner message in Manager chat.
+    struct ManagerChatDelivery: Codable, Hashable, Sendable {
+        /// Time the message arrived, when confirmed.
+        @Present var at: Timestamp?
+        /// The observed item that confirmed arrival, when available.
+        @Present var echoId: String?
+        /// Reason for a failed send.
+        @Present var reason: String?
+        /// Paste marker from the hub send record, for joining a live session echo.
+        var receiptTag: String? = nil
+        /// Waiting, arrived, failed or uncertain.
+        var state: String
+    }
+
+    /// One source entry in a folded Manager chat row.
+    struct ManagerChatNote: Codable, Hashable, Sendable {
+        /// Kind recorded by the transcript reader.
+        var kind: String
+        /// Stable identifier of the observed note.
+        var id: String? = nil
+        /// Time of the source entry.
+        var at: Timestamp
+        /// Display name of the sender.
+        var sender: String
+        /// Original text of the note.
+        var text: String
+    }
+
     /// Where the Manager runs.
     enum ManagerKind: Codable, Hashable, Sendable {
         case window
@@ -4928,10 +4960,14 @@ extension Cockpit {
         var author: Actor
         /// Identifier of the associated decision.
         @Present var decisionId: DecisionId?
+        /// Delivery of an owner message in Manager chat. Added in 1.20.0.
+        var delivery: ManagerChatDelivery? = nil
         /// Label for this record.
         @Present var label: MessageLabel?
         /// Model for this record.
         @Present var model: ModelId?
+        /// The notes behind a folded Manager chat row. Added in 1.20.0.
+        var notes: [ManagerChatNote]? = nil
         /// Page for this record.
         @Present var page: Target?
         /// Read back for this record.

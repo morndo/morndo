@@ -186,6 +186,12 @@ pub enum Command {
     },
     #[serde(rename = "message.send")]
     MessageSend {
+        /// IDs returned by the existing upload route, for Manager window messages.
+        #[serde(default)]
+        upload_ids: Option<Vec<String>>,
+        /// Failed Manager message to retry as the same row.
+        #[serde(default)]
+        retry_message_id: Option<crate::MessageId>,
         /// Status viewer receiving a private reply from the owner.
         #[serde(default)]
         recipient_id: Option<PersonId>,

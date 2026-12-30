@@ -66,6 +66,10 @@ final class LaneModel {
     private(set) var session: SessionAPI.SessionInfo?
     /// When this app first saw each item, from the event that brought it (snapshots carry no times).
     private(set) var times: [String: SessionAPI.Timestamp] = [:]
+    private(set) var snapshotSeenAt: Date?
+    private(set) var snapshotReceivedAt: ContinuousClock.Instant?
+    @ObservationIgnored private(set) var seenRelayUserIds = Set<String>()
+    @ObservationIgnored private(set) var seenRelayReceiptTags = Set<String>()
     /// How long each thinking block took, in seconds, when this app saw it start and end.
     private(set) var thinkingSeconds: [String: Int] = [:]
     /// When this app saw a thinking block start (only then can it say how long it took).
@@ -223,6 +227,10 @@ final class LaneModel {
         attached = false
         sequence = 0
         transcript = LaneTranscript()
+        snapshotSeenAt = nil
+        snapshotReceivedAt = nil
+        seenRelayUserIds.removeAll()
+        seenRelayReceiptTags.removeAll()
         actions = []
         wholeActions = [:]
         fetchingActions = []
@@ -274,6 +282,9 @@ final class LaneModel {
             sequence = snapshot.session.lastSeq
             state = snapshot.session.state
             session = snapshot.session
+            snapshotSeenAt = Date()
+            snapshotReceivedAt = .now
+            for item in snapshot.items { rememberRelayUser(item) }
             transcript.replace(with: snapshot.items)
             #if DEBUG
             if let turns = DebugConversation.turns { transcript.prepend(DebugConversation.items(turns: turns)) }
@@ -312,6 +323,7 @@ final class LaneModel {
 
     func apply(_ event: SessionAPI.Event, at: SessionAPI.Timestamp = "2026-01-01T00:00:00.000Z", sessionId: String = "") {
         noteTime(of: event, at: at)
+        if case .itemCompleted(let completed) = event { rememberRelayUser(completed.item) }
         // A program's output never touches the conversation. Left alone, the transcript does not tell the views that read
         // it (the lane's header, by its title) to draw again for every piece of a terminal's output.
         if case .output = event {} else { transcript.apply(event, at: at) }
@@ -482,6 +494,12 @@ final class LaneModel {
     /// "Answer in the chat": the chat shows the newest of the conversation and the first open ask.
     func requestAnswer() { answerNonce += 1 }
 
+    private func rememberRelayUser(_ item: SessionAPI.Item) {
+        guard case .user(let user) = item, user.parentToolUseId == nil else { return }
+        seenRelayUserIds.insert(user.itemId)
+        if let tag = user.managerReceiptTag { seenRelayReceiptTags.insert(tag) }
+    }
+
     func history() async {
         guard older, !paging, let relay, let session = view?.session?.sessionId,
               let before = transcript.items.first?.id else { return }
@@ -492,6 +510,7 @@ final class LaneModel {
             let data = try await relay.call("session.history", SessionAPI.HistoryParams(before: before, sessionId: session))
             let page = try JSONDecoder().decode(SessionAPI.HistoryResult.self, from: data)
             guard self.generation == generation, attached, transcript.items.first?.id == before else { return }
+            for item in page.items { rememberRelayUser(item) }
             transcript.prepend(page.items)
             older = page.more
         } catch {

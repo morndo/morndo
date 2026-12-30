@@ -134,7 +134,8 @@ describe("the command pipeline answers what it did", () => {
     const later = Object.entries(COMMAND_BODIES).filter(([type]) => !CARRIED_OUT.has(type) && !decisions.has(type));
     expect(later.map(([type]) => type)).toContain("message.send");
     for (const [type, body] of later) {
-      const got = await post(s.hub, s.cookie, body, `pipe-later-${type}`);
+      const unsupported = type === "message.send" ? { type, threadId: "topic:orchard", text: "Check the gate." } : body;
+      const got = await post(s.hub, s.cookie, unsupported, `pipe-later-${type}`);
       expect(got.status, type).toBe(400);
       expectApiError(400, got.body);
       expect(got.body, type).toMatchObject({ code: "badRequest", detail: `The hub does not carry out ${type} yet.` });

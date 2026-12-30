@@ -3,8 +3,9 @@
 // The relay is the hub's real one over a real socket, the fleet a fake. Synthetic data only.
 import { afterEach, expect, it } from "vitest";
 import type { WebSocket } from "ws";
-import { parseSessionLaneId } from "@morndo/protocol";
+import { formatSessionLaneId, parseSessionLaneId } from "@morndo/protocol";
 import { cockpitLaneId } from "../src/application/cockpit.ts";
+import { ManagerChat } from "../src/application/manager-chat.ts";
 import { PEOPLE, startRights, T1, type Name, type Rig } from "./helpers/rights.ts";
 
 let rig: Rig | null = null;
@@ -47,6 +48,42 @@ function sessionOf(r: Rig, laneId: string): string {
 }
 
 const asked = (r: Rig, person: string) => r.fleet.calls.filter(call => call.person === person && call.op.startsWith("session.") && call.op !== "session.create");
+
+it("only the owner on the Manager session sees the receipt tag", async () => {
+  const sessionId = "00000000-0000-4000-8000-000000000057";
+  const r = rig = await startRights({ sessions: [{ sessionId, title: "manager" }] });
+  const workerId = formatSessionLaneId(r.fleet.node, sessionId);
+  // The UI does not place the Manager in a topic. Seed a placement so the member passes the relay's lane check.
+  r.hub.store.db.prepare("INSERT INTO lane_records (identity, cockpit_id, topic, module) VALUES (?, ?, ?, 'dev')")
+    .run(`session:${workerId}`, cockpitLaneId(workerId), T1);
+
+  const text = "Check the orchard gate.";
+  let mark: string | undefined;
+  const chat = new ManagerChat({
+    store: r.hub.store, queue: null, now: Date.now, changed: () => {}, attachmentURL: id => id,
+    sendToManager: async (_caller, _words, _request, _uploads, receipt) => { mark = receipt; return { ok: true, at: Date.now() }; },
+  });
+  try {
+    await chat.send(r.hub.access.authenticate(r.cookies.owner!)!, { type: "message.send", threadId: "manager", text }, "orchard-send");
+    expect(mark).toMatch(/^[0-9a-f]{32}$/);
+    const item = { kind: "user", itemId: "orchard-echo", by: "owner", text: `${text} ⟨m:${mark}⟩` };
+    const other = sessionOf(r, r.lanes.other);
+    async function readEcho(who: Name, id: string) {
+      const { call } = await relay(r, who);
+      const reply = call("session.subscribe", { sessionId: id });
+      const stream = () => r.fleet.streams.find(candidate => candidate.sessionId === id);
+      await expect.poll(stream).toBeDefined();
+      stream()!.onSnapshot({ session: { sessionId: id, lastSeq: 1, state: "idle" }, items: [item], pendingActions: [] });
+      const answer = await reply;
+      expect(answer.error, JSON.stringify(answer)).toBeUndefined();
+      return (answer.result as { snapshot: { items: unknown[] } }).snapshot.items;
+    }
+    const clean = { ...item, text };
+    expect(await readEcho("ada", sessionId)).toEqual([clean]);
+    expect(await readEcho("owner", other)).toEqual([clean]);
+    expect(await readEcho("owner", sessionId)).toEqual([{ ...clean, managerReceiptTag: mark }]);
+  } finally { chat.stop(); }
+});
 
 it("a member with all on the lane's topic reads and answers its session, and their ops carry their person id", async () => {
   const r = rig = await startRights();

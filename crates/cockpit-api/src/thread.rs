@@ -73,10 +73,50 @@ pub struct MessageAction {
     pub label: String,
 }
 
+/// One source entry in a folded Manager chat row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagerChatNote {
+    /// Stable identifier of the observed note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Display name of the sender.
+    pub sender: String,
+    /// Kind recorded by the transcript reader.
+    pub kind: String,
+    /// Time of the source entry.
+    pub at: Timestamp,
+    /// Original text of the note.
+    pub text: String,
+}
+
+/// Delivery of an owner message in Manager chat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagerChatDelivery {
+    /// Paste marker from the hub send record, for joining a live session echo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_tag: Option<String>,
+    /// Waiting, arrived, failed or uncertain.
+    pub state: String,
+    /// Time the message arrived, when confirmed.
+    pub at: Present<Timestamp>,
+    /// Reason for a failed send.
+    pub reason: Present<String>,
+    /// The observed item that confirmed arrival, when available.
+    pub echo_id: Present<String>,
+}
+
 /// Message for the cockpit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
+    /// The notes behind a folded Manager chat row. Added in 1.20.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<Vec<ManagerChatNote>>,
+    /// Delivery of an owner message in Manager chat. Added in 1.20.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<ManagerChatDelivery>,
     /// Topic-wide or stage-only distribution for this message.
     pub audience: MessageAudience,
     /// Identifier of the associated decision.

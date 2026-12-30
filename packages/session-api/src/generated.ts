@@ -152,6 +152,10 @@ export type Event =
             itemId: string;
             kind: "user";
             /**
+             * The hub's send receipt for an owner message echoed through the Manager session relay.
+             */
+            managerReceiptTag?: string | null;
+            /**
              * The tool call it happened under.
              */
             parentToolUseId?: string | null;
@@ -555,6 +559,10 @@ export type Item =
        */
       itemId: string;
       kind: "user";
+      /**
+       * The hub's send receipt for an owner message echoed through the Manager session relay.
+       */
+      managerReceiptTag?: string | null;
       /**
        * The tool call it happened under.
        */
@@ -1407,6 +1415,10 @@ export interface EventEnvelope {
               itemId: string;
               kind: "user";
               /**
+               * The hub's send receipt for an owner message echoed through the Manager session relay.
+               */
+              managerReceiptTag?: string | null;
+              /**
                * The tool call it happened under.
                */
               parentToolUseId?: string | null;
@@ -1989,6 +2001,10 @@ export interface ItemResult {
          */
         itemId: string;
         kind: "user";
+        /**
+         * The hub's send receipt for an owner message echoed through the Manager session relay.
+         */
+        managerReceiptTag?: string | null;
         /**
          * The tool call it happened under.
          */

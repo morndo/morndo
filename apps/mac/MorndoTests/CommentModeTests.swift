@@ -605,7 +605,13 @@ struct CommentFramesTests {
 /// A view laid out in a hosting view without a window, read as the comment layer reads what the page reports.
 @MainActor
 private final class FramesProbe {
-    private final class Seen: @unchecked Sendable { var keys: Set<String> = []; var rects: [String: CGRect] = [:] }
+    private final class Seen: @unchecked Sendable {
+        private let lock = NSLock()
+        private var frames: [String: CGRect] = [:]
+
+        var rects: [String: CGRect] { lock.withLock { frames } }
+        func record(_ frames: [String: CGRect]) { lock.withLock { self.frames = frames } }
+    }
 
     private let seen = Seen()
     private let host: NSView
@@ -614,7 +620,7 @@ private final class FramesProbe {
         let seen = self.seen
         let host = NSHostingView(rootView: view.overlayPreferenceValue(CommentFrames.self) { anchors in
             GeometryReader { proxy in
-                let _ = { let frames = anchors.mapValues { proxy[$0] }; seen.keys = Set(frames.keys); seen.rects = frames }()
+                let _ = seen.record(anchors.mapValues { proxy[$0] })
                 Color.clear
             }
         })
@@ -624,7 +630,7 @@ private final class FramesProbe {
     }
 
     /// The names of the frames the layer got at the last layout.
-    var keys: Set<String> { seen.keys }
+    var keys: Set<String> { Set(seen.rects.keys) }
 
     /// And where they stand.
     var rects: [String: CGRect] { seen.rects }

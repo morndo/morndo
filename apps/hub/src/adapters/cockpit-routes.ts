@@ -3,7 +3,7 @@ import type { ScheduledBriefs } from "../application/scheduled-briefs.ts";
 // and refuses what the hub does not do. The cockpit tests check the answer against the contract.
 import { hostname } from "node:os";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { commentPageFromQuery, type AccessView, type AccountsView, type DecisionView, type ErrorCode, type LaneView, type ManagerView, type MembersView, type SidebarView, type SignInState, type TopicView, type UsageView, type WorkspaceView } from "@morndo/cockpit-api";
+import { commentPageFromQuery, type AccessView, type AccountsView, type DecisionView, type ErrorCode, type LaneView, type ManagerView, type MembersView, type SidebarView, type SignInState, type ThreadView, type TopicView, type UsageView, type WorkspaceView } from "@morndo/cockpit-api";
 import { rightFor, type RightsReader, type RightsVerdict } from "@morndo/domain";
 import type { PersonSession } from "../application/access-service.ts";
 import { validDeviceId, type CockpitPrefs } from "../application/cockpit-prefs.ts";
@@ -23,6 +23,7 @@ import { apiKeyRules } from "../application/api-keys.ts";
 import { draftsView } from "../application/cockpit-views/lists.ts";
 import { settingsView } from "../application/cockpit-views/settings.ts";
 import { log } from "./log.ts";
+import { isManagerThread, type ManagerThread } from "../application/manager-chat.ts";
 import { redactFeed } from "./view-redact.ts";
 
 export type CockpitHttp = {
@@ -49,6 +50,7 @@ export type CockpitHttp = {
   topic: (id: string, person: string) => TopicView | null;
   history: ReturnType<typeof workViews>["history"];
   manager: () => ManagerView;
+  managerThread: (id: ManagerThread, cursor: string | null, limit: number | null) => Promise<ThreadView | null>;
   /** A lane as `person` reads it: their own person is "You". */
   lane: (id: string, person: string) => LaneView | null;
   signIn: (id: string) => Promise<SignInState | null>;
@@ -150,7 +152,7 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
     return send(res, http.headers, 200, http.comments.list(page));
   }
   if (parts.length === 1) return one(req, res, http, method, parts[0] ?? "", place, zone, who, reader);
-  if (parts.length === 2) return two(res, http, method, parts[0] ?? "", parts[1] ?? "", http.person(who), reader);
+  if (parts.length === 2) return two(res, http, method, parts[0] ?? "", parts[1] ?? "", http.person(who), reader, url.searchParams);
   if (parts.length === 3 && parts[0] === "topics" && parts[2] === "access") {
     if (method !== "GET" && method !== "HEAD") return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for a topic's access.");
     const view = http.access(parts[1]!);
@@ -250,7 +252,7 @@ function one(
   refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
 }
 
-function two(res: ServerResponse, http: CockpitHttp, method: string, head: string, id: string, person: string, reader: RightsReader): void | Promise<void> {
+function two(res: ServerResponse, http: CockpitHttp, method: string, head: string, id: string, person: string, reader: RightsReader, query: URLSearchParams): void | Promise<void> {
   const read = method === "GET" || method === "HEAD";
   if (head === "signins") {
     if (reader.kind !== "owner") return refuse(res, http.headers, 404, "notFound", "No sign-in with that id.");
@@ -283,8 +285,16 @@ function two(res: ServerResponse, http: CockpitHttp, method: string, head: strin
     return refuse(res, http.headers, 404, "notFound", "No decision with that id.");
   }
   if (head === "threads") {
+    if (reader.kind !== "owner" || !isManagerThread(id)) return refuse(res, http.headers, 404, "notFound", "No thread with that id.");
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for a thread.");
-    return refuse(res, http.headers, 404, "notFound", "No thread with that id.");
+    const cursor = query.get("cursor"), limit = query.get("limit");
+    if (cursor !== null && (cursor.length === 0 || cursor.length > 400) || limit !== null && !/^(?:[1-9][0-9]?|100)$/.test(limit)) {
+      return refuse(res, http.headers, 400, "badRequest", "Choose a valid thread page.");
+    }
+    return http.managerThread(id, cursor, limit === null ? null : Number(limit)).then(view => {
+      if (view) return send(res, http.headers, 200, view);
+      return refuse(res, http.headers, 400, "badRequest", "This thread page is no longer available.");
+    });
   }
   refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
 }

@@ -47,7 +47,9 @@ struct MorndoApp: App {
         let model = AppModel(options: options, store: store, makeHub: CoreHub.make, signIn: signIn)
         let attention = LaneAttention(store: store)
         attention.prepare(model)
-        quitHook = QuitHook(model: model)
+        let downloads: HubChatFiles? = hosting ? nil : .shared
+        downloads?.removeDownloads()
+        quitHook = QuitHook(model: model, downloads: downloads)
         _model = State(initialValue: model)
         _attention = State(initialValue: attention)
     }

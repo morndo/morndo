@@ -2525,6 +2525,18 @@
               "default": null,
               "description": "Status viewer receiving a private reply from the owner."
             },
+            "retryMessageId": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MessageId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Failed Manager message to retry as the same row."
+            },
             "stage": {
               "default": null,
               "description": "Stage to post in when the thread covers several stages.",
@@ -2548,6 +2560,17 @@
             "type": {
               "const": "message.send",
               "type": "string"
+            },
+            "uploadIds": {
+              "default": null,
+              "description": "IDs returned by the existing upload route, for Manager window messages.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
             }
           },
           "required": [
@@ -9188,6 +9211,97 @@
       ],
       "type": "object"
     },
+    "ManagerChatDelivery": {
+      "description": "Delivery of an owner message in Manager chat.",
+      "properties": {
+        "at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Time the message arrived, when confirmed."
+        },
+        "echoId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The observed item that confirmed arrival, when available."
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Reason for a failed send."
+        },
+        "receiptTag": {
+          "description": "Paste marker from the hub send record, for joining a live session echo.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "Waiting, arrived, failed or uncertain.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "at",
+        "reason",
+        "echoId"
+      ],
+      "type": "object"
+    },
+    "ManagerChatNote": {
+      "description": "One source entry in a folded Manager chat row.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "Time of the source entry."
+        },
+        "id": {
+          "description": "Stable identifier of the observed note.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "Kind recorded by the transcript reader.",
+          "type": "string"
+        },
+        "sender": {
+          "description": "Display name of the sender.",
+          "type": "string"
+        },
+        "text": {
+          "description": "Original text of the note.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sender",
+        "kind",
+        "at",
+        "text"
+      ],
+      "type": "object"
+    },
     "ManagerKind": {
       "$comment": "cockpit-reader:enum",
       "description": "Where the Manager runs.",
@@ -9656,6 +9770,17 @@
           ],
           "description": "Identifier of the associated decision."
         },
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ManagerChatDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Delivery of an owner message in Manager chat. Added in 1.20.0."
+        },
         "id": {
           "$ref": "#/$defs/MessageId",
           "description": "Stable identifier for this record."
@@ -9681,6 +9806,16 @@
             }
           ],
           "description": "Model for this record."
+        },
+        "notes": {
+          "description": "The notes behind a folded Manager chat row. Added in 1.20.0.",
+          "items": {
+            "$ref": "#/$defs/ManagerChatNote"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "page": {
           "anyOf": [
@@ -15183,5 +15318,5 @@
   },
   "$id": "urn:morndo:cockpit-api:1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-contract-version": "1.19.0"
+  "x-contract-version": "1.20.0"
 }

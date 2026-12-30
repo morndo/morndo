@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import type { Event, LaneSession } from "@morndo/cockpit-api";
+import type { Event, LaneSession, Message } from "@morndo/cockpit-api";
+import { managerEchoId, markManagerSend, redactSessionFrame, stripManagerMark } from "@morndo/protocol";
 import type { CreateParams, InitializeParams, SessionResult, SessionState, SubscribeResult } from "@morndo/session-api";
 import { SessionRpc, type SessionNotice } from "./session-rpc.ts";
 import type { World } from "./world.ts";
@@ -22,6 +23,7 @@ export class LaneSessions {
   private readonly host: SessionHost | undefined;
   private readonly publish: (world: World, events: Event[]) => void;
   private readonly sessions = new Map<string, Tracked>();
+  private readonly managerSends = new Map<string, { tracked: Tracked; message: Message }>();
   private readonly busy = new Map<string, Promise<void>>();
   private readonly pendingActs = new Map<string, { action: LaneAct }>();
   private readonly restartLinks = new Set<SessionRpc>();
@@ -80,6 +82,50 @@ export class LaneSessions {
       const rpc = await this.connect();
       this.follow(rpc, tracked, nextSeq);
     });
+  }
+
+  sendManager(world: World, message: Message): void {
+    const sessionId = world.managerSession?.sessionId;
+    const tracked = sessionId ? this.sessions.get(sessionId) : undefined;
+    const receipt = message.delivery?.receiptTag;
+    if (!sessionId || !tracked || tracked.world !== world || !receipt) return;
+    this.managerSends.set(receipt, { tracked, message });
+    this.run(tracked.laneId, async () => {
+      try {
+        const rpc = await this.connect();
+        await rpc.request("session.send", { sessionId, text: markManagerSend(stripManagerMark(message.text), receipt) });
+      } catch {
+        if (message.delivery?.state !== "waiting") return;
+        message.delivery = { ...message.delivery, state: "uncertain" };
+        this.publishManagerChat(world);
+      }
+    });
+  }
+
+  managerFrame(world: World, person: string, sessionId: string, frame: unknown): unknown {
+    if (world.managerSession?.sessionId !== sessionId) return frame;
+    const tracked = this.sessions.get(sessionId);
+    return redactSessionFrame(frame, item => tracked?.world === world && person === world.owner.id
+      ? this.managerEcho(tracked, item) : undefined);
+  }
+
+  private managerEcho(tracked: Tracked, item: unknown): string | undefined {
+    if (!item || typeof item !== "object") return;
+    const { kind, by, itemId, parentToolUseId, text } = item as Record<string, unknown>;
+    if (kind !== "user" || by !== identity.client.name || parentToolUseId != null
+        || typeof itemId !== "string" || typeof text !== "string") return;
+    const receipt = managerEchoId(text);
+    const send = receipt ? this.managerSends.get(receipt) : undefined;
+    if (!receipt || !send || send.tracked !== tracked) return;
+    const echoId = send.message.delivery?.echoId;
+    if (echoId) return echoId === itemId ? receipt : undefined;
+    send.message.delivery = { state: "arrived", at: new Date().toISOString(), reason: null, echoId: itemId };
+    this.publishManagerChat(tracked.world);
+    return receipt;
+  }
+
+  private publishManagerChat(world: World): void {
+    this.publish(world, ["manager", "general"].map(threadId => ({ type: "thread.changed", threadId })));
   }
 
   /** A queued removal runs after any creation that can still return a session ID. */
@@ -221,6 +267,7 @@ export class LaneSessions {
       const result = reply.result as unknown as SubscribeResult | undefined;
       const state = result?.snapshot?.session.state;
       if (state) this.update(tracked, state);
+      for (const item of result?.snapshot?.items ?? []) this.managerEcho(tracked, item);
     });
   }
 
@@ -229,6 +276,7 @@ export class LaneSessions {
     if (!tracked) return;
     if (notice.method === "session.resync") this.follow(rpc, tracked);
     else if (notice.params.event.type === "state") this.update(tracked, notice.params.event.state);
+    else if (notice.params.event.type === "item.completed") this.managerEcho(tracked, notice.params.event.item);
   }
 
   private update(tracked: Tracked, state: SessionState): void {

@@ -17,6 +17,7 @@ export type Config = {
   officeName: string | null;       // the workspace's name, and the principal's name on me. Unset: the workspace uses the host name and me is You
   pollMs: number;
   quietAfterMs: number;
+  machineTags?: ReadonlySet<string>; // extra bracketed notices in the Manager transcript
   managerWindow: string;           // the window name of the manager's pane
   ledgerPath: string | null;       // the manager's needs-you list (JSON), read-only; null = no list
   // MORNDO_POOL_USAGE: the pool's usage file (JSON Lines), read-only, the one source of an account's label parts
@@ -80,6 +81,17 @@ export type Config = {
 };
 
 const bool = (v: string | undefined) => v === "1" || v === "true";
+
+export function machineTagsOf(raw: string | undefined): ReadonlySet<string> {
+  const tags = new Set<string>();
+  if (!raw?.trim()) return tags;
+  for (const part of raw.split(",")) {
+    const tag = /^\[([a-z0-9][a-z0-9_-]{0,31})\]$/.exec(part.trim())?.[1];
+    if (!tag) throw new Error("MORNDO_MACHINE_TAGS must be a comma-separated list such as [orchard-report],[gate-check]");
+    tags.add(tag);
+  }
+  return tags;
+}
 
 // MORNDO_WORKER_ASK_GRACE_MS (tests only): a string of digits only — so "0" is accepted, and the grace is off — is that
 // many milliseconds; anything else (unset, empty, negative, decimals, text) is the default, WORKER_ASK_GRACE_MS.
@@ -156,6 +168,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): LoadedConfig {
     officeName: env.MORNDO_OFFICE_NAME || null,
     pollMs: Number(env.MORNDO_POLL_MS ?? 1500),
     quietAfterMs: Number(env.MORNDO_QUIET_AFTER_MS ?? 15_000),
+    machineTags: machineTagsOf(env.MORNDO_MACHINE_TAGS),
     managerWindow: env.MORNDO_MANAGER_WINDOW || "manager",
     ledgerPath: env.MORNDO_LEDGER || null,
     poolUsageFile: env.MORNDO_POOL_USAGE || null,

@@ -349,6 +349,29 @@ export class World {
         }
       }
     }
+    const manager = this.threads.get("manager");
+    const general = this.threads.get("general");
+    if (manager && general) {
+      const sender = blankActor("Manager");
+      const first = this.message(sender, "2 notes between agents", null);
+      first.notes = [
+        { id: "orchard-latch", sender: "Orchard", kind: "peer", at: this.now, text: "The gate latch is ready." },
+        { id: "orchard-check", sender: "Fleet", kind: "lane-event", at: this.now, text: "Orchard finished its check." },
+      ];
+      const gate = this.message(sender, "The orchard gate is ready to check.", null);
+      const second = this.message(sender, "1 note between agents", null);
+      second.notes = [{ id: "orchard-checklist", sender: "Forge", kind: "peer", at: this.now, text: "I left the checklist with Orchard." }];
+      const checklist = this.message(sender, "I’ll read the checklist.", null);
+      const tools = this.message(sender, "4 notes between agents", null);
+      tools.notes = [
+        { id: "spruce-bash-one", sender: "Manager", kind: "activity", at: this.now, text: "Bash" },
+        { id: "spruce-bash-two", sender: "Manager", kind: "activity", at: this.now, text: "Bash" },
+        { id: "spruce-read", sender: "Manager", kind: "activity", at: this.now, text: "Read" },
+        { id: "spruce-checklist", sender: "Manager", kind: "lane-event", at: this.now, text: "The checklist is ready." },
+      ];
+      manager.messages.push(first, gate, second, checklist, tools);
+      general.messages = manager.messages;
+    }
     this.seedOwnerAsks();
     for (const thread of this.threads.values()) {
       if (!thread.id.startsWith("topic:")) continue;
@@ -415,6 +438,11 @@ export class World {
     lane.title = "manager";
     this.managerSessionLane = id;
     return laneUpdate(id, null);
+  }
+
+  get managerSession(): LaneSession | null {
+    const id = this.managerSessionLane;
+    return id && !this.removed.has(id) ? this.lanes.get(id)?.session ?? null : null;
   }
 
   /** A session is part of its lane's work, including the transcript and any pending actions. */
@@ -1920,9 +1948,15 @@ export class World {
     const stored = requireRecord(this.threads.get(id), "thread");
     const scope = threadScope(id);
     if (scope?.kind === "lane" && this.removed.has(scope.id)) throw missing("thread");
-    if (!this.canReadThread(id, viewer)) throw new Problem("forbidden", "This reader cannot see that conversation.");
+    if (!this.canReadThread(id, viewer)) {
+      if (id === "manager" || id === "general") throw missing("thread");
+      throw new Problem("forbidden", "This reader cannot see that conversation.");
+    }
     const associatedTopic = this.threadTopic(id);
     const view = structuredClone(stored);
+    if (id === "general" && this.managerSessionLane && !this.removed.has(this.managerSessionLane)) {
+      return { ...view, sub: "The Manager answers on its page.", messages: [], nextCursor: null };
+    }
     if (associatedTopic) view.messages = view.messages.filter(message => this.seesAudience(associatedTopic, message.audience, viewer, id));
     const role = associatedTopic ? this.role(associatedTopic, viewer) : "owner";
     if (associatedTopic && scope?.kind === "topic" && (role === "stages" || role === "view")) {
@@ -3494,6 +3528,16 @@ export class World {
       sent.decisionId = thread.pinned?.decisionId ?? [...this.decisions.values()].find(item => item.topicId === topic.id && item.state === "open")?.id ?? null;
       reply = this.message(blankActor(`${topic.name} manager`), "Noted as a decision and pinned for the team.", null);
       reply.decisionId = sent.decisionId;
+    }
+    if (scope.kind === "manager" || scope.kind === "general") {
+      if (this.managerSession) {
+        // Session items use the runtime's clock, so place a live send on that clock as well.
+        sent.at = new Date().toISOString();
+        sent.delivery = { state: "waiting", at: null, reason: null, echoId: null, receiptTag: randomUUID().replaceAll("-", "") };
+      } else {
+        sent.delivery = { state: "arrived", at: this.now, reason: null, echoId: null };
+        reply ??= this.message(blankActor("Manager"), "I’ll check that.", null);
+      }
     }
     if (reply) reply.audience = sent.audience;
     for (const message of reply ? [sent, reply] : [sent]) {

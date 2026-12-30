@@ -1,11 +1,50 @@
+import AppKit
 import Foundation
 import Observation
+
+struct LocalManagerSend: Hashable {
+    let id: Cockpit.MessageId
+    let arrivalSeenAt: ContinuousClock.Instant?
+}
 
 @MainActor @Observable
 final class ChatModel {
     private let hub: any Hub
     private(set) var place: ChatPlace?
     private(set) var thread: Cockpit.ThreadView?
+    private var expandedNotes: [Cockpit.ThreadId: Set<Cockpit.MessageId>] = [:]
+    private var expandedNoteIds: [Cockpit.ThreadId: Set<String>] = [:]
+    private struct TrimBoundary {
+        let cursor: String?
+        let echoes: Set<Cockpit.MessageId>
+    }
+    private var kept: [Cockpit.Message] = []
+    private var trimBoundaries: [Cockpit.MessageId: TrimBoundary] = [:]
+    private var historyEpoch = 0
+    private var nearBottom = true
+    private var notesByGroup: [Cockpit.MessageId: Set<String>] = [:]
+    private var openGroups = Set<Cockpit.MessageId>()
+    private(set) var messages: [Cockpit.Message] = []
+    #if DEBUG
+    private(set) var mergeCount = 0
+    #endif
+    /// The cursor of the oldest retained page, independent of the order the rows are drawn in.
+    private(set) var nextCursor: String?
+    private(set) var paging = false
+    private(set) var sentMessage: Cockpit.MessageId?
+    private struct SessionSend {
+        let session: String
+        var message: Cockpit.Message
+        var arrivalSeenAt: ContinuousClock.Instant?
+
+        mutating func update(_ message: Cockpit.Message) {
+            self.message = message
+            arrivalSeenAt = message.delivery?.state == "arrived" ? arrivalSeenAt ?? .now : nil
+        }
+    }
+    private var localSessionSends: [Cockpit.MessageId: SessionSend] = [:]
+    private var sendAttempts: [Cockpit.ThreadId: (text: String, key: String)] = [:]
+    private var retryKeys: [Cockpit.MessageId: String] = [:]
     private(set) var readFailure: String?
     private(set) var actionFailure: String?
     var failure: String? { actionFailure ?? readFailure }
@@ -41,6 +80,10 @@ final class ChatModel {
         if next != place {
             place = next
             thread = nil
+            sentMessage = nil
+            localSessionSends = [:]
+            nearBottom = true
+            resetHistory()
             readFailure = nil
             actionFailure = nil
             changing = nil
@@ -92,7 +135,10 @@ final class ChatModel {
             let loaded = try await hub.read(Cockpit.ThreadView.self, "/threads/\(place.threadId)")
             // The answer may arrive after the person moved on.
             if self.place == place {
+                let complete = loaded.nextCursor == nil
+                let replacesHistory = complete || !touchesKept(loaded.messages)
                 thread = loaded
+                keep(loaded, earlier: false, replacing: replacesHistory)
                 readFailure = nil
             }
         } catch {
@@ -103,6 +149,7 @@ final class ChatModel {
                 if place.page.kind == .decision, failure?.isNotFound == true, isAnswering {
                     // Standalone asks accept written answers even if the hub has no thread for them.
                     thread = nil
+                    resetHistory()
                     readFailure = nil
                 } else if place.page.kind == .manager, failure?.isNotFound == true {
                     readFailure = "The Manager is not running."
@@ -113,13 +160,217 @@ final class ChatModel {
         }
     }
 
-    /// Oldest first.
-    var messages: [Cockpit.Message] {
-        guard let thread else { return [] }
-        return thread.messages.enumerated().sorted { left, right in
-            if let a = left.element.at.date, let b = right.element.at.date, a != b { return a < b }
-            return left.offset < right.offset
-        }.map(\.element)
+    func loadEarlier() async {
+        guard let place, let cursor = nextCursor, !paging else { return }
+        paging = true
+        defer { paging = false }
+        let epoch = historyEpoch
+        do {
+            var query = URLComponents()
+            query.queryItems = [URLQueryItem(name: "cursor", value: cursor)]
+            let earlier = try await hub.read(Cockpit.ThreadView.self, "/threads/\(place.threadId)\(query.string ?? "")")
+            guard self.place == place, historyEpoch == epoch, nextCursor == cursor else { return }
+            keep(earlier, earlier: true)
+            readFailure = nil
+        } catch {
+            guard self.place == place, historyEpoch == epoch, nextCursor == cursor else { return }
+            if (place.threadId.rawValue == "manager" || place.threadId.rawValue == "general"),
+               case .http(status: 400, problem: _) = error as? HubFailure {
+                resetHistory()
+                thread = nil
+                readFailure = nil
+                await load()
+            } else {
+                readFailure = (error as? HubFailure)?.words(record: "conversation") ?? "Earlier messages could not be loaded."
+            }
+        }
+    }
+
+    private func resetHistory() {
+        historyEpoch += 1
+        kept = []
+        trimBoundaries = [:]
+        nextCursor = nil
+        messages = []
+        notesByGroup = [:]
+        openGroups = []
+    }
+
+    private func touchesKept(_ incoming: [Cockpit.Message]) -> Bool {
+        let ids = Set(kept.lazy.filter { $0.delivery == nil }.map(\.id))
+        let notes = Set(kept.flatMap { $0.notes?.compactMap(\.id) ?? [] })
+        return incoming.contains { ($0.delivery == nil && ids.contains($0.id)) || !notes.isDisjoint(with: $0.notes?.compactMap(\.id) ?? []) }
+    }
+
+    func setNearBottom(_ value: Bool) {
+        guard nearBottom != value else { return }
+        nearBottom = value
+        if trimKept() { rebuildRows() }
+    }
+
+    private func keep(_ page: Cockpit.ThreadView, earlier: Bool, replacing: Bool = false) {
+        let before = kept
+        let previous = replacing ? [] : kept
+        if replacing {
+            historyEpoch += 1
+            trimBoundaries = [:]
+        }
+        if earlier || previous.isEmpty { nextCursor = page.nextCursor }
+
+        // A send record can be attached to a page independently of where it falls in the transcript.
+        if let first = page.messages.first(where: { $0.delivery == nil }) {
+            let echoes = Set(page.messages.lazy.filter { $0.delivery?.echoId != nil }.map(\.id))
+            trimBoundaries[first.id] = TrimBoundary(cursor: page.nextCursor, echoes: echoes)
+        }
+        for message in page.messages where message.delivery != nil {
+            localSessionSends[message.id]?.update(message)
+        }
+
+        let first = earlier ? page.messages : previous
+        let last = earlier ? previous : page.messages
+        let fresh = Set(last.map(\.id))
+        let unordered = first.filter { !fresh.contains($0.id) } + last
+        kept = unordered.enumerated().map { (index: $0, message: $1, date: $1.at.date) }.sorted { left, right in
+            if let a = left.date, let b = right.date, a != b { return a < b }
+            return left.index < right.index
+        }.map(\.message)
+        _ = trimKept()
+        if kept != before { rebuildRows() }
+    }
+
+    /// Keep a full page boundary so its cursor always reaches the rows being trimmed.
+    private func trimKept() -> Bool {
+        guard nearBottom, kept.count > 500 else { return false }
+        for start in kept.indices.dropFirst(kept.count - 500) {
+            let row = kept[start]
+            guard row.delivery == nil, let boundary = trimBoundaries[row.id] else { continue }
+            // The cursor skips this page's echoes as well, even when their send time puts them before its anchor.
+            let echoes = kept[..<start].filter { boundary.echoes.contains($0.id) }
+            guard kept.count - start + echoes.count <= 500 else { continue }
+            nextCursor = boundary.cursor
+            kept = echoes + kept[start...]
+            let remaining = Set(kept.map(\.id))
+            trimBoundaries = trimBoundaries.filter { remaining.contains($0.key) }
+            return true
+        }
+        return false
+    }
+
+    func notesOpen(_ id: Cockpit.MessageId) -> Bool { openGroups.contains(id) }
+
+    func toggleNotes(_ id: Cockpit.MessageId) {
+        guard let threadId = place?.threadId, let notes = notesByGroup[id] else { return }
+        if notesOpen(id) {
+            expandedNotes[threadId]?.remove(id)
+            expandedNoteIds[threadId]?.subtract(notes)
+        } else {
+            expandedNotes[threadId, default: []].insert(id)
+            expandedNoteIds[threadId, default: []].formUnion(notes)
+        }
+        refreshOpenGroups()
+    }
+
+    private func refreshOpenGroups() {
+        guard let threadId = place?.threadId else { return }
+        let rows = expandedNotes[threadId, default: []]
+        let notes = expandedNoteIds[threadId, default: []]
+        openGroups = Set(notesByGroup.compactMap { id, group in
+            (group.isEmpty ? rows.contains(id) : !notes.isDisjoint(with: group)) ? id : nil
+        })
+    }
+
+    func shouldFollowNewest(nearBottom: Bool) -> Bool { nearBottom && openGroups.isEmpty }
+
+    var managerMessages: [Cockpit.Message] { messages.filter { $0.delivery != nil } }
+
+    func managerSends(for session: String?) -> (messages: [Cockpit.Message], local: Set<LocalManagerSend>) {
+        let local = localSessionSends.filter { $0.value.session == session }
+        let observed = managerMessages
+        let observedIds = Set(observed.map(\.id))
+        return (observed + local.values.map(\.message).filter { !observedIds.contains($0.id) },
+                Set(local.map { LocalManagerSend(id: $0.key, arrivalSeenAt: $0.value.arrivalSeenAt) }))
+    }
+
+    private func rememberSessionSend(_ message: Cockpit.Message?, session: String?) {
+        guard let session, let message, message.delivery != nil else { return }
+        let arrived = thread?.messages.first { $0.id == message.id && $0.delivery?.state == "arrived" }
+        let latest = arrived ?? message
+        var send = SessionSend(session: session, message: latest)
+        send.update(latest)
+        localSessionSends[message.id] = send
+    }
+
+    func retry(_ message: Cockpit.Message, managerSession: String? = nil) async {
+        guard let place, message.delivery?.state == "failed", !sending else { return }
+        sending = true
+        defer { sending = false }
+        actionFailure = nil
+        let key = retryKeys[message.id] ?? hub.actionKeys.fresh()
+        retryKeys[message.id] = key
+        do {
+            let result = try await hub.send(.messageSend(.init(page: place.page, retryMessageId: message.id, text: message.text, threadId: place.threadId)), key: key)
+            if self.place == place { rememberSessionSend(result?.message, session: managerSession) }
+            retryKeys[message.id] = nil
+        } catch {
+            if self.place == place { actionFailure = (error as? HubFailure)?.words() ?? "The hub cannot be reached." }
+        }
+        if self.place == place { await load() }
+    }
+
+    /// Rebuild once per history change, including the indexes a row needs when it draws.
+    private func rebuildRows() {
+        #if DEBUG
+        mergeCount += 1
+        #endif
+        var rows: [Cockpit.Message] = []
+        var noteIds = Set<String>()
+        for message in kept {
+            guard let notes = message.notes, !notes.isEmpty else {
+                rows.append(message)
+                continue
+            }
+            let unique = notes.filter { note in
+                guard let id = note.id else { return true }
+                return noteIds.insert(id).inserted
+            }
+            guard !unique.isEmpty else { continue }
+            if var previous = rows.last, let preceding = previous.notes, preceding.allSatisfy({ $0.id != nil }),
+               unique.allSatisfy({ $0.id != nil }) {
+                let combined = preceding + unique
+                previous.notes = combined
+                previous.text = "\(combined.count) notes between agents"
+                rows[rows.count - 1] = previous
+            } else {
+                var row = message
+                row.notes = unique
+                if unique.count != notes.count {
+                    row.text = "\(unique.count) \(unique.count == 1 ? "note" : "notes") between agents"
+                }
+                rows.append(row)
+            }
+        }
+        messages = rows
+        notesByGroup = Dictionary(uniqueKeysWithValues: rows.compactMap { row in
+            row.notes.map { (row.id, Set($0.compactMap(\.id))) }
+        })
+        refreshOpenGroups()
+    }
+
+    var pointsToManager: Bool { place?.threadId.rawValue == "general" && thread?.sub == "The Manager answers on its page." }
+
+    func openFile(_ file: Cockpit.Attachment) async {
+        guard let url = URL(string: file.url), url.path.hasPrefix("/api/files/") else { return }
+        let id = url.lastPathComponent
+        guard id.count == 32, id.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return }
+        do {
+            let data = try await hub.get("/files/\(id)")
+            let used = try HubChatFiles.shared.present(data, named: file.name,
+                open: { NSWorkspace.shared.open($0) },
+                reveal: { NSWorkspace.shared.activateFileViewerSelecting([$0]) })
+            if !used { actionFailure = "The file could not be opened." }
+        } catch {
+            actionFailure = "The file could not be opened."
+        }
     }
 
     /// Whether the newest message is the reader's own: the chat is at it at once (LD7).
@@ -133,10 +384,10 @@ final class ChatModel {
 
     /// Sends the composer's words: to the decision as its change request (`decision.change`) after Change something,
     /// else to the thread (`message.send`). A change request sent, the composer asks again.
-    func send() async { _ = await sendReporting() }
+    func send(managerSession: String? = nil) async { _ = await sendReporting(managerSession: managerSession) }
 
     /// `send`, saying whether the words went out (the Manager's session thread then shows them as waiting).
-    func sendReporting() async -> Bool {
+    func sendReporting(managerSession: String? = nil) async -> Bool {
         guard canSend, !sending, let place else { return false }
         sending = true
         defer { sending = false }
@@ -145,11 +396,19 @@ final class ChatModel {
         let wentOut = draft
         let key = self.key
         let decision = changing
+        let isManager = place.threadId.rawValue == "manager" || place.threadId.rawValue == "general"
+        let attempt = isManager && decision == nil ? (sendAttempts[place.threadId].flatMap { $0.text == text ? $0.key : nil } ?? hub.actionKeys.fresh()) : nil
+        if let attempt { sendAttempts[place.threadId] = (text, attempt) }
         do {
             if let decision {
                 try await hub.send(.decisionChange(.init(decisionId: decision, text: text)))
             } else {
-                try await hub.send(.messageSend(.init(model: engine, page: place.page, text: text, threadId: place.threadId)))
+                let result = try await hub.send(.messageSend(.init(model: engine, page: place.page, text: text, threadId: place.threadId)), key: attempt)
+                if self.place == place {
+                    sentMessage = result?.message?.id
+                    rememberSessionSend(result?.message, session: managerSession)
+                }
+                sendAttempts[place.threadId] = nil
             }
         } catch {
             if self.place == place {
@@ -169,5 +428,63 @@ final class ChatModel {
         if self.place == place, changing == decision, decision != nil { changing = nil }
         if self.place == place { await load(allowMissingDecisionThread: decision != nil) }
         return true
+    }
+}
+
+/// The words and grouping shown in Manager chat, independently of layout and appearance.
+enum ChatMessageCopy {
+    static func showsDelivery(_ state: String, for id: Cockpit.MessageId, newestOwn: Cockpit.MessageId?) -> Bool {
+        state != "arrived" || id == newestOwn
+    }
+
+    static func words(_ text: String, fileName: String?) -> String? {
+        guard let fileName else { return text }
+        if text == fileName { return nil }
+        let separator = fileName + " — "
+        let caption = text.hasPrefix(separator) ? String(text.dropFirst(separator.count)) : text
+        return caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : caption
+    }
+
+    struct NoteSection {
+        let heading: String
+        var lines: [String]
+    }
+
+    static func noteSections(_ notes: [Cockpit.ManagerChatNote]) -> [NoteSection] {
+        var sections: [NoteSection] = []
+        var previousSender: String?
+        var previousMinute: Clock.Wall?
+        var index = 0
+        while index < notes.count {
+            let note = notes[index]
+            index += 1
+            var words = note.text
+            if note.kind == "activity" {
+                var tools = [note.text]
+                var counts = [note.text: 1]
+                while index < notes.count, notes[index].kind == "activity", notes[index].sender == note.sender {
+                    let tool = notes[index].text
+                    if counts[tool] == nil { tools.append(tool) }
+                    counts[tool, default: 0] += 1
+                    index += 1
+                }
+                let names = tools.map { tool in
+                    let count = counts[tool, default: 1]
+                    return count == 1 ? tool : "\(tool) \(count) times"
+                }
+                words = "Used " + names.joined(separator: ", ")
+            }
+
+            let minute = Clock.wall(note.at)
+            if previousSender == note.sender, previousMinute == minute, !sections.isEmpty {
+                sections[sections.count - 1].lines.append(words)
+            } else {
+                let heading = Clock.hourMinute(note.at).map { "\(note.sender) · \($0)" } ?? note.sender
+                sections.append(NoteSection(heading: heading, lines: [words]))
+            }
+            previousSender = note.sender
+            previousMinute = minute
+        }
+        return sections
     }
 }

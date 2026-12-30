@@ -34,9 +34,9 @@ describe("cockpit lists", () => {
     expect(view.rulesNote).toBeNull();
   });
 
-  it("answers 404 for a thread", async () => {
+  it("answers 404 for an unsupported thread", async () => {
     const { hub, cookie } = await started();
-    const got = await readCockpit(hub, "/api/cockpit/threads/manager", cookie);
+    const got = await readCockpit(hub, "/api/cockpit/threads/topic:orchard", cookie);
     expect(got.status).toBe(404);
     expectApiError(404, got.body);
   });

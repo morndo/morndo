@@ -7,10 +7,13 @@ import AppKit
 final class QuitHook {
     private let observer: any NSObjectProtocol
 
-    init(model: AppModel, center: NotificationCenter = .default) {
+    init(model: AppModel, center: NotificationCenter = .default, downloads: HubChatFiles? = nil) {
         observer = center.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
             // AppKit posts it on the main thread, and a test posts it from the main actor.
-            MainActor.assumeIsolated { Self.endLinkRequests(model) }
+            MainActor.assumeIsolated {
+                downloads?.removeDownloads()
+                Self.endLinkRequests(model)
+            }
         }
     }
 

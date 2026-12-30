@@ -97,6 +97,7 @@ export type RelayOptions = {
   /** Counts a write in flight for the updater's drain (hub RL9, H7): called when a write is forwarded, and the function it
    * returns when the host has answered it, failed it or timed out, whether or not the socket is still open. */
   begin?: (method: string) => () => void;
+  receiptForItem?: (sessionId: string, item: Record<string, unknown>) => string | undefined;
 };
 
 type Sub = { node: string; id: unknown; hasId: boolean; live: boolean; attached: Attached | null };
@@ -115,13 +116,13 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
   // The caller as the last check found them: every message and every beat checks, so this is as current as the socket.
   let known: Authenticated | null = null;
 
-  const send = (frame: unknown) => {
+  const send = (frame: unknown, sessionId?: string) => {
     if (closed || ws.readyState !== ws.OPEN) return;
     if (ws.bufferedAmount > OUTPUT_LIMIT) { shut(1013, "Reconnect to resume"); return; }
-    try { ws.send(JSON.stringify(redactSessionFrame(frame))); }
+    try { ws.send(JSON.stringify(redactSessionFrame(frame, sessionId === undefined ? undefined : item => o.receiptForItem?.(sessionId, item)))); }
     catch { ws.terminate(); }
   };
-  const reply = (id: unknown, result: unknown) => send({ jsonrpc: "2.0", id: id ?? null, result });
+  const reply = (id: unknown, result: unknown, sessionId?: string) => send({ jsonrpc: "2.0", id: id ?? null, result }, sessionId);
   const fail = (id: unknown, code: number, message: string, data?: unknown) =>
     send({ jsonrpc: "2.0", id: id ?? null, error: { code, message, ...(data === undefined ? {} : { data }) } });
   const endSubs = () => {
@@ -195,7 +196,7 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
         sub.live = true;
         if (hasId) reply(id, result.mode === "snapshot"
           ? { mode: "snapshot", snapshot: result.snapshot, nextSeq: result.nextSeq }
-          : { mode: "replay", nextSeq: result.nextSeq });
+          : { mode: "replay", nextSeq: result.nextSeq }, sessionId);
       },
       event: (envelope: Envelope) => {
         // R3, on every event: a lane the roster no longer shows sends nothing more (its notice comes from onGone). A person who lost
@@ -209,7 +210,7 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
           }
           return;
         }
-        send({ jsonrpc: "2.0", method: "session.event", params: envelope });
+        send({ jsonrpc: "2.0", method: "session.event", params: envelope }, sessionId);
       },
       resync: (lastSeq: number) => {
         if (!current()) return;
@@ -259,7 +260,7 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
         else fail(id, -32603, "The session host did not send the session.");
         return;
       }
-      if (out.ok) { reply(id, out.result); return; }
+      if (out.ok) { reply(id, out.result, method === "session.history" || method === "session.item" ? sessionId : undefined); return; }
       if (out.rpcCode !== null) { fail(id, out.rpcCode, out.message); return; }
       if (out.executed === "maybe") {
         fail(id, -32000, "The session host may have done this and did not say. Look at the session before you try again.", { executed: "maybe" });

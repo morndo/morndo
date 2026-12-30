@@ -26,6 +26,7 @@ export function relaySessions(
   client: WebSocket, path: string | undefined, person: string, mayWork: (id: string) => boolean,
   /** The auth mode's test control: while it holds, acting calls are refused for a step-up, as the hub refuses them. */
   needsStepUp?: () => boolean,
+  managerFrame?: (sessionId: string, frame: unknown) => unknown,
 ): () => void {
   const subscriptions = new Map<string, Subscription>();
   let upstream: SessionRpc | undefined;
@@ -57,7 +58,7 @@ export function relaySessions(
     if (!mayWork(sessionId)) { revoke(sessionId); return; }
     if (!subscription.active) return;
     if (notice.method === "session.resync") subscriptions.delete(sessionId);
-    send(line);
+    send(managerFrame ? JSON.stringify(managerFrame(sessionId, notice)) : line);
   }, {
     maxPending: MAX_PENDING,
     onDisconnect: () => client.close(1012, "The session host restarted. Reconnect to resume."),
@@ -70,7 +71,7 @@ export function relaySessions(
   let handshake: Promise<boolean> | undefined;
   let waiting = 0;
   client.on("message", (data, binary) => {
-    const reply = (frame: Response) => send(JSON.stringify(frame));
+    const reply = (frame: Response, sessionId?: string) => send(JSON.stringify(sessionId && managerFrame ? managerFrame(sessionId, frame) : frame));
     const fail = (id: Response["id"], code: number, message: string) => reply(rpcError(id, { code, message }));
     let value: unknown;
     if (binary || !Buffer.isBuffer(data)) { fail(null, -32600, "Use a JSON-RPC text frame."); return; }
@@ -146,7 +147,7 @@ export function relaySessions(
             else subscription.active = true;
           }
         }
-        if (hasId) reply({ ...frame, id: id ?? null });
+        if (hasId) reply({ ...frame, id: id ?? null }, sessionId);
       });
     };
     const notInitialized = () => error(-32600, "Initialize the connection before calling session methods.");

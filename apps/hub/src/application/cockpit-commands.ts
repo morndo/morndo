@@ -1,3 +1,4 @@
+import { isManagerThread, type ManagerChat } from "./manager-chat.ts";
 // The cockpit's one command pipeline (H2, ADR-0048). Every command goes through the same steps, in this order, so no command
 // built later can skip one: validate the body against the contract, the update hold, the passkey window, a command the
 // hub does not carry out yet, rights, idempotency (the answer kept for this person's key), the effect, the frames it
@@ -124,6 +125,7 @@ export type CockpitCommandsOptions = {
   sessions: SessionCommands | null;
   escalations?: Pick<EscalationService, "board" | "answer" | "takeBack"> & Partial<Pick<EscalationService, "poll">>;
   decisionLater?: DecisionLater;
+  managerChat?: Pick<ManagerChat, "send">;
   signin?: SignInService | null;
   /** Null when the hub has no fleet: an API-key command is then reported as not having reached a node. */
   apiKeys?: ApiKeyFleet | null;
@@ -196,6 +198,12 @@ export class CockpitCommands {
     const type = command.type;
     if (this.#o.held()) return updateHold();
     if (!VIEW_STATE.has(type) && !this.#o.mayAct(caller)) return problem(403, "step_up_required", "This command needs a fresh passkey.");
+    if (command.type === "message.send" && caller.person === OWNER_ID && isManagerThread(command.threadId) && this.#o.managerChat) {
+      if (command.recipientId || command.stage) return problem(400, "badRequest", "This thread sends to the Manager.");
+      const end = this.#o.begin({ kind: "cockpit", id: type });
+      try { return await this.#o.managerChat.send(caller, command, key); }
+      finally { end(); }
+    }
     const comment = isCommentCommand(type);
     const own = PREFS_COMMANDS.has(type);
     const access = ACCESS_COMMANDS.has(type) && this.#o.access !== undefined;

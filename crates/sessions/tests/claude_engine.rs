@@ -826,6 +826,7 @@ fn the_projection_folds_events_into_a_snapshot() {
         Event::ItemCompleted {
             item: Item::User {
                 by: None,
+                manager_receipt_tag: None,
                 parent_tool_use_id: None,
                 truncated: false,
                 item_id: "user:1-0".into(),

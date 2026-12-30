@@ -1336,6 +1336,13 @@
               "const": "user",
               "type": "string"
             },
+            "managerReceiptTag": {
+              "description": "The hub's send receipt for an owner message echoed through the Manager session relay.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "parentToolUseId": {
               "description": "The tool call it happened under.",
               "type": [

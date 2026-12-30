@@ -34,7 +34,7 @@ export type Envelope = { sessionId: string; seq: number; at: string; event: Reco
 export type SubscribeResult = { mode: "snapshot"; snapshot: Record<string, unknown>; nextSeq: number } | { mode: "replay"; nextSeq: number };
 export type PendingAction = Record<string, unknown> & { actionId: string };
 /** One line of the session's main conversation, as the relay already carries it. */
-export type SpokenLine = { id: string; at: number; role: "agent" | "principal"; text: string };
+export type SpokenLine = { id: string; at: number; role: "agent" | "principal"; text: string; by?: string };
 
 /** One relay client's subscription to this session. Each call is made in order, and never after the sink is detached. */
 export type FollowSink = {
@@ -316,8 +316,9 @@ export class SessionFollow {
     if (role === null) return;
     const had = this.#lines.get(id);
     const was = had ?? earlier?.get(id);
-    this.#lines.set(id, { id, at: was?.at ?? at, role, text, n: had?.n ?? this.#lineN++ });
-    if (notify && (had?.text !== text || had.role !== role)) safely(() => this.#onLine({ id, at: was?.at ?? at, role, text }));
+    const line: SpokenLine = { id, at: was?.at ?? at, role, text, ...(typeof item.by === "string" ? { by: item.by } : {}) };
+    this.#lines.set(id, { ...line, n: had?.n ?? this.#lineN++ });
+    if (notify && (had?.text !== text || had.role !== role)) safely(() => this.#onLine(line));
     while (this.#lines.size > CONVERSATION_CAP) {
       let oldest: (SpokenLine & { n: number }) | null = null;
       for (const line of this.#lines.values()) {

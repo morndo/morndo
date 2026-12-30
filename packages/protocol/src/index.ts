@@ -13,6 +13,8 @@ export * from "./worker-id.ts";
 export * from "./fleet.ts";
 export * from "./lane-status.ts";
 export * from "./redact.ts";
+export * from "./manager-mark.ts";
+export * from "./session-redact.ts";
 export * from "./permission-input.ts";
 export * from "./engines.ts";
 export * from "./board.ts";

@@ -460,6 +460,10 @@ struct ConversationInputs: Equatable {
     let started: SessionAPI.Timestamp?
     /// The sent messages still waiting for the conversation.
     let waiting: [String]
+    var managerMessages: [Cockpit.Message] = []
+    var localManagerSends: Set<LocalManagerSend> = []
+    var snapshotSeenAt: Date?
+    var snapshotReceivedAt: ContinuousClock.Instant?
 }
 
 /// A class (look round 07): a view that holds one compares it by identity, not group by group, and a lane keeps the
@@ -508,6 +512,18 @@ final class LaneConversation: Sendable {
     }
 
     let groups: [Group]
+
+    var newestOwnMessage: String? {
+        for group in groups.reversed() where group.author.isViewer {
+            for block in group.blocks.reversed() {
+                switch block {
+                case .said, .waiting: return block.id
+                default: continue
+                }
+            }
+        }
+        return nil
+    }
 
     /// - Parameters:
     ///   - agent: who writes the agent's words.

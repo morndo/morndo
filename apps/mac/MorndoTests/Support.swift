@@ -29,19 +29,40 @@ final class MockHub: Hub, @unchecked Sendable {
     private var actReplies: [Result<Data, Error>] = [.success(Fixture.data("result-approve-d2"))]
     private var listeners: [Int: @Sendable (FeedSignal) -> Void] = [:]
     private var nextListener = 0
-    private(set) var reads: [String] = []
-    private(set) var commands: [Data] = []
-    private(set) var closed = false
-    /// How long each read and each command takes, for tests about work in flight.
-    var readDelay: Duration?
-    var actDelay: Duration?
+    private var readPaths: [String] = []
+    private var commandBodies: [Data] = []
+    private var didClose = false
     private var inFlight: [String: Int] = [:]
-    private(set) var maxInFlight: [String: Int] = [:]
-    private(set) var sentKeys: [String] = []
+    private var peakInFlight: [String: Int] = [:]
+    private var commandKeys: [String] = []
+    private var configuredReadDelay: Duration?
+    private var configuredActDelay: Duration?
+    private var configuredClockOffset: TimeInterval?
+    private var relay: (any LaneRelay)?
+    private var receiver: (@MainActor @Sendable (LaneSignal) -> Void)?
     let actionKeys = ActionKeys()
     var retries: Bool { true }
+
+    var reads: [String] { lock.withLock { readPaths } }
+    var commands: [Data] { lock.withLock { commandBodies } }
+    var closed: Bool { lock.withLock { didClose } }
+    var maxInFlight: [String: Int] { lock.withLock { peakInFlight } }
+    var sentKeys: [String] { lock.withLock { commandKeys } }
+
+    /// How long each read and each command takes, for tests about work in flight.
+    var readDelay: Duration? {
+        get { lock.withLock { configuredReadDelay } }
+        set { lock.withLock { configuredReadDelay = newValue } }
+    }
+    var actDelay: Duration? {
+        get { lock.withLock { configuredActDelay } }
+        set { lock.withLock { configuredActDelay = newValue } }
+    }
     /// What the hub's clock reads against the device's; nil until set.
-    var clockOffset: TimeInterval?
+    var clockOffset: TimeInterval? {
+        get { lock.withLock { configuredClockOffset } }
+        set { lock.withLock { configuredClockOffset = newValue } }
+    }
 
     init(_ paths: [String: String] = [:]) {
         for (path, fixture) in paths { replies[path] = [.success(Fixture.data(fixture))] }
@@ -81,10 +102,10 @@ final class MockHub: Hub, @unchecked Sendable {
 
     func get(_ path: String) async throws -> Data {
         let delay = lock.withLock { () -> Duration? in
-            reads.append(path)
+            readPaths.append(path)
             inFlight[path, default: 0] += 1
-            maxInFlight[path] = max(maxInFlight[path] ?? 0, inFlight[path] ?? 0)
-            return readDelay
+            peakInFlight[path] = max(peakInFlight[path] ?? 0, inFlight[path] ?? 0)
+            return configuredReadDelay
         }
         if let delay { try? await Task.sleep(for: delay) }
         return try lock.withLock {
@@ -98,9 +119,9 @@ final class MockHub: Hub, @unchecked Sendable {
     /// A command with the idempotency key its action carries.
     func act(_ command: Data, key: String) async throws -> Data {
         let delay = lock.withLock { () -> Duration? in
-            commands.append(command)
-            sentKeys.append(key)
-            return actDelay
+            commandBodies.append(command)
+            commandKeys.append(key)
+            return configuredActDelay
         }
         if let delay { try? await Task.sleep(for: delay) }
         return try lock.withLock {
@@ -127,15 +148,20 @@ final class MockHub: Hub, @unchecked Sendable {
         return MockSubscription { [weak self] in self?.lock.withLock { self?.listeners[id] = nil } }
     }
 
-    func close() { lock.withLock { closed = true } }
+    func close() { lock.withLock { didClose = true } }
 
     /// The relay a lane opens on this hub, when a test plays one; it also keeps the lane's receiver.
-    nonisolated(unsafe) var laneRelay: (any LaneRelay)?
-    nonisolated(unsafe) private(set) var laneReceiver: (@MainActor @Sendable (LaneSignal) -> Void)?
+    var laneRelay: (any LaneRelay)? {
+        get { lock.withLock { relay } }
+        set { lock.withLock { relay = newValue } }
+    }
+    var laneReceiver: (@MainActor @Sendable (LaneSignal) -> Void)? { lock.withLock { receiver } }
 
     func openLaneRelay(_ receive: @escaping @MainActor @Sendable (LaneSignal) -> Void) -> (any LaneRelay)? {
-        laneReceiver = receive
-        return laneRelay
+        lock.withLock {
+            receiver = receive
+            return relay
+        }
     }
 
     func emit(_ signal: FeedSignal) {
@@ -147,7 +173,7 @@ final class MockHub: Hub, @unchecked Sendable {
 
     /// The commands sent so far, as JSON objects.
     var sent: [[String: Any]] {
-        lock.withLock { commands.map { try! JSONSerialization.jsonObject(with: $0) as! [String: Any] } }
+        commands.map { try! JSONSerialization.jsonObject(with: $0) as! [String: Any] }
     }
 }
 
