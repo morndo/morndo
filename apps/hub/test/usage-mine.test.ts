@@ -112,6 +112,11 @@ describe("GET /api/agent/usage/mine", () => {
     expect(await mine("empty")).toMatchObject({ known: true, windows: [{ leftPercent: 20 }, { leftPercent: 60 }] });
   });
 
+  it("refuses an unseen account header instead of giving the node's only account", async () => {
+    await report();
+    expect(await mine("empty", "seat-unseen")).toEqual({ known: false, reason: "no_account", windows: [] });
+  });
+
   it("allows a known account on the same node as a fallback header for a lane without a record", async () => {
     await report();
     await report({ lane: "reviewer", account: "seat-lime", used: 30 });
@@ -156,6 +161,34 @@ describe("GET /api/agent/usage/mine", () => {
     await report();
     const backAt = now + HOUR;
     expect(hub.usage.noteLimit({ account: ACCOUNT, kind: "usage_limit", backAt, at: now, by: "builder" })).toMatchObject({ ok: true });
+    expect(await mine()).toMatchObject({ backAt });
+  });
+
+  it("treats a default back time as unknown while keeping the seat's internal timer", async () => {
+    await report({ used: 100 });
+    hub.usage.noteLimit({ account: ACCOUNT, kind: "usage_limit", backAt: null, at: now, by: "builder" });
+    const stored = hub.store.usageSeat(ACCOUNT);
+    expect(stored?.record).toMatchObject({ state: "out", backAt: now + HOUR });
+    expect(await mine()).toMatchObject({ backAt: null });
+    expect(hub.store.usageSeat(ACCOUNT)).toEqual(stored);
+    hub.usage.noteLimit({ account: ACCOUNT, kind: "usage_limit", backAt: now + HOUR, at: now, by: "builder" });
+    expect(await mine()).toMatchObject({ backAt: now + HOUR });
+  });
+
+  it("omits a block after all reported windows show fresh headroom, without clearing the seat", async () => {
+    await report({ used: 100, weekly: 100 });
+    const backAt = now + HOUR;
+    hub.usage.noteLimit({ account: ACCOUNT, kind: "usage_limit", backAt, at: now, by: "builder" });
+    const stored = hub.store.usageSeat(ACCOUNT);
+    now += 1000;
+    await report({ used: 80, weekly: null });
+    expect(await mine()).toMatchObject({ backAt });
+    now += 1000;
+    await report({ used: 80, weekly: 90 });
+    expect(await mine()).not.toHaveProperty("backAt");
+    expect(hub.store.usageSeat(ACCOUNT)).toEqual(stored);
+    now += 1000;
+    hub.usage.noteLimit({ account: ACCOUNT, kind: "usage_limit", backAt, at: now, by: "builder" });
     expect(await mine()).toMatchObject({ backAt });
   });
 

@@ -28,8 +28,7 @@ function storedState(path: string): State {
   return value;
 }
 
-function prune(dir: string, current: string) {
-  const now = Date.now();
+function prune(dir: string, current: string, now: number) {
   for (const entry of readdirSync(dir)) {
     if (!/^[a-f0-9]{64}\.(json|lock|tmp)$/.test(entry)) continue;
     const file = join(dir, entry);
@@ -43,12 +42,12 @@ function prune(dir: string, current: string) {
   }
 }
 
-async function tellUsage(dir: string, key: string, windows: Window[], expired: () => boolean, print: (line: string) => Promise<void>): Promise<void> {
+async function tellUsage(dir: string, key: string, windows: Window[], expired: () => boolean, print: (line: string) => Promise<void>, now: number): Promise<void> {
   const path = join(dir, `${key}.json`);
   const lock = join(dir, `${key}.lock`);
   const temp = join(dir, `${key}.tmp`);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  prune(dir, path);
+  prune(dir, path, now);
   // A second hook for the same session can return silently while the first writes its state.
   const fd = openSync(lock, "wx", 0o600);
   const release = () => {
@@ -69,18 +68,15 @@ async function tellUsage(dir: string, key: string, windows: Window[], expired: (
       if (measuredAt === null || level === null || leftPercent === null) continue;
       const previous = warnings.get(id);
       if (previous && measuredAt < previous.measuredAt) continue;
-      const newCycle = previous?.renewsAt != null && renewsAt !== null
-        && measuredAt >= previous.renewsAt && renewsAt > previous.renewsAt;
-      if (newCycle) {
-        if (stale) continue;
-        renewed.push(window);
-        warnings.delete(id);
-        if (level !== "ok") warnings.set(id, { id, level, renewsAt, measuredAt });
-        changed = true;
-      } else if (!stale && level === "ok" && previous && (previous.renewsAt === null || renewsAt === null)) {
-        warnings.delete(id);
-        changed = true;
-      } else if (level !== "ok" && rank[level] > (previous ? rank[previous.level] : 0)) {
+      const previousRenewal = previous?.renewsAt;
+      const laterRenewal = previousRenewal != null && renewsAt !== null && renewsAt > previousRenewal;
+      if (level === "ok") {
+        if (!stale && warnings.delete(id)) {
+          if (laterRenewal) renewed.push(window);
+          changed = true;
+        }
+      } else if (!previous || rank[level] > rank[previous.level]
+        || (!stale && laterRenewal && measuredAt >= previousRenewal)) {
         tighter.push(window);
         warnings.set(id, { id, level, renewsAt, measuredAt });
         changed = true;
@@ -103,7 +99,7 @@ async function tellUsage(dir: string, key: string, windows: Window[], expired: (
 }
 
 export async function usageHook(env: AgentEnv, input: () => Promise<string>, signal: AbortSignal, expired: () => boolean,
-  print: (line: string) => Promise<void>): Promise<void> {
+  print: (line: string) => Promise<void>, now: () => number = Date.now): Promise<void> {
   const request = JSON.parse(await input()) as { session_id?: unknown; hook_event_name?: unknown };
   if (typeof request.session_id !== "string" || !/^[A-Za-z0-9._-]{1,200}$/.test(request.session_id)
     || (request.hook_event_name !== "SessionStart" && request.hook_event_name !== "UserPromptSubmit")) return;
@@ -126,5 +122,5 @@ export async function usageHook(env: AgentEnv, input: () => Promise<string>, sig
 
   const state = env.XDG_STATE_HOME && isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : join(settings.home, ".local", "state");
   const key = createHash("sha256").update(JSON.stringify([hub, lane, request.session_id, usage.seat])).digest("hex");
-  await tellUsage(join(state, "morndo", "usage-hook"), key, usage.windows, expired, print);
+  await tellUsage(join(state, "morndo", "usage-hook"), key, usage.windows, expired, print, now());
 }

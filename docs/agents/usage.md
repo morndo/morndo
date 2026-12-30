@@ -49,14 +49,16 @@ itself in its conversation. Home only shows what the accounts reported.
 
 Run `morndo-board usage` to see the percentage left in each window and when it renews in local time. A window
 with no measurement for the current cycle reads `unknown`. A stale window includes its own last-read time.
-If the account is out, the command gives its future back time when known. Once it passes, the command says
-`Usage is blocked. The back time is unknown.` With an older hub, the command prints
-`This hub does not support lane usage yet.`
+If the account is out, the command gives its future back time when it was reported.
+With a default or elapsed back time it says `Usage is blocked. The back time is unknown.`
+When every reported window has fresh headroom measured after the latest hit, the lane sees its usage
+without a block message. With an older hub, the plain command prints `This hub does not support lane usage yet.`
+and exits 0. With `--json`, that sentence goes to stderr, stdout stays empty, and the command exits 1.
 
 The command uses the [board settings](board.md#setup) and reads `GET /api/agent/usage/mine` with a live agent
-token and `X-Morndo-Lane`. The hub uses the lane record, a matching fresh session if supplied, or the node's
-only account. When there is no record or matching session, it can also use `X-Morndo-Account` (sent from
-`MORNDO_ACCOUNT`) for an account already known to run on that node. Conflicting lane records or the same lane name
+token and `X-Morndo-Lane`. The hub uses the lane record or a matching fresh session if supplied.
+Without either, `X-Morndo-Account` (sent from `MORNDO_ACCOUNT`) must name an account known to run on the node.
+If the header is absent, the hub can use the node's only account. Conflicting lane records or the same lane name
 on two nodes return `known: false` with `reason: "ambiguous"`. If the hub cannot identify an account it returns
 `reason: "no_account"`.
 
@@ -86,13 +88,15 @@ settings. Replace the example paths with your own CLI path and use the same lane
 
 Both events send JSON on stdin. The command uses `session_id` for its state and sends it as `X-Morndo-Session`
 for the hub's session lookup. A warning is one plain stdout line starting with `Usage: `, followed by each
-window that reached 25% or 10% left since this session's last warning for that seat and window. For example, `Usage: 5-hour 25% left
-(renews Jan 15, 10:00 AM).` A confirmed renewal uses `Usage renewed: `, followed by the renewed windows.
+window that first reaches 25% or 10% left or reaches a worse level than this session last reported.
+A fresh reading that stays tight also warns if the previous reset time has passed and the new reset time is later.
+A fresh reading that goes back to OK clears the warning. It adds `Usage renewed: ` only when both reset times
+are known and the new time is later. Stale readings can warn at a first or worse level. Older readings than
+the remembered warning are ignored.
+
 A window is shown as `<title> <percent>% left (renews <local time>).` If the reset time is unknown, the
-parenthetical is omitted. Stale usage includes the window's last-read time. A fresh reading that goes back to OK
-with an unknown renewal time re-arms the warning. A confirmed renewal requires a fresh reading and known reset
-times in both readings. When both kinds of update occur together, the
-warning and renewal text share one line.
+parenthetical is omitted. Stale usage includes the window's last-read time. When both kinds of update occur
+together, the warning and renewal text share one line.
 
 On exit 0, Claude Code adds that plain text to the model's context for both events. Exit 2 can reject a prompt.
 At its two-second deadline or on error, `usage --hook` exits 0 without a diagnostic. The settings timeout is a three-second

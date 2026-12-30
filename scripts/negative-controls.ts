@@ -5756,8 +5756,8 @@ export const CONTROLS: Control[] = [
     run: ["apps/hub/test/merged-sweep.test.ts"], expect: "to deeply equal { sent: false, items: 1 }" },
   // ---- Lane usage (ADR-0016): respect the lane record and keep each window's own measurement time.
   { id: "lane-usage-header-overrides-record", task: "agent-usage", file: "apps/hub/src/application/usage-service.ts",
-    find: `const hookAccount = laneRecords.length === 0 && matching.length === 0 && node !== "" && header`,
-    replace: `const hookAccount = matching.length === 0 && node !== "" && header`,
+    find: `const hookAccount = laneRecords.length === 0 && matching.length === 0 ? accountHeader?.trim() || null : null;`,
+    replace: `const hookAccount = matching.length === 0 ? accountHeader?.trim() || null : null;`,
     run: ["apps/hub/test/usage-mine.test.ts"], expect: "the lane record must win over the header" },
   { id: "lane-usage-expired-window", task: "agent-usage", file: "packages/domain/src/usage.ts",
     find: `const keep = <W extends UsageWindow>(w: W | null, now: number): W | null => (w && (w.resetsAt === null || w.resetsAt > now) ? w : null);`,
@@ -5770,7 +5770,7 @@ export const CONTROLS: Control[] = [
   { id: "lane-usage-record-before-output", task: "agent-usage", file: "apps/board-cli/src/usage-hook.ts",
     find: `    if (parts.length) await print(parts.join(" "));\n    if (!expired()) renameSync(temp, path);`,
     replace: `    if (!expired()) renameSync(temp, path);\n    if (parts.length) await print(parts.join(" "));`,
-    run: ["apps/board-cli/test/usage-hook.test.ts"], expect: "can tell the warning again if the process exits just before writing stdout" },
+    run: ["apps/board-cli/test/usage-hook.test.ts"], expect: "can tell the warning again if stdout fails" },
 ];
 
 // ---- the runner

@@ -7,7 +7,7 @@ import { createHmac } from "node:crypto";
 import {
   ACCOUNT_NAME, DEFAULT_ACCOUNT, FORGET_MS, NOTICE_KEEP, RECORD_FRESH_MS, SESSION_FRESH_MS, STATUS_STALE_MS,
   accountNow, applyLimit, applyReport, backNoticeText, cadenceInput, cadenceOf, changeSignature, cleanHint, cleanLength,
-  cleanNote, clearSeat, failedRead, fixFor, fixForReason, forgottenNoticeText, limitKindOfError, markExpired, mergeWindow, noCycleBook,
+  cleanNote, clearSeat, failedRead, fixFor, fixForReason, forgottenNoticeText, isBackTimeEstimated, limitKindOfError, markExpired, mergeWindow, noCycleBook,
   noHealth, noPlanWatch, noThresholdWatch, observeCycle, okRead, planFamilyOf, planNoticeText, pruneSessions, reasonOf, resolveAccount,
   seatClearedNoticeText, seatExpiredNoticeText, seatNoticeText,
   seatResetNoticeText, shownSeat, sourceState, shouldForget, takeNamed, takePercent, thresholdNoticeText, unavailableSince,
@@ -222,11 +222,12 @@ export class UsageService {
     const sessions = this.#freshSessions(now);
     const matching = sessions.filter(s => s.lane === lane && s.sessionId === sessionId);
     if (!laneRecords.some(r => now - r.at <= RECORD_FRESH_MS) && matching.length > 1) return unknown("ambiguous");
-    const eligible = records.filter(r => now - r.at <= RECORD_FRESH_MS && (r.conflictUntil ?? 0) <= now);
-    const header = accountHeader?.trim();
-    // The failure resolver takes a validated hint first. Only pass one when the lane has neither a record nor a session.
-    const hookAccount = laneRecords.length === 0 && matching.length === 0 && node !== "" && header
-      && this.#seenOnNode(header, node, eligible, sessions) ? header : null;
+    // The failure resolver takes a validated hint first. Refuse an unrecognized hint before node-wide fallback.
+    const hookAccount = laneRecords.length === 0 && matching.length === 0 ? accountHeader?.trim() || null : null;
+    if (hookAccount !== null) {
+      const eligible = records.filter(r => now - r.at <= RECORD_FRESH_MS && (r.conflictUntil ?? 0) <= now);
+      if (node === "" || !this.#seenOnNode(hookAccount, node, eligible, sessions)) return unknown("no_account");
+    }
     const { account } = resolveAccount({
       hookAccount, node, lane, sessionId,
       records, sessions: sessions.filter(s => s.sessionId !== sessionId || s.lane === lane), now, laneNode: this.#laneNode,
@@ -269,8 +270,13 @@ export class UsageService {
     }
     const pool = this.#store.usagePoolSeats().find(s => s.account === account)?.record ?? null;
     const seat = shownSeat(pool, this.#store.usageSeat(account)?.record ?? null);
-    const backAt = seat?.backAt != null && seat.backAt > now ? seat.backAt : null;
-    return { known: true, seat: opaque("seat"), windows, ...(seat?.state === "out" ? { backAt } : {}) };
+    const answer = { known: true as const, seat: opaque("seat"), windows };
+    if (seat?.state !== "out") return answer;
+    const reported = windows.filter(w => w.leftPercent !== null);
+    const lastHitAt = seat.lastHitAt ?? seat.markedAt;
+    if (reported.length > 0 && reported.every(w => !w.stale && w.measuredAt !== null && w.measuredAt > lastHitAt && (w.leftPercent ?? 0) > 0)) return answer;
+    const backAt = seat.backAt !== null && seat.backAt > now && !isBackTimeEstimated(seat) ? seat.backAt : null;
+    return { ...answer, backAt };
   }
 
   // A 5-hour or week window the usage view has dropped because its reset has passed. The last reading still holds

@@ -13,7 +13,7 @@ const current = {
 };
 const weeklyUnknown = { id: "2222222222222222", title: "Weekly", leftPercent: null, renewsAt: null, level: null, measuredAt: null, stale: false };
 
-async function usage(response: Response, flags: string[] = []) {
+async function usageResult(response: Response, flags: string[] = []) {
   const out: string[] = [], err: string[] = [], paths: string[] = [];
   const code = await run(["usage", ...flags], {
     MORNDO_HUB: "https://hub.example.test/", MORNDO_AGENT_TOKEN: "example-agent", MORNDO_LANE: "builder",
@@ -27,8 +27,13 @@ async function usage(response: Response, flags: string[] = []) {
     out: line => out.push(line),
     err: line => err.push(line),
   });
-  expect({ code, err }, "usage should succeed with no diagnostic").toEqual({ code: 0, err: [] });
   expect(paths).toEqual(["https://hub.example.test/api/agent/usage/mine"]);
+  return { code, out, err };
+}
+
+async function usage(response: Response, flags: string[] = []) {
+  const { code, out, err } = await usageResult(response, flags);
+  expect({ code, err }, "usage should succeed with no diagnostic").toEqual({ code: 0, err: [] });
   return out;
 }
 
@@ -78,5 +83,11 @@ describe("morndo-board usage", () => {
 
   it("gives one plain sentence when an older hub answers 404", async () => {
     expect(await usage(new Response("Not found", { status: 404 }))).toEqual(["This hub does not support lane usage yet."]);
+  });
+
+  it("keeps stdout empty and exits 1 under --json when an older hub answers 404", async () => {
+    expect(await usageResult(new Response("Not found", { status: 404 }), ["--json"])).toEqual({
+      code: 1, out: [], err: ["This hub does not support lane usage yet."],
+    });
   });
 });

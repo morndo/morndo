@@ -18,7 +18,7 @@ describe("one seat state per account (plan 4.5)", () => {
   it("a usage limit marks the seat out, with the reset it named and the back time clamped to 1 min..168 h", () => {
     const r = applyLimit(null, hit());
     expect(r.changed).toBe(true);
-    expect(r.seat).toEqual({ state: "out", why: "usage_limit", since: T, markedAt: T, backAt: T + DEFAULT_MARK_MS, cycleReset: T + 3 * HOUR, windowId: "five_hour", owner: "derived", by: "seat-a" });
+    expect(r.seat).toEqual({ state: "out", why: "usage_limit", since: T, markedAt: T, backAt: T + DEFAULT_MARK_MS, backAtEstimated: true, cycleReset: T + 3 * HOUR, windowId: "five_hour", owner: "derived", by: "seat-a" });
     expect(applyLimit(null, hit({ backAt: T + 10_000 }))?.seat?.backAt).toBe(T + MIN_MARK_MS);
     expect(applyLimit(null, hit({ backAt: T + 200 * HOUR }))?.seat?.backAt).toBe(T + MAX_MARK_MS);
     expect(DEFAULT_MARK_MS).toBe(HOUR);
@@ -46,10 +46,10 @@ describe("one seat state per account (plan 4.5)", () => {
     expect(r.seat).toMatchObject({ state: "retired", why: "refused" });
   });
 
-  it("the same state and why only extends the back time, without a change", () => {
+  it("the same state and why updates the timer and latest hit without a seat change", () => {
     const prev = out({ backAt: T + 5 * HOUR, by: "worker-one" });
     const r = applyLimit(prev, hit({ at: T + 30 * MIN, backAt: null }));      // would say 90 min; the seat already says 5 h
-    expect(r).toEqual({ seat: { ...prev, backAt: T + 5 * HOUR, by: "worker-one" }, changed: false });
+    expect(r).toEqual({ seat: { ...prev, backAtEstimated: false, lastHitAt: T + 30 * MIN }, changed: false });
     const both = applyLimit(out({ backAt: null }), hit({ backAt: T + 2 * HOUR }));
     expect(both.seat?.backAt).toBe(T + 2 * HOUR);
     expect(both.changed).toBe(false);

@@ -376,6 +376,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
           for (const line of asJson ? [JSON.stringify(usage)] : usageLines(usage)) io.out(line);
         } catch (e) {
           if (!(e instanceof Refused) || e.status !== 404) throw e;
+          if (asJson) { io.err(e.message); return 1; }
           io.out(e.message);
         }
         return 0;
