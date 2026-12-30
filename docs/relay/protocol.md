@@ -24,7 +24,7 @@ order. Slots cannot overlap. Relay refuses unknown settings and fields.
 128 KiB can leave less room for sends than the minimum SQLite control
 store needs. The SQLite file uses at least that minimum budget. `work_key` and `stop_key`
 are distinct Ed25519 public keys as unpadded base64url. `listen` defaults
-to `127.0.0.1:0` and must be loopback. `allowed_hosts` defaults to
+to `127.0.0.1:8765` and must be loopback. `allowed_hosts` defaults to
 `["127.0.0.1"]`.
 
 A talk is active from `opens` up to `closes`, exclusive at the latter
@@ -125,7 +125,7 @@ signature verification.
 
 | Document | Hub key | Fields in order |
 | --- | --- | --- |
-| `relay-lease/1` | work | stop, seen, issued, until |
+| `relay-lease/1` | work | stop, seen, mark, issued, until |
 | `relay-read/1` | work | after, issued, nonce |
 | `relay-approve/1` | work | action, to, talk, report, post, class, table, item, text, text_sha256, stop, issued, until, nonce |
 | `relay-stop/1` | stop | stop, issued |
@@ -139,18 +139,26 @@ A lease is for the current stop number and cannot predate the last stop.
 It lasts at most 120 seconds.
 Its issue time may be up to 30 seconds ahead of Relay's clock. An
 existing later expiry is kept. Relay checks the lease on each agent
-action and refuses the action at or after expiry. `seen` is the highest
-row number the hub knows. After checking signature and times, Relay
-treats a `seen` above its highest event row or a stop number above its
-own as an old copy, even if it is already closed. It revokes both agent
-keys, advances its event cursor to at least `seen` and records an
-`old_state` closure above that cursor. The stored stop number stays the
-same. Read after the hub's existing cursor to receive the new events.
+action and refuses the action at or after expiry. Use the highest row
+the hub has read as `seen`, and its `mark` as `mark`. A mark is 16 random
+bytes encoded as unpadded base64url. At `seen=0`, the mark must encode
+16 zero bytes.
+
+After checking the signature and times, Relay refuses a lease with
+`lease` if either `seen` or `stop` is more than 1,000,000 above its
+stored value. The current lease and keys stay in place. Within that
+bound, a greater row or stop number, a mismatched mark, or a missing
+row at a nonzero cursor means an old copy, even while closed. Relay
+revokes both agent keys, advances its event cursor to at least `seen`,
+and records an `old_state` closure above that cursor. The stored stop
+number stays the same.
 
 To recover, send a signed stop with a number above both Relay's stored
 number and the highest stop number that exposed the old copy. Then
-perform the local start and issue new agent keys. The hub can use its
-existing `seen` when renewing the lease.
+perform the local start and issue new agent keys. After a start or
+`old_state`, read the event stream before leasing again. Page from
+the saved cursor and use the newest row and mark received. If a
+read returns no newer row, retain the saved cursor and mark.
 
 A question send supplies its approval envelope as `approval`. Use
 `action=send-question` and `to=grok`. Use the current talk, the stored
@@ -175,9 +183,9 @@ during that window. Keep the document protected by the TLS connection
 that carries it. The response includes `state`, `stop`, `highest`,
 `lease_end` (null when no lease is present), `rows` and `refused`.
 Pass `after=0` to read from the start.
-To continue, pass the last row received. Rows have `row`, `time`, and
-`event` and are in ascending row order. Events are `message`,
-`fetched`, `confirmed`, `closed` and `stopped`.
+To continue, pass the last row received. Rows have `row`, `time`,
+`mark` and `event` and are in ascending row order. Events are `message`, `fetched`, `confirmed`, `closed`, `stopped`
+and `key`. A `key` event contains `agent` and `serial`.
 Message rows contain the body and its canonical hash. Question rows
 include the question class and resolved text, with table and item for a
 list question. A page is limited
@@ -208,8 +216,10 @@ Agent actions check the key, state, lease, clock, and message order in
 the same SQLite write transaction as their effects. SQLite uses WAL and
 full synchronization. The storage directory is mode 700 and its files
 are mode 600. Raw text is retained for seven days and IDs, hashes,
-timestamps, and rows for 90 days. Relay refuses new sends at the database
-send limit and keeps capacity for administrative writes. If the
+timestamps, and rows for 90 days. Relay keeps its highest row after
+90 days so a quiet relay can still be leased. A hub that leases with
+the mark of a pruned row triggers `old_state`. Relay refuses new
+sends at the database send limit and keeps capacity for administrative writes. If the
 SQLite file reaches its page limit, Relay records the latest emergency
 closure in its reserved state row so a stop can still take effect.
 Each agent key is limited to 10 tool actions in 60 seconds and 300 in

@@ -21,6 +21,7 @@ use crate::{
 };
 
 const DAY: i64 = 86_400;
+const MAX_LEASE_GAP: i64 = 1_000_000;
 const READ_BYTES: usize = 200_000;
 const CONTROL_PAGES: i64 = 8;
 const DELIVERY_NOTE: &str =
@@ -146,7 +147,7 @@ const SCHEMA: &str = "
       open INTEGER NOT NULL, stop INTEGER NOT NULL,
       lease_end INTEGER NOT NULL,
       key_serial INTEGER NOT NULL, stopped_at INTEGER NOT NULL DEFAULT 0,
-      control_row INTEGER, control_time INTEGER, control_data TEXT,
+      control_row INTEGER, control_time INTEGER, control_data TEXT, control_mark TEXT,
       recovery_stop INTEGER NOT NULL DEFAULT 0
     );
     INSERT OR IGNORE INTO state(singleton,open,stop,lease_end,key_serial) VALUES(1,0,1,0,0);
@@ -172,7 +173,7 @@ const SCHEMA: &str = "
     );
     CREATE TABLE IF NOT EXISTS audit (
       row INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL,
-      data TEXT NOT NULL, message TEXT
+      data TEXT NOT NULL, message TEXT, mark TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS audit_time ON audit(time);
 ";
@@ -287,7 +288,16 @@ impl Relay {
             "REPLACE INTO keys(agent,digest,serial) VALUES(?1,?2,?3)",
             params![agent.name(), hash(&key), serial],
         )?;
+        self.audit(
+            &tx,
+            self.now(),
+            json!({"event":"key","agent":agent.name(),"serial":serial}),
+            None,
+        )?;
+        (self.hooks.point)("write_key_row");
+        (self.hooks.point)("before_commit");
         tx.commit()?;
+        (self.hooks.point)("after_commit");
         Ok(key)
     }
 
@@ -394,10 +404,24 @@ impl Relay {
             || issued > now.saturating_add(30)
             || until <= now
             || !(1..=120).contains(&until.saturating_sub(issued))
+            || seen > state.highest.saturating_add(MAX_LEASE_GAP)
+            || stop > state.stop.saturating_add(MAX_LEASE_GAP)
         {
             return Err(Error::Lease);
         }
-        if seen > state.highest || stop > state.stop {
+        let known_mark: Option<String> = if seen == 0 {
+            None
+        } else {
+            tx.query_row(
+                "SELECT mark FROM audit WHERE row=?1
+                 UNION ALL SELECT control_mark FROM state WHERE control_row=?1",
+                [seen],
+                |row| row.get(0),
+            )
+            .optional()?
+        };
+        let missing_or_changed = seen != 0 && known_mark.as_deref() != Some(doc.get("mark"));
+        if seen > state.highest || stop > state.stop || missing_or_changed {
             let recovery_stop = state.recovery_stop.max(stop).max(state.stop);
             if seen > state.highest || recovery_stop > state.recovery_stop || state.open {
                 tx.execute(
@@ -448,24 +472,31 @@ impl Relay {
         }
         let mut connection = self.connection()?;
         let tx = connection.transaction()?;
-        let mut answer = State::load(&tx)?.reply();
+        let state = State::load(&tx)?;
+        let mut answer = state.reply();
         answer["refused"] = json!(self.refusals.totals(&tx, now)?);
         let mut bytes = serde_json::to_vec(&answer)?.len() + b",\"rows\":[]".len();
         let mut rows = Vec::new();
         {
             let mut query = tx.prepare(
-                "SELECT a.row,a.time,a.data,CASE WHEN m.time>?2 THEN m.body END
+                "SELECT a.row,a.time,a.data,CASE WHEN m.time>?2 THEN m.body END,a.mark
                    FROM audit a LEFT JOIN messages m ON a.message=m.id
-                   WHERE a.row>?1 AND a.time>?3
-                 UNION ALL SELECT control_row,control_time,control_data,NULL
-                   FROM state WHERE control_row>?1 AND control_time>?3 ORDER BY 1",
+                   WHERE a.row>?1 AND (a.time>?3 OR a.row=?4)
+                 UNION ALL SELECT control_row,control_time,control_data,NULL,control_mark
+                   FROM state WHERE control_row>?1 AND (control_time>?3 OR control_row=?4)
+                   ORDER BY 1",
             )?;
-            let mut result =
-                query.query(params![doc.number("after")?, now - 7 * DAY, now - 90 * DAY])?;
+            let mut result = query.query(params![
+                doc.number("after")?,
+                now - 7 * DAY,
+                now - 90 * DAY,
+                state.highest
+            ])?;
             while let Some(row) = result.next()? {
                 let mut data: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
                 data["row"] = json!(row.get::<_, i64>(0)?);
                 data["time"] = json!(row.get::<_, i64>(1)?);
+                data["mark"] = json!(row.get::<_, String>(4)?);
                 if data["event"] == "message" {
                     data["body"] = row
                         .get::<_, Option<String>>(3)?
@@ -547,12 +578,12 @@ impl Relay {
             tx.execute("INSERT INTO messages(id,kind,agent,time,hash,body,posts) VALUES(?1,?2,?3,?4,?5,?6,?7)",
                 params![id,kind,agent.name(),now,digest,message.body,message.posts as i64])?;
             (self.hooks.point)("write_message");
-            audit(tx, now, json!({"event":"message","id":id,"kind":kind,"from":agent.name(),"hash":digest}), Some(&id))?;
+            self.audit(tx, now, json!({"event":"message","id":id,"kind":kind,"from":agent.name(),"hash":digest}), Some(&id))?;
             (self.hooks.point)("write_row");
             if form == Kind::Answer {
                 tx.execute("UPDATE deliveries SET confirmed=1 WHERE message=?1 AND sequence=(SELECT max(sequence) FROM deliveries WHERE message=?1)", [&question_id])?;
                 (self.hooks.point)("write_answer_delivery");
-                audit(tx, now, json!({"event":"confirmed","id":question_id,"by":"answer"}), None)?;
+                self.audit(tx, now, json!({"event":"confirmed","id":question_id,"by":"answer"}), None)?;
                 (self.hooks.point)("write_answer_row");
             }
             Ok(accepted())
@@ -635,7 +666,7 @@ impl Relay {
             tx.execute("INSERT INTO deliveries(delivery,message,sequence,until) VALUES(?1,?2,?3,?4)",
                 params![delivery,id,sequence+1,now+600])?;
             (self.hooks.point)("write_delivery");
-            audit(tx, now, json!({"event":"fetched","id":id,"by":agent.name(),"delivery":delivery}), None)?;
+            self.audit(tx, now, json!({"event":"fetched","id":id,"by":agent.name(),"delivery":delivery}), None)?;
             (self.hooks.point)("write_row");
             let stored: Value = serde_json::from_str(&body)?;
             let body = if kind == "question" {
@@ -683,14 +714,14 @@ impl Relay {
                 }
                 tx.execute("INSERT INTO closed_talks(talk,time) VALUES(?1,?2)", params![talk.id,now])?;
                 (self.hooks.point)("write_close");
-                audit(tx, now, json!({"event":"closed","talk":talk.id,"reason":"asker"}), None)?;
+                self.audit(tx, now, json!({"event":"closed","talk":talk.id,"reason":"asker"}), None)?;
                 (self.hooks.point)("write_close_row");
             }
             tx.execute("UPDATE deliveries SET confirmed=1,closed=?1 WHERE delivery=?2", params![close,delivery])?;
             (self.hooks.point)("write_ack_delivery");
             tx.execute("UPDATE messages SET confirmed=1 WHERE id=?1", [&id])?;
             (self.hooks.point)("write_ack_message");
-            audit(tx, now, json!({"event":"confirmed","id":id,"by":agent.name(),"delivery":delivery}), None)?;
+            self.audit(tx, now, json!({"event":"confirmed","id":id,"by":agent.name(),"delivery":delivery}), None)?;
             (self.hooks.point)("write_row");
             Ok(json!({"status":"confirmed","closed":close}))
         })
@@ -742,6 +773,31 @@ impl Relay {
         result
     }
 
+    fn event_mark(&self) -> Result<String, Error> {
+        let mut bytes = [0; 16];
+        (self.hooks.random)(&mut bytes)?;
+        Ok(B64.encode(bytes))
+    }
+
+    fn audit(
+        &self,
+        tx: &Transaction<'_>,
+        now: i64,
+        data: Value,
+        message: Option<&str>,
+    ) -> Result<(), Error> {
+        tx.execute(
+            "INSERT INTO audit(time,data,message,mark) VALUES(?1,?2,?3,?4)",
+            params![
+                now,
+                serde_json::to_string(&data)?,
+                message,
+                self.event_mark()?
+            ],
+        )?;
+        Ok(())
+    }
+
     fn control_event(
         &self,
         tx: &Transaction<'_>,
@@ -754,14 +810,14 @@ impl Relay {
             // State and the sequence already have space when the audit B-tree cannot grow.
             let row = highest.checked_add(1).ok_or(Error::Internal)?;
             tx.execute(
-                "UPDATE state SET control_row=?1,control_time=?2,control_data=?3",
-                params![row, now, serde_json::to_string(&data)?],
+                "UPDATE state SET control_row=?1,control_time=?2,control_data=?3,control_mark=?4",
+                params![row, now, serde_json::to_string(&data)?, self.event_mark()?],
             )?;
             (self.hooks.point)("write_emergency_state");
             advance_sequence(tx, row)?;
             (self.hooks.point)("write_emergency_sequence");
         } else {
-            audit(tx, now, data, None)?;
+            self.audit(tx, now, data, None)?;
         }
         (self.hooks.point)("write_control_row");
         Ok(())
@@ -820,14 +876,6 @@ fn use_nonce(tx: &Transaction<'_>, scope: &str, nonce: &str, until: i64) -> Resu
     )? == 1)
 }
 
-fn audit(tx: &Transaction<'_>, now: i64, data: Value, message: Option<&str>) -> Result<(), Error> {
-    tx.execute(
-        "INSERT INTO audit(time,data,message) VALUES(?1,?2,?3)",
-        params![now, serde_json::to_string(&data)?, message],
-    )?;
-    Ok(())
-}
-
 fn sqlite_full(error: &Error) -> bool {
     matches!(error, Error::Storage(rusqlite::Error::SqliteFailure(code, _))
         if code.code == rusqlite::ErrorCode::DiskFull)
@@ -857,7 +905,15 @@ fn prune(tx: &Transaction<'_>, now: i64) -> Result<(), Error> {
     let old = now - 90 * DAY;
     tx.execute("DELETE FROM closed_talks WHERE time<=?1", [old])?;
     tx.execute("DELETE FROM messages WHERE time<=?1", [old])?;
-    tx.execute("DELETE FROM audit WHERE time<=?1", [old])?;
-    tx.execute("UPDATE state SET control_row=NULL,control_time=NULL,control_data=NULL WHERE control_time<=?1", [old])?;
+    let highest = State::load(tx)?.highest;
+    tx.execute(
+        "DELETE FROM audit WHERE time<=?1 AND row<>?2",
+        params![old, highest],
+    )?;
+    tx.execute(
+        "UPDATE state SET control_row=NULL,control_time=NULL,control_data=NULL,control_mark=NULL
+                WHERE control_time<=?1 AND control_row<>?2",
+        params![old, highest],
+    )?;
     Ok(())
 }

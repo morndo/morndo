@@ -480,9 +480,8 @@ fn restored_copy_cannot_hide_behind_refusals_and_recovers_at_the_hub_cursor() {
     let core = relay(&path, settings(), &t.time, |_| {});
     core.send(&t.grok, "report", report(), None).unwrap();
     core.fetch(&t.asker).unwrap();
-    let seen = core.read(&read(0, AM)).unwrap()["highest"]
-        .as_i64()
-        .unwrap();
+    let copy = core.read(&read(0, AM)).unwrap();
+    let seen = copy["highest"].as_i64().unwrap();
     drop(core);
     fs::write(path.join("relay.sqlite3"), backup).unwrap();
     let core = relay_with_seed(&path, settings(), &t.time, 80, |_| {});
@@ -492,7 +491,10 @@ fn restored_copy_cannot_hide_behind_refusals_and_recovers_at_the_hub_cursor() {
             "direction",
         );
     }
-    refused(core.lease(&lease(1, seen, AM, 120)), "old_state");
+    refused(
+        core.lease(&lease_from_row(1, latest(&copy), AM, 120)),
+        "old_state",
+    );
     let repaired = core.read(&read(seen, AM)).unwrap();
     assert_eq!(repaired["rows"].as_array().unwrap().len(), 1);
     assert_eq!(repaired["rows"][0]["row"], seen + 1);
@@ -507,7 +509,9 @@ fn restored_copy_cannot_hide_behind_refusals_and_recovers_at_the_hub_cursor() {
     let key = core.rotate(morndo_relay::Agent::Grok).unwrap();
     assert_ne!(key, t.grok);
     refused(core.fetch(&t.grok), "unauthorized");
-    core.lease(&lease(2, seen, AM, 120)).unwrap();
+    let recovered = core.read(&read(seen, AM)).unwrap();
+    core.lease(&lease_from_row(2, latest(&recovered), AM, 120))
+        .unwrap();
     assert_eq!(
         core.send(&key, "report", report(), None).unwrap()["status"],
         "accepted"
@@ -517,7 +521,7 @@ fn restored_copy_cannot_hide_behind_refusals_and_recovers_at_the_hub_cursor() {
             .as_array()
             .unwrap()
             .len(),
-        3
+        4
     );
 }
 
@@ -525,10 +529,11 @@ fn restored_copy_cannot_hide_behind_refusals_and_recovers_at_the_hub_cursor() {
 fn higher_seen_or_stop_detects_an_old_copy_even_while_closed() {
     for (number, seen) in [(1, 21), (4, 0)] {
         let t = Talk::with(settings(), false);
+        let highest = t.rows()["highest"].as_i64().unwrap();
         refused(t.relay.lease(&lease(number, seen, AM + 31, 120)), "lease");
         refused(t.relay.lease(&lease(number, seen, AM, 120)), "old_state");
         assert_eq!(t.rows()["stop"], 1);
-        assert_eq!(t.rows()["highest"], seen + 1);
+        assert_eq!(t.rows()["highest"], highest.max(seen) + 1);
         refused(t.relay.fetch(&t.grok), "unauthorized");
         refused(t.relay.fetch(&t.asker), "unauthorized");
         let floor = number.max(1);
@@ -536,7 +541,9 @@ fn higher_seen_or_stop_detects_an_old_copy_even_while_closed() {
         refused(t.relay.start(&start(floor, AM), true), "start");
         t.relay.stop(&stop(floor + 1, AM)).unwrap();
         t.relay.start(&start(floor + 1, AM), true).unwrap();
-        t.relay.lease(&lease(floor + 1, seen, AM, 120)).unwrap();
+        t.relay
+            .lease(&lease_from_row(floor + 1, latest(&t.rows()), AM, 120))
+            .unwrap();
     }
 }
 
@@ -690,6 +697,7 @@ proptest! {
 #[test]
 fn counters_are_per_key_and_refusals_are_coalesced() {
     let t = Talk::new();
+    let before = t.rows();
     for _ in 0..10 {
         assert_eq!(t.relay.fetch(&t.grok).unwrap()["message"], Value::Null);
     }
@@ -699,10 +707,10 @@ fn counters_are_per_key_and_refusals_are_coalesced() {
     assert_eq!(t.relay.fetch(&t.asker).unwrap()["message"], Value::Null);
     let page = t.rows();
     assert_eq!(
-        page["highest"], 0,
+        page["highest"], before["highest"],
         "refusals must never advance the event cursor"
     );
-    assert_eq!(page["rows"], json!([]));
+    assert_eq!(page["rows"], before["rows"]);
     let rows = page["refused"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(

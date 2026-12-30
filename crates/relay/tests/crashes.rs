@@ -149,8 +149,8 @@ fn run_crashes(case: &str, points: &[&str], page_limit: bool) {
         for size in [3500, 100, 1] {
             while db
                 .execute(
-                    "INSERT INTO audit(time,data) VALUES(?1,printf('%0*d',?2,0))",
-                    rusqlite::params![AM, size],
+                    "INSERT INTO audit(time,data,mark) VALUES(?1,printf('%0*d',?2,0),?3)",
+                    rusqlite::params![AM, size, nonce(50)],
                 )
                 .is_ok()
             {}

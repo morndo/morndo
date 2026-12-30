@@ -44,13 +44,37 @@ pub fn start(n: i64, now: i64) -> Envelope {
 }
 
 pub fn lease(n: i64, seen: i64, now: i64, duration: i64) -> Envelope {
+    lease_with_mark(
+        n,
+        seen,
+        &nonce(if seen == 0 { 0 } else { 253 }),
+        now,
+        duration,
+    )
+}
+
+pub fn lease_with_mark(n: i64, seen: i64, mark: &str, now: i64, duration: i64) -> Envelope {
     signed(
         format!(
-            "relay-lease/1\nstop={n}\nseen={seen}\nissued={now}\nuntil={}\n",
+            "relay-lease/1\nstop={n}\nseen={seen}\nmark={mark}\nissued={now}\nuntil={}\n",
             now + duration
         ),
         1,
     )
+}
+
+pub fn lease_from_row(n: i64, row: &Value, now: i64, duration: i64) -> Envelope {
+    lease_with_mark(
+        n,
+        row["row"].as_i64().unwrap(),
+        row["mark"].as_str().unwrap(),
+        now,
+        duration,
+    )
+}
+
+pub fn latest(page: &Value) -> &Value {
+    page["rows"].as_array().unwrap().last().unwrap()
 }
 
 pub fn stop(n: i64, now: i64) -> Envelope {
@@ -168,7 +192,10 @@ impl Talk {
         let asker = relay.rotate(Agent::Asker).expect("issue asker key");
         if open {
             relay.start(&start(1, AM), true).expect("start locally");
-            relay.lease(&lease(1, 0, AM, 120)).expect("grant lease");
+            let copy = relay.read(&read(0, AM)).unwrap();
+            relay
+                .lease(&lease_from_row(1, latest(&copy), AM, 120))
+                .expect("grant lease");
         }
         Self {
             dir,
@@ -203,7 +230,7 @@ impl Talk {
     pub fn advance(&self, seconds: i64) {
         let now = self.time.fetch_add(seconds, SeqCst) + seconds;
         self.relay
-            .lease(&lease(1, 0, now, 120))
+            .lease(&lease_from_row(1, latest(&self.rows()), now, 120))
             .expect("renew lease");
     }
 

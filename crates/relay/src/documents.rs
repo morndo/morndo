@@ -46,7 +46,7 @@ pub(crate) fn parse<'a>(
     kind: &str,
 ) -> Result<Document<'a>, Error> {
     let fields: &'static [&'static str] = match kind {
-        LEASE => &["stop", "seen", "issued", "until"],
+        LEASE => &["stop", "seen", "mark", "issued", "until"],
         READ => &["after", "issued", "nonce"],
         APPROVE => &[
             "action",
@@ -91,6 +91,8 @@ pub(crate) fn parse<'a>(
         }
         let valid = match field {
             "nonce" => decode::<16>(value).is_some(),
+            "mark" => decode::<16>(value)
+                .is_some_and(|mark| values.last().copied() != Some("0") || mark == [0; 16]),
             "text" => B64.decode(value).ok().is_some_and(|bytes| {
                 B64.encode(&bytes) == value && std::str::from_utf8(&bytes).is_ok()
             }),

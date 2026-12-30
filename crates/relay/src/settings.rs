@@ -28,7 +28,7 @@ impl Default for Settings {
             database_bytes: 64 * 1024 * 1024,
             work_key: String::new(),
             stop_key: String::new(),
-            listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+            listen: SocketAddr::from(([127, 0, 0, 1], 8765)),
             allowed_hosts: vec!["127.0.0.1".into()],
         }
     }

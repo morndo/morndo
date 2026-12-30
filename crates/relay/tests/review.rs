@@ -3,22 +3,14 @@ mod common;
 use std::{fs, sync::atomic::Ordering::SeqCst};
 
 use common::*;
-use morndo_relay::{Agent, Envelope, Error};
-use serde_json::{Value, json};
+use morndo_relay::{Agent, Error};
+use serde_json::Value;
 
 const DAY: i64 = 86_400;
 const GAP: i64 = 1_000_000;
 
 fn refused<T: std::fmt::Debug>(result: Result<T, Error>, code: &str) {
     assert_eq!(result.expect_err("call must be refused").code(), code);
-}
-
-fn cursor_lease(stop: i64, row: &Value, now: i64) -> Envelope {
-    lease(stop, row["row"].as_i64().unwrap(), now, 120)
-}
-
-fn latest(page: &Value) -> &Value {
-    page["rows"].as_array().unwrap().last().unwrap()
 }
 
 fn restore_snapshot(t: &Talk) -> Vec<u8> {
@@ -39,11 +31,10 @@ fn a_stop_on_a_restored_copy_cannot_replace_the_hubs_row() {
     let core = relay_with_seed(&path, settings(), &t.time, 80, |_| {});
     core.stop(&stop(2, AM)).unwrap();
     core.start(&start(2, AM), true).unwrap();
-    assert_eq!(
-        latest(&core.read(&read(0, AM)).unwrap())["row"],
-        seen["row"]
-    );
-    refused(core.lease(&cursor_lease(2, &seen, AM)), "old_state");
+    let copy = core.read(&read(0, AM)).unwrap();
+    assert_eq!(latest(&copy)["row"], seen["row"]);
+    assert_ne!(latest(&copy)["mark"], seen["mark"]);
+    refused(core.lease(&lease_from_row(2, &seen, AM, 120)), "old_state");
     refused(core.fetch(&t.grok), "unauthorized");
     refused(core.fetch(&t.asker), "unauthorized");
 }
@@ -61,7 +52,7 @@ fn a_copy_from_before_a_rotation_cannot_restore_the_replaced_key() {
     drop(t.relay);
     fs::write(path.join("relay.sqlite3"), backup).unwrap();
     let core = relay_with_seed(&path, settings(), &t.time, 80, |_| {});
-    refused(core.lease(&cursor_lease(1, &seen, AM)), "old_state");
+    refused(core.lease(&lease_from_row(1, &seen, AM, 120)), "old_state");
     refused(core.fetch(&t.grok), "unauthorized");
     refused(core.fetch(&t.asker), "unauthorized");
     assert_eq!(seen["event"], "key");
@@ -85,7 +76,7 @@ fn a_quiet_relay_keeps_its_latest_row_after_ninety_days() {
     assert_eq!(latest(&current)["mark"], seen["mark"]);
     assert_eq!(latest(&current)["body"], Value::Null);
     assert_eq!(
-        t.relay.lease(&cursor_lease(1, &seen, now)).unwrap()["lease_end"],
+        t.relay.lease(&lease_from_row(1, &seen, now, 120)).unwrap()["lease_end"],
         now + 120
     );
 }
@@ -99,7 +90,10 @@ fn a_lease_for_a_pruned_intermediate_row_detects_an_old_copy() {
     let now = AM + 91 * DAY;
     t.time.store(now, SeqCst);
     t.relay.maintain().unwrap();
-    refused(t.relay.lease(&cursor_lease(1, &seen, now)), "old_state");
+    refused(
+        t.relay.lease(&lease_from_row(1, &seen, now, 120)),
+        "old_state",
+    );
     refused(t.relay.fetch(&t.grok), "unauthorized");
     refused(t.relay.fetch(&t.asker), "unauthorized");
 }

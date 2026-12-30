@@ -32,6 +32,20 @@ fn vectors() -> Value {
                         wire.replacen(first, &format!("{field} = {value}"), 1),
                     ),
                 ];
+                if kind == "relay-lease/1" {
+                    let mark = nonce(0);
+                    problems.extend([
+                        ("missing_mark", wire.replace(&format!("mark={mark}\n"), "")),
+                        (
+                            "padded_mark",
+                            wire.replace(&format!("mark={mark}"), &format!("mark={mark}=")),
+                        ),
+                        (
+                            "initial_cursor_nonzero_mark",
+                            wire.replace(&format!("mark={mark}"), &format!("mark={}", nonce(1))),
+                        ),
+                    ]);
+                }
                 lines.swap(1, 2);
                 problems.push(("wrong_order", format!("{}\n", lines.join("\n"))));
                 let mut broken: Vec<_> = problems.into_iter().map(|(reason, wire)| {

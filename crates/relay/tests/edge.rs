@@ -125,8 +125,11 @@ impl Edge {
 
     async fn advance(&self, seconds: i64) {
         let now = self.now.fetch_add(seconds, SeqCst) + seconds;
+        let copy = self.hub("/v1/read", read(0, now)).await.json();
         assert_eq!(
-            self.hub("/v1/lease", lease(1, 0, now, 120)).await.status,
+            self.hub("/v1/lease", lease_from_row(1, latest(&copy), now, 120))
+                .await
+                .status,
             200
         );
     }
@@ -597,6 +600,15 @@ async fn signed_stop_still_works_at_the_sqlite_page_limit() {
         .pragma_query_value(None, "page_count", |row| row.get(0))
         .unwrap();
     assert_eq!(pages, 32);
+    let emergency = latest(&copy);
+    assert_eq!(emergency["mark"].as_str().unwrap().len(), 22);
+    edge.core.start(&start(99, AM), true).unwrap();
+    assert_eq!(
+        edge.hub("/v1/lease", lease_from_row(99, emergency, AM, 120))
+            .await
+            .status,
+        200
+    );
     let count: i64 = read_only
         .query_row("SELECT count(*) FROM audit", [], |row| row.get(0))
         .unwrap();
@@ -720,7 +732,7 @@ fn the_binary_shuts_down_on_sigterm() {
     std::fs::write(
         &conf,
         format!(
-            "database = {:?}\nwork_key = {:?}\nstop_key = {:?}\n",
+            "database = {:?}\nwork_key = {:?}\nstop_key = {:?}\nlisten = \"127.0.0.1:0\"\n",
             dir.path().join("relay").display().to_string(),
             key(1),
             key(2)
@@ -838,6 +850,7 @@ async fn invalid_hub_documents_and_strangers_only_write_on_maintenance() {
             .unwrap()
     };
     let baseline = data_version();
+    let before = edge.hub("/v1/read", read(0, AM)).await.json();
     assert_eq!(edge.request("POST", "/mcp", &[], TOOLS).await.status, 401);
     assert_eq!(data_version(), baseline, "a stranger wrote to SQLite");
     for (route, document) in [
@@ -856,8 +869,8 @@ async fn invalid_hub_documents_and_strangers_only_write_on_maintenance() {
         );
     }
     let snapshot = edge.hub("/v1/read", read(0, AM)).await.json();
-    assert_eq!(snapshot["highest"], 0);
-    assert_eq!(snapshot["rows"], json!([]));
+    assert_eq!(snapshot["highest"], before["highest"]);
+    assert_eq!(snapshot["rows"], before["rows"]);
     let counts = snapshot["refused"].as_array().unwrap();
     assert!(counts.contains(&json!({"who":"hub","hour":AM/3600,"count":3,"reason":"document"})));
     assert!(
@@ -887,6 +900,7 @@ async fn invalid_hub_documents_and_strangers_only_write_on_maintenance() {
 async fn malformed_tool_calls_and_refused_hub_documents_are_counted_by_hour() {
     let edge = Edge::new(true).await;
     let agent = StandIn::connect(&edge, &edge.grok, CURRENT).await;
+    let before = edge.hub("/v1/read", read(0, AM)).await.json();
     for hour in 0..4 {
         let now = AM + hour * 3600;
         edge.now.store(now, SeqCst);
@@ -902,7 +916,7 @@ async fn malformed_tool_calls_and_refused_hub_documents_are_counted_by_hour() {
         edge.core.maintain().unwrap();
     }
     let page = edge.hub("/v1/read", read(0, AM + 3 * 3600)).await.json();
-    assert_eq!(page["highest"], 0);
+    assert_eq!(page["highest"], before["highest"]);
     let expected: Vec<_> = (1..=3)
         .flat_map(|hour| {
             [("grok","invalid_call"),("hub","document")].map(move |(who,reason)| {
@@ -970,6 +984,7 @@ async fn read_lease_and_refusals_work_at_the_sqlite_page_limit() {
         true,
     )
     .await;
+    let before = edge.hub("/v1/read", read(0, AM)).await.json();
     let db = rusqlite::Connection::open(edge.database.join("relay.sqlite3")).unwrap();
     db.execute_batch("PRAGMA max_page_count=32; CREATE TABLE fixture_padding(value BLOB);")
         .unwrap();
@@ -988,7 +1003,7 @@ async fn read_lease_and_refusals_work_at_the_sqlite_page_limit() {
     );
     assert_eq!(edge.request("POST", "/mcp", &[], TOOLS).await.status, 401);
     let page = edge.hub("/v1/read", read(0, AM)).await.json();
-    assert_eq!(page["highest"], 0);
+    assert_eq!(page["highest"], before["highest"]);
     assert_eq!(page["lease_end"], AM + 121);
     assert_eq!(
         page["refused"],
