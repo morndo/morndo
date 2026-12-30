@@ -147,7 +147,7 @@ it("skips unsafe, oversize, malformed and unknown files and projects only bounde
 
 it("shares one scan across panes, skips old files and only opens changed files on a later scan", async () => {
   const elapsed = vi.spyOn(performance, "now");
-  const tick = performance.now();
+  const tick = Math.ceil(performance.now());
   elapsed.mockReturnValue(tick);
   start();
   tmux.tmux("new-window", "-d", "-t", "=main:", "-n", "sample-neighbor", "-c", repo, shell);
@@ -224,7 +224,7 @@ it("keeps each session's run on its own pane in a shared checkout", async () => 
 
 it("retries an unreadable or moving file on the next scan and keeps a stable parse failure cached", async () => {
   const elapsed = vi.spyOn(performance, "now");
-  const tick = performance.now();
+  const tick = Math.ceil(performance.now());
   elapsed.mockReturnValue(tick);
   start();
   const at = new Date(Date.now() + 5000);
