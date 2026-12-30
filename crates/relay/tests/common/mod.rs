@@ -238,3 +238,28 @@ impl Talk {
         self.relay.read(&read(0, self.now())).unwrap()
     }
 }
+
+pub fn fill_audit(path: &Path) -> i64 {
+    let db = rusqlite::Connection::open(path.join("relay.sqlite3")).unwrap();
+    db.execute_batch("PRAGMA max_page_count=32;").unwrap();
+    for size in [3500, 100, 1] {
+        while db
+            .execute(
+                "INSERT INTO audit(time,data,mark) VALUES(?1,printf('%0*d',?2,0),?3)",
+                rusqlite::params![AM, size, nonce(50)],
+            )
+            .is_ok()
+        {}
+    }
+    let pages: i64 = db
+        .pragma_query_value(None, "page_count", |row| row.get(0))
+        .unwrap();
+    assert_eq!(pages, 32);
+    assert_eq!(
+        db.pragma_query_value(None, "freelist_count", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    db.query_row("SELECT max(row) FROM audit", [], |row| row.get(0))
+        .unwrap()
+}

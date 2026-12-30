@@ -144,21 +144,7 @@ fn run_crashes(case: &str, points: &[&str], page_limit: bool) {
     drop(t.relay);
     let file = path.join("relay.sqlite3");
     if page_limit {
-        let db = rusqlite::Connection::open(&file).unwrap();
-        db.execute_batch("PRAGMA max_page_count=32;").unwrap();
-        for size in [3500, 100, 1] {
-            while db
-                .execute(
-                    "INSERT INTO audit(time,data,mark) VALUES(?1,printf('%0*d',?2,0),?3)",
-                    rusqlite::params![AM, size, nonce(50)],
-                )
-                .is_ok()
-            {}
-        }
-        let pages: i64 = db
-            .pragma_query_value(None, "page_count", |row| row.get(0))
-            .unwrap();
-        assert_eq!(pages, 32);
+        fill_audit(&path);
     }
     let baseline = fs::read(&file).unwrap();
     let before = snapshot(&path);
@@ -275,3 +261,18 @@ fn emergency_old_copy() {
 }
 
 crash_case!(rotate, "write_key_row");
+
+#[test]
+fn emergency_rotate_rolls_back_or_commits_the_key_and_event_together() {
+    run_crashes(
+        "rotate",
+        &[
+            "write_key_serial",
+            "write_key_digest",
+            "write_emergency_state",
+            "write_emergency_sequence",
+            "write_control_row",
+        ],
+        true,
+    );
+}
