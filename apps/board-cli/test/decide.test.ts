@@ -88,11 +88,84 @@ describe("filing", () => {
           out: () => {}, err: line => err.push(line),
         });
         expect(code).toBe(1);
-        expect(err).toEqual(["refused: use ny- followed by 1 to 29 letters, digits, - or _ (for example ny-742), or leave out ref"]);
+        expect(err).toEqual(["error bad_ref (ref): use the id of an item already on the manager's list, such as ny-742, or leave out the ref line"]);
       }
     }
     for (const ref of ["ny-1", "ny-A_-" + "b".repeat(26)]) {
       expect((await cli(["lint", "ask.md"], null, { files: { "ask.md": withRef(ref) } })).code).toBe(0);
+    }
+  });
+
+  for (const [command, ...args] of [["lint"], ["new"], ["new", "--dry"], ["restate", "d-1"]] as const) {
+    it(`${[command, ...args].join(" ")} reports the bad reference alongside the other blank fields`, async () => {
+      const blank = (await cli(["template"], null)).out;
+      const result = await cli([command, ...args, "blank.md"], manager, { files: { "blank.md": blank } });
+      expect(result.code).toBe(1);
+      const other = await cli(["lint", "blank.md"], null, { files: { "blank.md": blank.replace(/^ref: .*$/m, "") } });
+      expect(other.err).toContain("bad_due");
+      expect(other.err).toContain("empty_cell");
+      expect(result.err).toContain("error bad_ref (ref)");
+      expect(result.err.split("\n").filter(line => !line.includes("bad_ref")).join("\n")).toBe(other.err);
+    });
+  }
+
+  it("a malformed reference on restate keeps the earlier reference", async () => {
+    const filed = await cli(["new", "-"], manager);
+    const files = { "ask.md": example().replace("project: support", "project: support\nref: other") };
+    const result = await cli(["restate", filed.out, "ask.md"], manager, { files });
+    expect(result.code).toBe(1);
+    expect(result.err).toContain("earlier version");
+    expect(result.err).not.toContain("leave out");
+  });
+
+  it("explains not_open for each command against the hub", async () => {
+    const open = await cli(["new", "-"], manager);
+    const draft = await cli(["new", "-"], workers, { lane: "sprout" });
+    expect(open.code).toBe(0);
+    expect(draft.code).toBe(0);
+    const check = async (argv: string[], hint: string, token = manager) => {
+      const result = await cli(argv, token, { lane: "sprout" });
+      expect(result.code).toBe(1);
+      expect.soft(result.err, argv[0]).toContain(hint);
+    };
+    await check(["forward", open.out], "only forward a draft");
+    await check(["decline", open.out, "--why", "later"], "only decline a draft");
+    await check(["settle", draft.out], "an open request", workers);
+    expect((await cli(["withdraw", open.out, "--why", "cancelled"], manager)).code).toBe(0);
+    await check(["restate", open.out, "-"], "open request or a draft");
+    await check(["withdraw", open.out, "--why", "cancelled"], "open request or a draft");
+    await check(["settle", open.out], "an open request");
+  });
+
+  it("explains not_allowed for each command before and after forwarding", async () => {
+    const lane = { lane: "sprout" };
+    const draft = await cli(["new", "-"], workers, lane);
+    expect(draft.code).toBe(0);
+    const check = async (argv: string[], token: string, hint: string) => {
+      const result = await cli(argv, token, lane);
+      expect(result.code).toBe(1);
+      expect.soft(result.err, argv[0]).toContain(hint);
+    };
+    await check(["forward", draft.out], workers, "only the manager may forward");
+    await check(["decline", draft.out, "--why", "later"], workers, "only the manager may decline");
+    const actions = [["restate", draft.out, "-"], ["withdraw", draft.out, "--why", "later"], ["settle", draft.out]];
+    for (const args of actions) {
+      await check(args, manager, "only the lane that filed");
+    }
+    expect((await cli(["forward", draft.out], manager)).code).toBe(0);
+    for (const args of actions) {
+      await check(args, workers, "manager after forwarding");
+    }
+  });
+
+  it("prints the missing list warning on filing and forwarding", async () => {
+    const files = { "ask.md": example().replace("project: support", "project: support\nref: ny-742") };
+    const draft = await cli(["new", "ask.md"], workers, { lane: "sprout", files });
+    expect(draft.code).toBe(0);
+    const forwarded = await cli(["forward", draft.out], manager);
+    expect(forwarded.code).toBe(0);
+    for (const result of [draft, forwarded]) {
+      expect(result.err).toMatch(/warning .*ny-742.*manager's list.*ten minutes.*unless.*leave out.*ref/i);
     }
   });
 

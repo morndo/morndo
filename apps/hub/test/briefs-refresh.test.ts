@@ -42,6 +42,41 @@ const call = (method: string, path: string, body?: { markdown?: string }) => {
 const json = (r: Response) => r.json() as Promise<Record<string, unknown>>;
 
 describe("refreshing a ref the list does not have yet", () => {
+  it("warns for a missing ref and settles only that ask after ten minutes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "morndo-brief-ledger-"));
+    extras.push(dir);
+    const path = join(dir, "ledger.json");
+    writeFileSync(path, JSON.stringify({ needsYou: [], needsYouClosed: [] }));
+    await boot(path);
+    const filed = await call("POST", "/api/agent/decisions", { markdown: withRef("ny-405") });
+    expect(filed.status).toBe(201);
+    expect.soft((await json(filed)).warnings).toMatchObject([
+      { level: "warning", where: "ref", text: expect.stringMatching(/ny-405.*ten minutes.*unless.*leave out.*ref/i) },
+    ]);
+    const plain = await json(await call("POST", "/api/agent/decisions", { markdown: example() }));
+    expect(plain.warnings).toEqual([]);
+    const status = (id: string) => hub.escalations.board().items.find(item => item.id === id)?.status;
+    now += 10 * 60_000 - 1;
+    hub.escalations.poll();
+    expect(status("ny-405")).toBe("open");
+    now += 1;
+    hub.escalations.poll();
+    expect(status("ny-405")).toBe("settled");
+    expect(status(plain.id as string)).toBe("open");
+  });
+
+  it("skips the warning for a listed ref and an unreadable list", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "morndo-brief-ledger-"));
+    extras.push(dir);
+    const path = join(dir, "ledger.json");
+    writeFileSync(path, JSON.stringify({ needsYou: [{ id: "ny-406", kind: "tap", question: "How should triage work?" }], needsYouClosed: [] }));
+    await boot(path);
+    const file = (ref: string) => call("POST", "/api/agent/decisions", { markdown: withRef(ref) });
+    expect(await json(await file("ny-406"))).toMatchObject({ id: "ny-406", warnings: [] });
+    writeFileSync(path, "{");
+    expect(await json(await file("ny-407"))).toMatchObject({ id: "ny-407", warnings: [] });
+  });
+
   it("does not store the grace window's temporary settled status, so the ask reopens when the list has it", async () => {
     const dir = mkdtempSync(join(tmpdir(), "morndo-brief-ledger-"));
     extras.push(dir);
