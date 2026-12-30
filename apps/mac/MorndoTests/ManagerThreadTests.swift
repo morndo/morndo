@@ -106,7 +106,9 @@ struct ManagerThreadTests {
         chat.open(.manager)
         await chat.load()
         await chat.loadEarlier()
-        hub.scriptGet("/threads/manager", thread([try message("overlap", "Overlap", second: 2), try message("latest", "Latest", second: 3)]))
+        var refreshed = thread([try message("overlap", "Overlap", second: 2), try message("latest", "Latest", second: 3)])
+        refreshed["nextCursor"] = "before-overlap"
+        hub.scriptGet("/threads/manager", refreshed)
         await chat.load()
         #expect(chat.messages.map(\.text) == ["Earlier", "Middle", "Overlap", "Latest"])
     }
@@ -126,8 +128,8 @@ struct ManagerThreadTests {
         #expect(timeline.map(\.id) == ["old-note", "waiting-orchard", "new-reply"])
     }
 
-    private func page(_ range: ClosedRange<Int>, cursor: String? = nil, withNotes: Bool = false) throws -> [String: Any] {
-        let start = Date(timeIntervalSince1970: 1_767_260_000)
+    private func page(_ range: ClosedRange<Int>, cursor: String? = nil, withNotes: Bool = false, daysAgo: Int = 0) throws -> [String: Any] {
+        let start = Date(timeIntervalSince1970: 1_767_260_000 - Double(daysAgo) * 86_400)
         let formatter = ISO8601DateFormatter()
         let rows = try range.map { n in
             var row = try message("orchard-\(n)", "Gate \(n)")
@@ -283,5 +285,106 @@ struct ManagerThreadTests {
         let echo = LaneTranscript.Entry(id: "orchard-echo", kind: .user, text: "Check the gate.", by: "owner")
         let confirmed = LaneModel.withManagerSends([entry, echo], messages: [send], me: "owner", locallySent: sends.local)
         #expect(confirmed.map(\.id) == ["answer", "orchard-send"])
+    }
+
+    private func withOldFailedSend(_ page: [String: Any]) throws -> [String: Any] {
+        var failed = try message("spruce-failed", "Check the north gate.")
+        failed["at"] = "2025-12-29T09:41:00.000Z"
+        failed["delivery"] = ["state": "failed", "at": NSNull(), "reason": "The window was closed.", "echoId": NSNull()]
+        var result = page
+        result["messages"] = [failed] + (page["messages"] as? [[String: Any]] ?? [])
+        return result
+    }
+
+    @Test(arguments: [false, true])
+    func paginationAdvancesPastAnOldFailedSend(refreshBetweenReads: Bool) async throws {
+        let hub = MockHub()
+        let chat = ChatModel(hub: hub)
+        let newest = try withOldFailedSend(page(101...150, cursor: "A"))
+        hub.scriptGet("/threads/manager", newest)
+        hub.scriptGet("/threads/manager?cursor=A", try page(51...100, cursor: "B", daysAgo: 1))
+        hub.scriptGet("/threads/manager?cursor=B", try page(1...50, daysAgo: 2))
+        chat.open(.manager)
+        await chat.load()
+        #expect(chat.messages.first?.id.rawValue == "spruce-failed")
+        #expect(chat.nextCursor == "A")
+
+        await chat.loadEarlier()
+        if refreshBetweenReads { await chat.load() }
+        #expect(chat.messages.first?.id.rawValue == "spruce-failed")
+        #expect(chat.nextCursor == "B")
+        await chat.loadEarlier()
+
+        #expect(hub.reads.filter { $0.contains("?cursor=") } == [
+            "/threads/manager?cursor=A", "/threads/manager?cursor=B",
+        ])
+        #expect(chat.messages.count == 151)
+        #expect(chat.nextCursor == nil)
+    }
+
+    @Test func trimmingSelectsTheOldestRetainedPageDespiteAnOldFailedSend() async throws {
+        let hub = MockHub()
+        let chat = ChatModel(hub: hub)
+        let url = "/threads/manager"
+        hub.scriptGet(url, try withOldFailedSend(page(1...50, cursor: "A")))
+        chat.open(.manager)
+        chat.setNearBottom(false)
+        await chat.load()
+
+        for lower in stride(from: 50, through: 500, by: 50) {
+            hub.scriptGet(url, try withOldFailedSend(page(lower...(lower + 50), cursor: "before-\(lower)")))
+            await chat.load()
+        }
+        #expect(chat.messages.count == 551)
+        chat.setNearBottom(true)
+        #expect(chat.messages.count == 451)
+        #expect(chat.messages.first?.id.rawValue == "orchard-100")
+        #expect(chat.nextCursor == "before-100")
+
+        await chat.load()
+        #expect(chat.messages.first?.id.rawValue == "spruce-failed")
+        #expect(chat.nextCursor == "before-100")
+        hub.scriptGet(url + "?cursor=before-100", try page(50...99, cursor: "before-50"))
+        hub.scriptGet(url + "?cursor=before-50", try page(1...49))
+        chat.setNearBottom(false)
+        await chat.loadEarlier()
+        #expect(chat.nextCursor == "before-50")
+        await chat.loadEarlier()
+        #expect(hub.reads.filter { $0.contains("?cursor=") } == [
+            url + "?cursor=before-100", url + "?cursor=before-50",
+        ])
+        #expect(chat.nextCursor == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func aCompleteNewestPageDropsRowsTheHubRemoved(inManager: Bool) async throws {
+        let hub = MockHub()
+        let chat = ChatModel(hub: hub)
+        let place: Page = inManager ? .manager : .topic("spruce")
+        let path = "/threads/\(place.chatPlace.threadId.rawValue)"
+        let kept = try message("still-there", "The gate is ready.", second: 2)
+        var removed = try message("gone", inManager ? "Check the gate." : "Check the path.", second: 1)
+        if inManager {
+            removed["delivery"] = ["state": "waiting", "at": NSNull(), "reason": NSNull(), "echoId": NSNull()]
+        }
+        var initial = thread([removed, kept])
+        initial["id"] = place.chatPlace.threadId.rawValue
+        initial["nextCursor"] = "older"
+        hub.scriptGet(path, initial)
+        chat.open(place)
+        await chat.load()
+
+        var whole = thread([kept])
+        whole["id"] = place.chatPlace.threadId.rawValue
+        if inManager {
+            var joined = try message("orchard-echo", "Check the gate.", second: 3)
+            joined["delivery"] = ["state": "arrived", "at": "2026-01-01T09:41:03.000Z", "reason": NSNull(), "echoId": "orchard-echo"]
+            whole["messages"] = [kept, joined]
+        }
+        hub.scriptGet(path, whole)
+        await chat.load()
+
+        #expect(chat.messages.map(\.id.rawValue) == (inManager ? ["still-there", "orchard-echo"] : ["still-there"]))
+        #expect(chat.nextCursor == nil)
     }
 }
