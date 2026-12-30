@@ -69,6 +69,14 @@ const states = [
   ],
   ["damaged", { ...base, talks: [{ talk, report: { time, unreadable: true } }] }, "Unreadable"],
   ["review", base, "Send"],
+  ["approved", { ...base, talks: [{ ...waiting, pending: { ...pending, state: "approved" } }] }, "Approved until"],
+  ["fetched", { ...base, talks: [{ talk, report, question: full.question }] }, "Waiting for the answer"],
+  ["rated", { ...base, talks: [{ ...full, useful: true }] }, "Not useful"],
+  [
+    "closed",
+    { ...base, talks: [{ ...waiting, pending: { ...pending, state: "dropped", reason: "owner" } }] },
+    "Question dropped",
+  ],
   ["answered", { ...base, talks: [full, older] }, "Not useful"],
 ] as const;
 async function fixture(state: unknown) {
@@ -103,19 +111,28 @@ test.each(["Send", "Drop"])("foreign bytes stay inside their frame and %s commit
     const send = page.getByRole("button", { name: label, exact: true });
     await send.waitFor();
     expect(await page.locator("img,iframe,textarea,input").count()).toBe(0);
+    expect(await page.locator("[contenteditable]").count()).toBe(0);
     const frame = page.getByRole("region", { name: "Report from Grok", exact: true });
     expect(await frame.innerText()).toContain("<img");
-    expect(await frame.innerText()).not.toMatch(/[\u202e\u001b\u200b]/);
+    for (const cp of [0x202e, 0x1b, 0x200b]) {
+      expect(await frame.innerText()).not.toContain(String.fromCodePoint(cp));
+      expect(await frame.innerText()).toContain("U+" + cp.toString(16).toUpperCase().padStart(4, "0"));
+    }
     const a = frame.getByRole("link", { name: link, exact: true });
     expect(await a.getAttribute("href")).toBe(link);
     expect(await a.getAttribute("rel")).toContain("noreferrer");
     expect(await a.getAttribute("target")).toBe("_blank");
     await page.getByText(text, { exact: true }).waitFor();
+    expect(await page.getByRole("region", { name: "Question from Asker" }).innerText()).toContain(post.words);
     await send.evaluate((button) => {
-      button.click();
-      button.click();
+      if (button instanceof HTMLButtonElement) {
+        button.click();
+        button.click();
+      }
     });
     await page.getByText("Question " + (label === "Send" ? "approved" : "dropped") + ".", { exact: true }).waitFor();
+    if (process.env.RELAY_CAPTURES)
+      await page.screenshot({ path: join(process.env.RELAY_CAPTURES, label.toLowerCase() + ".png"), fullPage: true });
     expect(posts).toEqual([{ op: "tap", body: { talk, hash, stop: 3, action: label === "Send" ? "send" : "drop" } }]);
   } finally {
     await page.close();
@@ -130,10 +147,63 @@ test("stop takes one press, history opens by keyboard and the mark goes home", a
     await page.getByRole("button", { name: "Useful", exact: true }).click();
     await page.getByRole("button", { name: "Stop everything", exact: true }).click();
     await page.getByText("Stopped at the hub.", { exact: true }).waitFor();
+    if (process.env.RELAY_CAPTURES)
+      await page.screenshot({ path: join(process.env.RELAY_CAPTURES, "history.png"), fullPage: true });
     expect(posts).toEqual([
       { op: "rate", body: { talk, useful: true } },
       { op: "stop", body: {} },
     ]);
+  } finally {
+    await page.close();
+  }
+});
+test("restart downloads a document only after a passkey check for this stop", async () => {
+  const { page, posts } = await fixture(stopped);
+  try {
+    await page.route("**/api/stepup/options", (route) =>
+      route.fulfill({
+        json: {
+          flowId: "flow-example",
+          options: { challenge: "AAAA", rpId: "127.0.0.1", allowCredentials: [], userVerification: "required" },
+        },
+      }),
+    );
+    await page.evaluate(() => {
+      const buf = () => Uint8Array.of(1, 2, 3).buffer;
+      const auth = navigator.credentials as unknown as { get: () => Promise<unknown> };
+      auth.get = async () => ({
+        id: "AQID",
+        rawId: buf(),
+        type: "public-key",
+        authenticatorAttachment: "platform",
+        getClientExtensionResults: () => ({}),
+        response: { authenticatorData: buf(), clientDataJSON: buf(), signature: buf(), userHandle: null },
+      });
+    });
+    const button = page.getByRole("button", { name: "Start again", exact: true });
+    await button.click();
+    await page.getByText("Download relay-start.json", { exact: true }).waitFor();
+    expect(posts.map((p) => p.op)).toEqual(["verify", "start"]);
+    expect(posts.at(-1)?.body).toEqual({ stop: 3 });
+    if (process.env.RELAY_CAPTURES)
+      await page.screenshot({ path: join(process.env.RELAY_CAPTURES, "start.png"), fullPage: true });
+  } finally {
+    await page.close();
+  }
+});
+test("an old page cannot retry a send after a conflict", async () => {
+  const { page } = await fixture(base);
+  try {
+    let count = 0;
+    await page.route("**/api/relay/tap", (route) => {
+      count++;
+      return route.fulfill({ status: 409, json: { error: "already_answered" } });
+    });
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.getByText("Already answered", { exact: false }).waitFor();
+    expect(count).toBe(1);
+    if (process.env.RELAY_CAPTURES)
+      await page.screenshot({ path: join(process.env.RELAY_CAPTURES, "conflict.png"), fullPage: true });
   } finally {
     await page.close();
   }

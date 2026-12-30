@@ -66,4 +66,3 @@ The manager's bearer token can POST to `/api/agent/relay/stop`.
 Owner sessions read `GET /api/relay` and POST to `/api/relay/stop`,
 `/api/relay/start`, `/api/relay/tap` and `/api/relay/rate`. A tap binds
 the displayed text hash, talk and stop number. A second tap gets 409.
-
