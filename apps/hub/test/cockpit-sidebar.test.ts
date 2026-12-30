@@ -2,6 +2,9 @@
 // A tmux lane has no session. An id the roster does not have is 404.
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { LaneView, SidebarLane, SidebarView } from "@morndo/cockpit-api";
+import { workerId, type RosterEntry } from "@morndo/domain";
+import { redactKeyMaterial } from "@morndo/protocol";
+import { sidebarView } from "../src/application/cockpit-views/sidebar.ts";
 import { ObservationService } from "../src/application/observation-service.ts";
 import {
   COCKPIT_ID, assertRoster, expectApiError, expectContract, expectOwner, readCockpit, signedCookie, startRosterHub, type RosterHub,
@@ -174,3 +177,35 @@ describe("cockpit sidebar", () => {
 function slug(id: string): string {
   return id.toLowerCase().replace(/[^a-z0-9-]/g, "-");
 }
+
+describe("owner sidebar activity", () => {
+  function row(overrides: Partial<RosterEntry>) {
+    const lane: RosterEntry = {
+      id: workerId("desk.1"), node: "desk", name: "paper", location: "desk", offline: false,
+      state: "active", changedAt: 1234, title: "Sort notes", lastMessageAt: null, needsYou: false, waitingOn: null,
+      ...overrides,
+    };
+    return sidebarView([lane]).managerLanes[0];
+  }
+
+  it.each([
+    [{ needsYou: true, waitingOn: "Check the proof" }, "Check the proof"],
+    [{ state: "active" }, "Sort notes"],
+    [{ state: "quiet" }, "Sort notes"],
+    [{ title: null }, undefined],
+  ] as const)("projects the roster for %j", (input, words) => {
+    const lane = row(input);
+    expect(lane?.changedAt).toBe("1970-01-01T00:00:01.234Z");
+    expect(lane?.doing).toBe(words);
+  });
+
+  it("folds a line break and caps the displayed line at 120 characters", () => {
+    expect(row({ title: "Read\n  " + "x".repeat(300) })?.doing).toBe("Read " + "x".repeat(115));
+  });
+
+  it("redacts agent words before clipping", () => {
+    const line = "Check sk-" + "x".repeat(300);
+    expect(redactKeyMaterial(line)).not.toContain("xxxx");
+    expect(row({ title: line })?.doing).toBe(redactKeyMaterial(line));
+  });
+});

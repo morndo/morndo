@@ -37,3 +37,18 @@ fn a_place_a_newer_server_adds_reads_as_unknown() {
     .unwrap();
     assert_eq!(view.manager.unwrap().kind, ManagerKind::Unknown);
 }
+
+#[test]
+fn sidebar_activity_round_trips_with_and_without_the_optional_fields() {
+    let mut lane = json!({
+        "id": "paper", "fresh": false, "leadName": "You", "state": "ok",
+        "stateWord": "working", "title": "Paper"
+    });
+    let old: SidebarView = serde_json::from_value(sidebar(json!({"managerLanes": [lane]}))).unwrap();
+    assert_eq!(serde_json::to_value(old).unwrap()["managerLanes"][0], lane);
+    lane["doing"] = json!("Sorting pages");
+    lane["changedAt"] = json!("2026-12-30T09:10:00Z");
+    let value = sidebar(json!({"managerLanes": [lane]}));
+    let view: SidebarView = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(view).unwrap(), value);
+}

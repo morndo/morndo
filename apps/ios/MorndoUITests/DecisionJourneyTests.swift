@@ -1,6 +1,41 @@
 import XCTest
 
 final class DecisionJourneyTests: XCTestCase {
+    @MainActor func testTabsScrollAndReturnFromALaneDecision() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let address = ProcessInfo.processInfo.environment["MORNDO_IOS_STANDIN"] ?? "http://127.0.0.1:44271"
+        app.launchArguments = ["--hub-url", address]
+        app.launch()
+        let agents = app.buttons["Agents"]
+        XCTAssertTrue(agents.waitForExistence(timeout: 20))
+        agents.tap()
+        let row = app.buttons["agent-decision"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let back = app.buttons["decision-back"]
+        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        XCTAssertFalse(agents.exists)
+        back.tap()
+        XCTAssertTrue(agents.waitForExistence(timeout: 10))
+        XCTAssertTrue(agents.isSelected)
+        app.buttons["Brief"].tap()
+        let first = app.staticTexts["What got done"]
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        let top = first.frame.minY
+        app.swipeUp()
+        XCTAssertLessThan(first.frame.minY, top)
+        app.buttons["Usage"].tap()
+        XCTAssertTrue(app.staticTexts["Studio account"].waitForExistence(timeout: 10))
+        app.buttons["Brief"].tap()
+        XCTAssertLessThan(first.frame.minY, top)
+        app.buttons["Brief"].tap()
+        let returned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            abs(first.frame.minY - top) < 2
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [returned], timeout: 4), .completed)
+    }
+
     @MainActor func testReadAnswerTakeBackAndReturn() {
         continueAfterFailure = false
         let app = XCUIApplication()

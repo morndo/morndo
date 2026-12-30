@@ -6,6 +6,26 @@ import Testing
 @testable import Morndo
 
 @MainActor struct FirstRunTests {
+    @Test func feedRereadsTheAffectedPhonePages() async throws {
+        let hub = TestHub()
+        let app = PhoneWorkspace(hub: hub)
+        await app.sceneChanged(.active)
+        defer { app.pause() }
+        #expect(app.sidebar.view?.groups.isEmpty == true)
+        #expect(app.usage.view?.subscriptions.first?.meters.isEmpty == true)
+        for (index, tag) in ["usage.changed", "lane.changed"].enumerated() {
+            let frame = Data("""
+                {"at":"2026-12-30T09:10:00Z","seq":\(index + 1),"type":"\(tag)","laneId":"paper"}
+                """.utf8)
+            hub.emit(.frame(try JSONDecoder().decode(Cockpit.FeedFrame.self, from: frame)))
+            hub.emit(.state(index == 0 ? .reconnecting : .offline))
+            try await waitFor { app.connection == (index == 0 ? .reconnecting : .offline) }
+            #expect(await hub.usageReads == 2)
+            #expect(await hub.sidebarReads == index + 1)
+        }
+    }
+
+
     @Test func theAppLinksTheSharedModels() {
         let hub = OfflineHub()
         #expect(BriefModel(hub: hub).view == nil)
@@ -249,6 +269,8 @@ private actor TestHub: Hub {
     nonisolated let actionKeys = ActionKeys()
     nonisolated var clockOffset: TimeInterval? { nil }
     private(set) var exchanges = 0
+    private(set) var sidebarReads = 0
+    private(set) var usageReads = 0
     private(set) var briefReads = 0
     private(set) var decisionReads = 0
     nonisolated private let feed = Mutex<(@Sendable (FeedSignal) -> Void)?>(nil)
@@ -282,6 +304,17 @@ private actor TestHub: Hub {
 
     func get(_ path: String) async throws -> Data {
         let due = refusal == .expired ? "2026-12-30T00:59:00Z" : "1970-01-01T00:00:00Z"
+        switch path {
+        case "/sidebar":
+            sidebarReads += 1
+            return PhoneHubFixtures.sidebar
+        case "/usage":
+            usageReads += 1
+            return PhoneHubFixtures.usage
+        case "/workspace":
+            throw HubFailure.unreachable("fixture")
+        default: break
+        }
         if path == "/brief" {
             briefReads += 1
             guard briefAvailable else { throw HubFailure.unreachable("fixture") }
@@ -371,6 +404,18 @@ private actor TestHub: Hub {
 }
 
 enum PhoneHubFixtures {
+    // sidebarView with an untitled quiet lane and accountViews before the first reading.
+    static let sidebar = Data("""
+        {"kindWord":"Project","pinLimit":12,"groups":[],"pins":[],"pinnable":[],
+         "managerLanes":[{"id":"paper-382635c9","title":"Paper","state":"idle","stateWord":"idle",
+                          "leadName":"You","fresh":false,"changedAt":"1970-01-01T00:00:01.234Z"}]}
+        """.utf8)
+    static let usage = Data("""
+        {"at":"1970-01-01T00:00:01.234Z","subscriptions":[{"name":"Anthropic · paper (desk)",
+         "lanes":0,"meters":[],"state":"standingBy","note":"Next for new lanes on desk","failsOverTo":null}],
+         "keys":[],"missing":["codex","cursor","mistral","apiKey"]}
+        """.utf8)
+
     static func brief(_ openCount: Int = 1, dueAt: String = "1970-01-01T00:00:00Z") -> Data {
         let row = """
             {"id":"sample","topicId":"owner-asks","topicName":"Workshop","title":"Ship the sample",
