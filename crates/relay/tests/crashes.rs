@@ -260,7 +260,12 @@ fn emergency_old_copy() {
     );
 }
 
-crash_case!(rotate, "write_key_row");
+crash_case!(
+    rotate,
+    "write_key_serial",
+    "write_key_digest",
+    "write_control_row"
+);
 
 #[test]
 fn emergency_rotate_rolls_back_or_commits_the_key_and_event_together() {

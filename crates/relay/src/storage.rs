@@ -274,30 +274,31 @@ impl Relay {
         let mut entropy = [0; 32];
         (self.hooks.random)(&mut entropy)?;
         let key = format!("mrk_{}", B64.encode(entropy));
-        let mut connection = self.connection()?;
-        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if State::load(&tx)?.recovery_stop != 0 {
-            return Err(Error::OldState);
-        }
-        let serial: i64 = tx.query_row(
-            "UPDATE state SET key_serial=key_serial+1 RETURNING key_serial",
-            [],
-            |r| r.get(0),
-        )?;
-        tx.execute(
-            "REPLACE INTO keys(agent,digest,serial) VALUES(?1,?2,?3)",
-            params![agent.name(), hash(&key), serial],
-        )?;
-        self.audit(
-            &tx,
-            self.now(),
-            json!({"event":"key","agent":agent.name(),"serial":serial}),
-            None,
-        )?;
-        (self.hooks.point)("write_key_row");
-        (self.hooks.point)("before_commit");
-        tx.commit()?;
-        (self.hooks.point)("after_commit");
+        let digest = hash(&key);
+        self.control_write(|tx, allow_emergency| {
+            let state = State::load(tx)?;
+            if state.recovery_stop != 0 {
+                return Err(Error::OldState);
+            }
+            let serial: i64 = tx.query_row(
+                "UPDATE state SET key_serial=key_serial+1 RETURNING key_serial",
+                [],
+                |r| r.get(0),
+            )?;
+            (self.hooks.point)("write_key_serial");
+            tx.execute(
+                "REPLACE INTO keys(agent,digest,serial) VALUES(?1,?2,?3)",
+                params![agent.name(), digest, serial],
+            )?;
+            (self.hooks.point)("write_key_digest");
+            self.control_event(
+                tx,
+                state.highest,
+                self.now(),
+                json!({"event":"key","agent":agent.name(),"serial":serial}),
+                allow_emergency,
+            )
+        })?;
         Ok(key)
     }
 
@@ -409,18 +410,7 @@ impl Relay {
         {
             return Err(Error::Lease);
         }
-        let known_mark: Option<String> = if seen == 0 {
-            None
-        } else {
-            tx.query_row(
-                "SELECT mark FROM audit WHERE row=?1
-                 UNION ALL SELECT control_mark FROM state WHERE control_row=?1",
-                [seen],
-                |row| row.get(0),
-            )
-            .optional()?
-        };
-        let missing_or_changed = seen != 0 && known_mark.as_deref() != Some(doc.get("mark"));
+        let missing_or_changed = row_mark(tx, seen)?.as_deref() != Some(doc.get("mark"));
         if seen > state.highest || stop > state.stop || missing_or_changed {
             let recovery_stop = state.recovery_stop.max(stop).max(state.stop);
             if seen > state.highest || recovery_stop > state.recovery_stop || state.open {
@@ -473,7 +463,9 @@ impl Relay {
         let mut connection = self.connection()?;
         let tx = connection.transaction()?;
         let state = State::load(&tx)?;
+        let after = doc.number("after")?;
         let mut answer = state.reply();
+        answer["after_mark"] = json!(row_mark(&tx, after)?);
         answer["refused"] = json!(self.refusals.totals(&tx, now)?);
         let mut bytes = serde_json::to_vec(&answer)?.len() + b",\"rows\":[]".len();
         let mut rows = Vec::new();
@@ -486,12 +478,8 @@ impl Relay {
                    FROM state WHERE control_row>?1 AND (control_time>?3 OR control_row=?4)
                    ORDER BY 1",
             )?;
-            let mut result = query.query(params![
-                doc.number("after")?,
-                now - 7 * DAY,
-                now - 90 * DAY,
-                state.highest
-            ])?;
+            let mut result =
+                query.query(params![after, now - 7 * DAY, now - 90 * DAY, state.highest])?;
             while let Some(row) = result.next()? {
                 let mut data: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
                 data["row"] = json!(row.get::<_, i64>(0)?);
@@ -833,6 +821,20 @@ impl Relay {
         connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
     }
+}
+
+fn row_mark(tx: &Transaction<'_>, row: i64) -> Result<Option<String>, Error> {
+    if row == 0 {
+        return Ok(Some(B64.encode([0; 16])));
+    }
+    Ok(tx
+        .query_row(
+            "SELECT mark FROM audit WHERE row=?1
+         UNION ALL SELECT control_mark FROM state WHERE control_row=?1",
+            [row],
+            |result| result.get(0),
+        )
+        .optional()?)
 }
 
 fn find_key(db: &Connection, candidate: &[u8; 32]) -> Result<Option<(Agent, i64)>, Error> {

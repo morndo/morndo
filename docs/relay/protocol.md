@@ -153,12 +153,25 @@ revokes both agent keys, advances its event cursor to at least `seen`,
 and records an `old_state` closure above that cursor. The stored stop
 number stays the same.
 
-To recover, send a signed stop with a number above both Relay's stored
-number and the highest stop number that exposed the old copy. Then
-perform the local start and issue new agent keys. After a start or
-`old_state`, read the event stream before leasing again. Page from
-the saved cursor and use the newest row and mark received. If a
-read returns no newer row, retain the saved cursor and mark.
+Before using any part of a read response, compare its `after_mark` with
+the saved mark of the cursor sent as `after`. If it matches, use the
+page and advance to its last row and mark. Keep the saved cursor on an
+empty page. If `after_mark` differs or is null, discard the response and
+lease with the saved cursor and mark. For a valid lease within the gap
+limit, Relay answers `old_state`, closes, and revokes both keys.
+
+After the `old_state` response, read from the saved cursor to learn
+Relay's current stop number. Send a signed stop above both that number
+and the highest stop number sent in a lease that exposed the old copy.
+Then perform the local start and issue new agent keys.
+
+Read again from the saved cursor. For this recovery read, accept the
+first page without comparing its `after_mark`. Use the last row and mark
+as the new cursor. Compare marks on subsequent pages as usual and lease
+from the newest row and mark after paging. Rows written by the old copy
+before detection carry the usual event fields without a provenance flag.
+Use the recovery pages to establish the new cursor, without replaying
+those events as trusted history.
 
 A question send supplies its approval envelope as `approval`. Use
 `action=send-question` and `to=grok`. Use the current talk, the stored
@@ -181,10 +194,13 @@ A read document is good for 30 seconds. Relay checks its issue time
 against its clock. A read changes nothing and its nonce stays usable
 during that window. Keep the document protected by the TLS connection
 that carries it. The response includes `state`, `stop`, `highest`,
-`lease_end` (null when no lease is present), `rows` and `refused`.
-Pass `after=0` to read from the start.
-To continue, pass the last row received. Rows have `row`, `time`,
-`mark` and `event` and are in ascending row order. Events are `message`, `fetched`, `confirmed`, `closed`, `stopped`
+`lease_end` (null when no lease is present), `after_mark`, `rows` and
+`refused`. The `after_mark` is the mark of row `after` in the same
+database snapshot as the rows, including an emergency row. It is
+null when the row is missing, and encodes 16 zero bytes for `after=0`.
+Pass `after=0` to read from the start. To continue, pass the last row
+received. Rows have `row`, `time`, `mark` and `event` and are in
+ascending row order. Events are `message`, `fetched`, `confirmed`, `closed`, `stopped`
 and `key`. A `key` event contains `agent` and `serial`.
 Message rows contain the body and its canonical hash. Question rows
 include the question class and resolved text, with table and item for a
@@ -220,7 +236,7 @@ timestamps, and rows for 90 days. Relay keeps its highest row after
 90 days so a quiet relay can still be leased. A hub that leases with
 the mark of a pruned row triggers `old_state`. Relay refuses new
 sends at the database send limit and keeps capacity for administrative writes. If the
-SQLite file reaches its page limit, Relay records the latest emergency
-closure in its reserved state row so a stop can still take effect.
+SQLite file reaches its page limit, Relay can use the reserved state
+row for the latest stop, old-copy closure, or key rotation event.
 Each agent key is limited to 10 tool actions in 60 seconds and 300 in
 24 hours.

@@ -38,12 +38,10 @@ impl Hub {
         loop {
             let page = relay.read(&read(self.cursor, now))?;
             pages += 1;
-            // Reproduce the previous protocol on a server that omits the field.
-            if !recovering
-                && page
-                    .get("after_mark")
-                    .is_some_and(|mark| *mark != self.mark)
-            {
+            let after_mark = page
+                .get("after_mark")
+                .expect("read must include the cursor mark");
+            if !recovering && after_mark.as_str() != Some(self.mark.as_str()) {
                 return self.lease(relay, now).map(|_| pages);
             }
             recovering = false;
