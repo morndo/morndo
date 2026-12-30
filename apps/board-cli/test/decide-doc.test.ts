@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { lintBrief, lintCard } from "@morndo/domain";
+import { BRIEF_REF } from "@morndo/domain";
 import { BRIEF_TEMPLATE, TASK_TEMPLATE, parseBriefMarkdown, CARD_TEMPLATE, parseCardMarkdown } from "@morndo/protocol";
 import { run } from "../src/decide.ts";
 import { DECIDE_MANAGER_PROMPT, DECIDE_WORKER_PROMPT } from "../src/prompt.ts";
@@ -37,6 +38,11 @@ describe("the decision-request guide matches the command", () => {
     expect(numbers).toContain("| Number | Value | Checked by | Where |");
     expect(numbers).toMatch(/optional/i);
     expect(doc).toMatch(/if only you .*write your own name/i);
+    // The blank's own hint is what a filer follows, so it has to name the form the hub takes.
+    for (const blank of [BRIEF_TEMPLATE, TASK_TEMPLATE]) {
+      const example = /^ref: <.*such as (\S+?)[;,]/m.exec(blank)?.[1] ?? "";
+      expect(example).toMatch(BRIEF_REF);
+    }
   });
   it("the owner task blank is the CLI's template", async () => {
     expect(fence(doc, "Something only the principal can do")).toBe(TASK_TEMPLATE);
