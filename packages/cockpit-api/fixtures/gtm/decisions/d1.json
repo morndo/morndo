@@ -32,11 +32,19 @@
       "title": "First line of the form",
       "today": {
         "kind": "text",
-        "text": "Tell us about your business."
+        "text": "Tell us about your business.",
+        "figure": {
+          "value": "52 of 100 leave the form",
+          "note": "Last 14 days"
+        }
       },
       "after": {
         "kind": "text",
-        "text": "How many depots will use the service?"
+        "text": "How many depots will use the service?",
+        "figure": {
+          "value": "About 38 leave the form",
+          "note": "Estimate, small test"
+        }
       }
     },
     {

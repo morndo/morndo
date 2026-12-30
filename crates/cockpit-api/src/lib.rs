@@ -58,9 +58,10 @@ pub use comment::{
     CommentView, CommentWords, CommentsView,
 };
 pub use decision::{
-    BudgetChange, DecisionBlock, DecisionContextKind, DecisionOption, DecisionQueueView,
-    DecisionSection, DecisionSide, DecisionState, DecisionView, GoalChange, GoalField,
-    GuardrailChange, NextStep, PriorityChange, Proof, Provenance, QueueItem, Scenario, Stat,
+    BudgetChange, DecisionBlock, DecisionContextKind, DecisionFigure, DecisionOption,
+    DecisionQueueView, DecisionSection, DecisionSide, DecisionState, DecisionView, GoalChange,
+    GoalField, GuardrailChange, NextStep, PriorityChange, Proof, Provenance, QueueItem, Scenario,
+    Stat,
 };
 pub use drafts::{Draft, DraftsView};
 pub use error::{ApiError, ErrorCode, FieldError, SignInTarget};

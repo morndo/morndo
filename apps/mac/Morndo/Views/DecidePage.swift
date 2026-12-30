@@ -523,10 +523,39 @@ struct DecisionPage: View {
     }
 }
 
-private extension Cockpit.DecisionSide {
-    var pictureCount: Int {
+extension Cockpit.DecisionSide {
+    var figure: Cockpit.DecisionFigure? {
+        switch self {
+        case .text(let item): item.figure
+        case .picture(let item): item.figure
+        case .unknown: nil
+        }
+    }
+
+    fileprivate var pictureCount: Int {
         if case .picture = self { return 1 }
         return 0
+    }
+}
+
+extension Cockpit.DecisionFigure {
+    func label(for side: String) -> String {
+        [side, value, note].compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
+struct ComparisonFigure: View {
+    let figure: Cockpit.DecisionFigure
+    let side: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            StatBox.amount(figure.value)
+            if let note = figure.note { StatBox.detail(note) }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: figure.label(for: side)))
+        .accessibilityIdentifier("decision.figure.\(side.lowercased())")
     }
 }
 
@@ -603,9 +632,9 @@ struct DecisionExamples: View {
 
     @ViewBuilder private func side(_ part: Cockpit.DecisionSide, label: String, number: Int) -> some View {
         if case .picture(let item) = part {
-            DecisionPicture(item, label: label, number: number, hub: hub, decision: decision)
+            DecisionPicture(item, label: label, figure: part.figure, number: number, hub: hub, decision: decision)
         } else {
-            words(Self.side(part), title: label)
+            words(Self.side(part), title: label, figure: part.figure)
         }
     }
 
@@ -619,7 +648,7 @@ struct DecisionExamples: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func words(_ content: Side, title: String?) -> some View {
+    private func words(_ content: Side, title: String?, figure: Cockpit.DecisionFigure? = nil) -> some View {
         VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
             if let title { heading(title) }
             switch content {
@@ -630,6 +659,7 @@ struct DecisionExamples: View {
             case .notice:
                 unavailable
             }
+            if let figure, let title { ComparisonFigure(figure: figure, side: title) }
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .padding(Tokens.Space.sp4)
@@ -732,18 +762,27 @@ private struct StatBox: View {
     private static let label = Fonts.lineSpacing(size: Tokens.FontSize.fsXs, multiple: Tokens.LineHeight.lhUi)
     private static let figure = Fonts.lineSpacing(size: Tokens.FontSize.fs2xl, multiple: Tokens.LineHeight.lhTight, serif: true)
 
+    static func amount(_ value: String) -> some View {
+        Text(verbatim: value).font(Fonts.serif(Tokens.FontSize.fs2xl, weight: 500)).tracking(-0.4)
+            .foregroundStyle(Palette.text)
+            .lineSpacing(figure)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, figure / 2)
+    }
+
+    static func detail(_ note: String) -> some View {
+        Text(verbatim: note).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
+            .lineSpacing(label)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, label / 2)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(stat.label).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted).lineLimit(1)
                 .padding(.vertical, Self.label / 2)
-            Text(Self.value(stat)).font(Fonts.serif(Tokens.FontSize.fs2xl, weight: 500)).tracking(-0.4).foregroundStyle(Palette.text).lineLimit(1)
-                .padding(.vertical, Self.figure / 2)
-            if let sub = stat.sub {
-                Text(sub).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
-                    .lineSpacing(Self.label)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.vertical, Self.label / 2)
-            }
+            Self.amount(Self.value(stat)).lineLimit(1)
+            if let sub = stat.sub { Self.detail(sub) }
         }
         .padding(.horizontal, 16).padding(.vertical, 15)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

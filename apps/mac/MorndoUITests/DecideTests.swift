@@ -23,6 +23,12 @@ final class DecideTests: XCTestCase {
         for section in ["context", "numbers", "scenarios", "suggestion", "nextSteps"] {
             waitExists(app.el("decision.section.\(section)"))
         }
+        for (id, label) in [("decision.figure.today", "Today, 52 of 100 leave the form, Last 14 days"),
+                            ("decision.figure.after", "After, About 38 leave the form, Estimate, small test")] {
+            let figure = app.el(id)
+            waitExists(figure)
+            XCTAssertEqual(figure.label, label)
+        }
         waitExists(app.el("decision.option.shift"))
         waitExists(app.el("decision.option.half"))
         waitExists(app.el("decision.option.keep"))

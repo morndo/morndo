@@ -270,6 +270,18 @@ fn unknown_blocks_and_sides_leave_the_rest_readable() {
 }
 
 #[test]
+fn comparison_figures_round_trip() {
+    for sample in [
+        json!({"kind":"text", "text":"Ready"}),
+        json!({"kind":"text", "text":"Ready", "figure":{"value":"30", "note":"Trial"}}),
+        json!({"kind":"picture", "id":"dot", "caption":"Status", "alt":"One dot", "width":1, "height":1, "figure":{"value":"20"}}),
+    ] {
+        let side: cockpit_api::DecisionSide = serde_json::from_value(sample.clone()).unwrap();
+        assert_eq!(serde_json::to_value(side).unwrap(), sample);
+    }
+}
+
+#[test]
 fn words_from_1_16_and_both_picture_positions_decode() {
     let mut old: Value = serde_json::from_str(include_str!(
         "../../../packages/cockpit-api/fixtures/gtm/decisions/d1.json"

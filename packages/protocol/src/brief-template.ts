@@ -373,11 +373,16 @@ function examplesOf(raw: string, problems: BriefProblem[]) {
   function skipBlank() {
     while (at < lines.length && !lines[at]!.trim()) at++;
   }
+  const figurePlacement = "put Figure: immediately below the words or picture of each Today: and After: side";
+  function misplaced() { return /^Figure:/.test(lines[at] ?? ""); }
   function fenceOf(line: string) {
     return /^ {0,3}(`{3,})[ \t]*$/.exec(line)?.[1];
   }
+  function fieldsOf(line: string) {
+    return line.split(/(?<!\\)\|/).map(s => s.trim().replaceAll("\\|", "|"));
+  }
   function picture(line: string): PictureFile {
-    const fields = line.split(/(?<!\\)\|/).map(s => s.trim().replaceAll("\\|", "|"));
+    const fields = fieldsOf(line);
     if (fields.length !== 3) fail("write Picture: file | caption | alt");
     const [file = "", caption = "", alt = ""] = fields;
     return { kind: "picture", file, caption, alt };
@@ -385,11 +390,22 @@ function examplesOf(raw: string, problems: BriefProblem[]) {
   function side(label: string): BriefSide<PictureFile> {
     skipBlank();
     const line = /^Picture:[ \t]*(.*)$/.exec(lines[at] ?? "");
-    if (line) { at++; return picture(line[1]!); }
-    return { kind: "text", text: words(label) };
+    let part: BriefSide<PictureFile>;
+    if (line) { at++; part = picture(line[1]!); }
+    else part = { kind: "text", text: words(label) };
+    const figure = /^Figure:[ \t]*(.*)$/.exec(lines[at] ?? "");
+    if (figure && !error) {
+      at++;
+      const fields = fieldsOf(figure[1]!);
+      if (fields.length > 2) fail("write Figure: value | note and escape a literal bar as \\|");
+      const [value = "", note] = fields;
+      part.figure = note === undefined ? { value } : { value, note };
+    }
+    return part;
   }
   function words(label: string): string {
     skipBlank();
+    if (misplaced()) { fail(figurePlacement); return ""; }
     const fence = fenceOf(lines[at++] ?? "");
     if (!fence) {
       fail(label + " needs a fence of at least three backticks on its own line");
@@ -409,6 +425,7 @@ function examplesOf(raw: string, problems: BriefProblem[]) {
       problems.push(problem("unknown_section", "Numbers", numbersOrder));
       return undefined;
     }
+    if (misplaced()) { fail(figurePlacement); break; }
     const label = /^(Example|Copy|Picture|Today|After):[ \t]*(.*)$/.exec(lines[at++]!);
     if (!label || label[1] === "After") {
       const previous = blocks.at(-1);
@@ -423,6 +440,7 @@ function examplesOf(raw: string, problems: BriefProblem[]) {
       const today = side("Today");
       if (error) break;
       skipBlank();
+      if (misplaced()) { fail(figurePlacement); break; }
       const after = /^After:[ \t]*(.*)$/.exec(lines[at++] ?? "");
       if (!after) { fail("Today needs one After side immediately after it"); break; }
       if (title && after[1]!.trim()) { fail("give the pair only one title"); break; }

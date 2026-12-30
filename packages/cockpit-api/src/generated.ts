@@ -1201,6 +1201,10 @@ export type DecisionBlock =
        */
       after:
         | {
+            /**
+             * The figure for this side. Added in 1.21.0.
+             */
+            figure?: DecisionFigure | null;
             kind: "text";
             /**
              * Plain text, with whitespace intact.
@@ -1216,6 +1220,10 @@ export type DecisionBlock =
              * Why the picture matters.
              */
             caption: string;
+            /**
+             * The figure for this side. Added in 1.21.0.
+             */
+            figure?: DecisionFigure | null;
             /**
              * Original height in pixels.
              */
@@ -1240,6 +1248,10 @@ export type DecisionBlock =
        */
       today:
         | {
+            /**
+             * The figure for this side. Added in 1.21.0.
+             */
+            figure?: DecisionFigure | null;
             kind: "text";
             /**
              * Plain text, with whitespace intact.
@@ -1255,6 +1267,10 @@ export type DecisionBlock =
              * Why the picture matters.
              */
             caption: string;
+            /**
+             * The figure for this side. Added in 1.21.0.
+             */
+            figure?: DecisionFigure | null;
             /**
              * Original height in pixels.
              */
@@ -1315,6 +1331,10 @@ export type DecisionNeed = "decision" | "task";
  */
 export type DecisionSide =
   | {
+      /**
+       * The figure for this side. Added in 1.21.0.
+       */
+      figure?: DecisionFigure | null;
       kind: "text";
       /**
        * Plain text, with whitespace intact.
@@ -1330,6 +1350,10 @@ export type DecisionSide =
        * Why the picture matters.
        */
       caption: string;
+      /**
+       * The figure for this side. Added in 1.21.0.
+       */
+      figure?: DecisionFigure | null;
       /**
        * Original height in pixels.
        */
@@ -5565,6 +5589,22 @@ export interface Target6 {
     | "drafts"
     | "skills"
     | "settings";
+}
+/**
+ * A number shown under one side of a comparison. Added in 1.21.0.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "DecisionFigure".
+ */
+export interface DecisionFigure {
+  /**
+   * A short qualification or source. Added in 1.21.0.
+   */
+  note?: string | null;
+  /**
+   * The number in words, including its unit. Added in 1.21.0.
+   */
+  value: string;
 }
 /**
  * One answer of a decision, chosen with `decision.choose`.
