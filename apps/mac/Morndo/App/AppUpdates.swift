@@ -4,6 +4,7 @@ import Observation
 enum UpdateBusyReason: CaseIterable, Hashable {
     case unsentInput
     case sheet
+    case modalWindow
     case signIn
     case command
 }
@@ -40,15 +41,18 @@ final class AppUpdates {
     private let idleSeconds: () -> TimeInterval
     private let busyReasons: () -> Set<UpdateBusyReason>
     private let confirmRestart: () -> Bool
+    private let showOpenWindowNotice: () -> Void
     private var install: (() -> Void)?
     @ObservationIgnored private var polling: Task<Void, Never>?
 
     init(updater: any UpdateChecking, idleSeconds: @escaping () -> TimeInterval,
-         busyReasons: @escaping () -> Set<UpdateBusyReason>, confirmRestart: @escaping () -> Bool = { false }) {
+         busyReasons: @escaping () -> Set<UpdateBusyReason>, confirmRestart: @escaping () -> Bool = { false },
+         showOpenWindowNotice: @escaping () -> Void = {}) {
         self.updater = updater
         self.idleSeconds = idleSeconds
         self.busyReasons = busyReasons
         self.confirmRestart = confirmRestart
+        self.showOpenWindowNotice = showOpenWindowNotice
     }
 
     var menuTitle: String { install == nil ? "Check for Updates…" : "Restart to Update" }

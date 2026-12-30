@@ -258,6 +258,44 @@ struct UpdateTests {
         #expect(installs == 1)
     }
 
+    @Test(arguments: [false, true])
+    func aModalWindowDefersRestartUntilItCloses(fromSparkle: Bool) {
+        let driver = TestUpdater()
+        driver.canCheckForUpdates = false
+        var busy: Set<UpdateBusyReason> = [.modalWindow, .unsentInput]
+        var notices = 0
+        var confirmations = 0
+        var installs = 0
+        let install = { installs += 1 }
+        let updates = AppUpdates(updater: driver, idleSeconds: { 0 }, busyReasons: { busy }, confirmRestart: {
+            confirmations += 1
+            return true
+        }, showOpenWindowNotice: { notices += 1 })
+        defer { updates.clearInstallation() }
+
+        if fromSparkle {
+            let postponed = updates.shouldPostponeRelaunch(resume: install)
+            #expect(postponed)
+            if !postponed { install() }
+        } else {
+            updates.stageInstallation(install)
+            updates.performMenuAction()
+        }
+
+        #expect(notices == 1)
+        #expect(confirmations == 0)
+        #expect(installs == 0)
+        #expect(updates.menuTitle == "Restart to Update")
+        #expect(updates.menuEnabled)
+
+        busy.remove(.modalWindow)
+        #expect(installs == 0)
+        updates.performMenuAction()
+        #expect(notices == 1)
+        #expect(confirmations == 1)
+        #expect(installs == 1)
+    }
+
     @Test func sparkleDelegatesRelaunchDecisionsToMorndo() {
         let selector = NSSelectorFromString("updater:shouldPostponeRelaunchForUpdate:untilInvokingBlock:")
         #expect(SparkleUpdates.instancesRespond(to: selector))
