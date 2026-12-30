@@ -93,6 +93,10 @@ function failed(out: Extract<OpOutcome, { ok: false }>, what: string): CommandOu
   return refused(409, "conflict", out.message);
 }
 
+function stopDisabled(out: Extract<OpOutcome, { ok: false }>, op: "lane.stop" | "session.stop"): boolean {
+  return out.executed === "no" && out.code === "denied" && out.message === `this node's policy does not allow ${op}`;
+}
+
 // The node says this of a login it will not start: the name is not one it accepts, or the login is gone.
 function accountRefused(out: Extract<OpOutcome, { ok: false }>): boolean {
   return out.executed === "no" && out.code === "bad_args" && out.message === "no such account on this node";
@@ -131,6 +135,7 @@ export class SessionCommands {
     if (out.ok) return success;
     if (session ? out.rpcCode === -32001 || out.rpcCode === -32003 : out.code === "no_pane") return success;
     if (out.code === "node_offline") return refused(409, "conflict", `${lane.node} is offline, so the lane can't be closed now.`);
+    if (stopDisabled(out, session ? "session.stop" : "lane.stop")) return refused(409, "conflict", "Stopping is switched off here for now.");
     if (out.code === "denied" || out.code === "not_allowed") return protectedLane();
     if (out.executed === "maybe") return refused(409, "conflict", "The lane may have closed. Try again to check.");
     return refused(409, "conflict", out.message);
@@ -294,6 +299,7 @@ export class SessionCommands {
     }
     if (out.rpcCode === -32003) return refused(409, "conflict", "The session is not running.");
     if (out.rpcCode === -32004) return refused(409, "conflict", "The session is running.");
+    if (act === "session.stop" && stopDisabled(out, act)) return refused(403, "forbidden", "Stopping is switched off here for now.");
     const what = act === "session.stop" ? "stopped the session" : "restarted the session";
     return failed(out, what);
   }
