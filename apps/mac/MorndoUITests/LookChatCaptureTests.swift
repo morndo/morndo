@@ -82,6 +82,9 @@ final class LookChatCaptureTests: XCTestCase {
             let stop = app.menuItems["Stop lane"]
             if stop.waitForExistence(timeout: 4) {
                 stop.click()
+                let confirm = capture.find(app, "lane.close.confirm", for: "lane-stopped")
+                XCTAssertNotNil(confirm)
+                confirm?.click()
                 if await capture.wait(for: "lane-stopped", timeout: 15, { capture.state(app).contains("Stopped") }) {
                     try await capture.take(app, "lane-stopped", settle: 2)
                     if capture.openChat(app, for: "lane-stopped-chat") { try await capture.take(app, "lane-stopped-chat", settle: 1.5) }

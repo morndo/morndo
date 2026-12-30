@@ -157,9 +157,9 @@ the connection. A revoked or failed restored subscription reports `session.unsub
 changing viewers or leaving the hub.
 
 Open a lane from the sidebar. Every lane's page is the mock-up's overview: the header (the topic or project, the state,
-who leads, when it opened, the title, and the quiet "…" menu with Stop and Restart), then 01 What you asked, 02 Where it
-stands, 03 Who is on it. A lane run by a coding agent says all three from its session: the message it was filed with and
-who sent it to whom and when; its state in one sentence (working with its latest step, waiting with the ask in one line
+who leads, when it opened, the title, and the quiet "…" menu with Stop lane or Restart for an ended session), then
+01 What you asked, 02 Where it stands, 03 Who is on it. A lane run by a coding agent says all three from its session: the
+message it was filed with and who sent it to whom and when; its state in one sentence (working with its latest step, waiting with the ask in one line
 and **Answer in the chat**, done with its last result line, stopped or failed with Restart in the menu); the agent's own
 latest to-do list (its TodoWrite: a check, a dot, a ring, who and when each row last changed), or one quiet line when it
 wrote none; and a card for the agent (its engine and model) and one for you. A lane without a session shows what the hub
