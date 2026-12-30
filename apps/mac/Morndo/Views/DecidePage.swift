@@ -323,6 +323,7 @@ private struct LaterMenu: View {
         .fixedSize()
         .accessibilityLabel("Later")
         .accessibilityIdentifier("decision.later")
+        .blocksIdleUpdate(picking)
         .popover(isPresented: $picking) {
             if let range {
                 VStack(alignment: .trailing, spacing: Tokens.Space.sp3) {

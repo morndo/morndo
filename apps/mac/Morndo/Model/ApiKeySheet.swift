@@ -80,6 +80,7 @@ final class ApiKeySheetModel: ApiKeySheet {
     var providerId = ""
     var providerUsesPool = false
     var poolText = ""
+    var hasUnsentInput: Bool { !keyField.isEmpty || !capText.isEmpty || !poolText.isEmpty }
     var termsText = ""
     var termsRevisionName: String?
     private(set) var rules: Cockpit.ApiKeyRules?

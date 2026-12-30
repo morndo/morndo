@@ -74,10 +74,15 @@ a second time. The owner chose SwiftUI.
 - A new crate and an FFI layer: UniFFI versions are pinned, and the generated Swift is checked in CI like `generated.ts`.
 - CI gains a macOS job for the core, the Swift build and the UI tests.
 
+The Mac has its own Sparkle feed. The `mac-feed` branch contains only the signed
+[`appcast.xml`](https://raw.githubusercontent.com/morndo/morndo/mac-feed/appcast.xml).
+Sparkle verifies the feed and each archive with the app's Ed25519 public key. An
+immutable `mac-build-<build>` GitHub release holds the archive. Marking it
+`--latest=false` keeps the server installer on the server release.
+
 ## Open
 
 - Moving the build Mac from Xcode 26.2 to the current Xcode.
-- Where the Sparkle feed is hosted and how it is signed (with the existing release channel or its own).
 
 Settled on 27 November: UI tests run unattended on the build Mac (automation mode without authentication is on), and
 CI's macOS runner turns it on with `automationmodetool` before the UI tests.

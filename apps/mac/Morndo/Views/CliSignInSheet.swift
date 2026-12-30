@@ -65,6 +65,7 @@ struct CliSignInSheet: View {
         .background(Palette.raised)
         // A container the tests can find whose lines keep their own identifiers (`clisignin.target` and the rest).
         .landmark("clisignin.sheet")
+        .blocksIdleUpdate(!code.isEmpty, reason: .unsentInput)
         .task {
             await flow.start()
             await flow.follow()

@@ -152,6 +152,8 @@ final class AppModel {
     private var linkRequest: LinkRequest?
     private var linkRetry: Task<Void, Never>?
     private var linkExpiry: Task<Void, Never>?
+    let updatePrompts = UpdatePrompts()
+    private let commandActivity = ActionKeys()
     private let linkNow: () -> Date
     private let linkRetryDelays: [Duration]
     /// The waits between the tries to tell a hub of a sign-out it has not heard; the last repeats.
@@ -219,6 +221,23 @@ final class AppModel {
         palette = PaletteModel(hub: offline)
         comments = CommentModel(hub: offline)
         if !options.resetState, let saved = store.string(for: .module), let module = Module(rawValue: saved) { self.module = module }
+    }
+
+    var updateBusyReasons: Set<UpdateBusyReason> {
+        var reasons = updatePrompts.busyReasons
+        if chat.hasUnsentInput || !directionDraft.isEmpty || comments.hasUnsentInput
+            || decision?.questions.draft.isEmpty == false || (paletteOpen && !palette.query.isEmpty)
+            || lane?.hasUnsentInput == true || managerLane?.hasUnsentInput == true
+            || keptDrafts.contains(where: { $0.key != lane?.id && !$0.value.text.isEmpty }) {
+            reasons.insert(.unsentInput)
+        }
+        if addressSheetOpen || laneCloseConfirmation != nil || cliSignIn != nil || workspaceMenuOpen
+            || comments.box != nil {
+            reasons.insert(.sheet)
+        }
+        if auth.hasActiveSignIn { reasons.insert(.signIn) }
+        if commandActivity.hasCommandsInFlight { reasons.insert(.command) }
+        return reasons
     }
 
     // MARK: Hubs
@@ -681,7 +700,8 @@ final class AppModel {
             },
             identityChanged: { [weak self] pinned, presented in
                 self?.hubIdentityChanged(origin, session: session, pinned: pinned, presented: presented)
-            }
+            },
+            commandActivity: commandActivity
         )
     }
 

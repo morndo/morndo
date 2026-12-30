@@ -37,6 +37,7 @@ struct SettingsPage: View {
             }
             if model.signedIn { thisMac }
         }
+        .blocksIdleUpdate(confirming != nil)
     }
 
     // MARK: Accounts

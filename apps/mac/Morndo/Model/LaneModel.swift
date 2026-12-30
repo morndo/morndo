@@ -142,6 +142,8 @@ final class LaneModel {
     var ending: Bool { state == .exited || state == .failed }
     var canInterrupt: Bool { attached && !terminal && (state == .running || state == .waiting) }
 
+    var hasUnsentInput: Bool { !draft.text.isEmpty || (terminalTyped && !terminalInput.isEmpty) }
+
     enum CloseState { case working, ended, other }
 
     var closeState: CloseState {

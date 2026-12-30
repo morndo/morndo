@@ -7,6 +7,7 @@ struct MorndoApp: App {
     @State private var attention: LaneAttention
     private let options: LaunchOptions
     private let store: DefaultsStore
+    private let updates: AppUpdates?
     /// Ends a waiting sign-in with a phone when the app quits.
     private let quitHook: QuitHook
     /// Under the unit tests the app is only a host: it draws nothing and reaches for no hub. (A UI test launches the app
@@ -50,6 +51,7 @@ struct MorndoApp: App {
         let downloads: HubChatFiles? = hosting ? nil : .shared
         downloads?.removeDownloads()
         quitHook = QuitHook(model: model, downloads: downloads)
+        updates = SparkleUpdates.start(options: options, model: model)
         _model = State(initialValue: model)
         _attention = State(initialValue: attention)
     }
@@ -60,6 +62,7 @@ struct MorndoApp: App {
                 Color.clear
             } else {
                 RootView(model: model)
+                    .environment(model.updatePrompts)
                     .frame(minWidth: 860, minHeight: 560)
                     .background(WindowConfigurator(size: options.windowSize, store: store, restore: !options.resetState))
                     .preferredColorScheme(.dark)
@@ -89,6 +92,11 @@ struct MorndoApp: App {
         .windowResizability(.contentMinSize)
         .defaultSize(options.windowSize ?? CGSize(width: 1360, height: 860))
         .commands {
+            CommandGroup(after: .appInfo) {
+                if let updates {
+                    UpdateMenuItem(updates: updates)
+                }
+            }
             CommandGroup(replacing: .newItem) {}
             CommandGroup(after: .textEditing) {
                 Button("Command Palette") { model.togglePalette() }
@@ -117,6 +125,15 @@ struct MorndoApp: App {
             }
             #endif
         }
+    }
+}
+
+private struct UpdateMenuItem: View {
+    let updates: AppUpdates
+
+    var body: some View {
+        Button(updates.menuTitle, action: updates.performMenuAction)
+            .disabled(!updates.menuEnabled)
     }
 }
 

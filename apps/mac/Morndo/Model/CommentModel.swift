@@ -100,6 +100,7 @@ final class CommentModel {
     }
     /// What the box's field holds.
     var draft = ""
+    var hasUnsentInput: Bool { !draft.isEmpty || !drafts.isEmpty }
     /// Someone chosen in the To menu; nil: the target's owner (or the thread's recipient).
     private(set) var recipient: Cockpit.Actor?
     private(set) var sending = false
