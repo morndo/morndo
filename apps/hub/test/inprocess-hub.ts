@@ -78,6 +78,7 @@ export type InProcessHub = {
 // `orphans`: the to do tasks the board frame flags as waiting for a lane the fleet no longer lists (B2; default none),
 // as the projector would flag them.
 export async function startInProcessHub(o: {
+  relay?: (store: Store) => import("../src/application/relay.ts").Relay;
   seed?: (dir: string) => void;
   dataDir?: string;
   laterTimers?: Pick<typeof globalThis, "setTimeout" | "clearTimeout">;
@@ -221,6 +222,7 @@ export async function startInProcessHub(o: {
   await transcription.start();
   const identity = o.identity ?? loadOrCreateIdentity(dir);
   const http = startHttp({
+    ...(o.relay ? { relay: o.relay(store), relayAgents: agents } : {}),
     config, identity, access, store, observation: o.observation ?? new ObservationService(tmux, 1000),
     steering: o.steering ? o.steering(store) : new SteeringService(store, tmux, o.now ?? Date.now, () => access.policy(), inbox, undefined, undefined, undefined, null,
       queue ? { queue, isManager: id => id === o.manager } : null, () => o.manager ?? null),
