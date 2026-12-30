@@ -29,13 +29,17 @@ function runFields(text: ReturnType<typeof z.string>) {
 const input = z.object(runFields(z.string()));
 export type PaneRun = z.output<typeof input>;
 
-const failures = /(?:(?<![\w.])(0|zero)\s+(?:(?:checks|tests)\s+)?)?\bfail(?:s|ed|ing|ures?)?\b|\b(?:red|broken|not\s+(?:ok|green|pass(?:es|ed|ing)?))\b/g;
-const passes = /^\s*(?:(?:all\s+(?:(?:checks|tests)\s+)?)?(?:pass(?:es|ed|ing)?|green)|ok|clean|(?:0|zero)\s+(?:(?:checks|tests)\s+)?fail(?:s|ed|ing|ures?)?)\b/;
+const failureStart = /^(?:fail(?:s|ed|ing)?|broken|not\s+(?:ok|green|passed|passing)|(?:does|did)\s+not\s+pass)\b/;
+const failureWords = /\b(?:fail(?:s|ed|ing|ures?)?|red|broken|not\s+(?:ok|green|pass(?:es|ed|ing)?))\b/;
+const zeroCounts = /(?<![\w.])(?:0|zero)\s+(?:(?:checks|tests)\s+)?(?:fail(?:s|ed|ing|ures?)?|broken)\b|\b(?:no|without)\s+failures\b|\bfail(?:ed)?\s*[:=]\s*0\b(?!\.\d)/g;
+const passes = /^(?:(?:all\s+(?:(?:checks|tests)\s+)?)?(?:pass(?:es|ed|ing)?|green)|ok|clean|(?:0|zero)\s+(?:(?:checks|tests)\s+)?fail(?:s|ed|ing|ures?)?)\b/;
 
 export function classifyCheckResult(result: string): "passed" | "failed" | null {
-  const words = result.toLowerCase();
-  for (const match of words.matchAll(failures)) if (match[1] === undefined) return "failed";
-  return passes.test(words) ? "passed" : null;
+  const words = result.toLowerCase().replace(/^[\s"'“‘([{<]+/u, "");
+  // Retain a spacer so removing a leading zero count cannot promote a later word into a verdict.
+  const evidence = words.replace(zeroCounts, " ");
+  if (failureStart.test(evidence)) return "failed";
+  return passes.test(words) && !failureWords.test(evidence) ? "passed" : null;
 }
 
 // JSON escapes unpaired surrogates. Percent-encoding the JSON gives one triplet per escaped UTF-8 byte.
