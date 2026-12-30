@@ -4,6 +4,7 @@ import { createInterface } from "node:readline";
 import type { BriefView, DecisionBlock, DecisionSide, DecisionView } from "@morndo/cockpit-api";
 import { lintExamples } from "@morndo/domain";
 import { expect, it } from "vitest";
+import { briefView } from "../../hub/src/application/cockpit-views/brief.ts";
 
 function filingSide(side: DecisionSide) {
   if (side.kind === "text") return side;
@@ -17,8 +18,8 @@ function filingBlock(block: DecisionBlock) {
   return block;
 }
 
-it("serves the iPhone comparison drawings and only one inline answer", async () => {
-  const child = spawn(process.execPath, ["apps/ios/scripts/standin.mjs", "--design"], {
+async function withPhoneStandin(mode: string, run: (origin: string) => Promise<void>) {
+  const child = spawn(process.execPath, ["apps/ios/scripts/standin.mjs", mode], {
     stdio: ["ignore", "pipe", "inherit"],
   });
   const exit = once(child, "exit");
@@ -28,7 +29,17 @@ it("serves the iPhone comparison drawings and only one inline answer", async () 
     for await (const line of lines) {
       if (/^http:\/\/127\.0\.0\.1:\d+$/.test(line)) { origin = line; break; }
     }
-    expect(origin).toBeDefined();
+    if (!origin) throw new Error("The phone stand-in did not start.");
+    await run(origin);
+  } finally {
+    lines.close();
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exit;
+  }
+}
+
+it("serves the iPhone comparison drawings and only one inline answer", async () => {
+  await withPhoneStandin("--design", async origin => {
     const get = (path: string) => fetch(origin + "/api/cockpit" + path);
     const brief = await (await get("/brief")).json() as BriefView;
     expect(brief.decisions).toHaveLength(3);
@@ -83,9 +94,26 @@ it("serves the iPhone comparison drawings and only one inline answer", async () 
     expect(await (await get("/decisions/" + draft.id)).json()).toMatchObject({
       state: "answered", doneNote: "Sent: Send the draft", canUndo: true,
     });
-  } finally {
-    lines.close();
-    if (child.exitCode === null && child.signalCode === null) child.kill();
-    await exit;
-  }
+    const updated = await (await get("/brief")).json() as BriefView;
+    expect(updated.decisions.map(row => row.id)).not.toContain(draft.id);
+    expect(updated.openCount).toBe(2);
+  });
+});
+
+it("serves the plain brief and a written-answer decision with hub defaults", async () => {
+  await withPhoneStandin("--plain", async origin => {
+    const get = (path: string) => fetch(origin + "/api/cockpit" + path);
+    const brief = await (await get("/brief")).json() as BriefView;
+    const hub = briefView([], Date.parse(brief.at));
+    expect(brief).toMatchObject({
+      title: hub.title, at: hub.at, nextBriefAt: hub.nextBriefAt,
+      cadence: hub.cadence, artwork: hub.artwork, spend: hub.spend, minutes: 0,
+    });
+    expect(brief).toMatchObject({ openCount: 1, decisions: [{ dueAt: new Date(0).toISOString(), minutes: 0 }] });
+    const detail = await (await get("/decisions/" + brief.decisions[0]!.id)).json() as DecisionView;
+    expect(detail).toMatchObject({
+      dueAt: brief.decisions[0]!.dueAt, minutes: 0,
+      need: "decision", canDecide: true, options: [], approveLabel: "",
+    });
+  });
 });

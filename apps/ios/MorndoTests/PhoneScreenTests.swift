@@ -168,6 +168,48 @@ import UIKit
         #expect(PhoneDue.line("Due tomorrow", compact: false, minutes: nil) == "Due tomorrow")
     }
 
+    @Test func hubDeadlinesUseTheEpochAndCompareInstants() throws {
+        let brief = try JSONDecoder().decode(Cockpit.BriefView.self, from: PhoneHubFixtures.brief())
+        let row = try #require(brief.decisions.first)
+        let now = try #require(Cockpit.Timestamp("2026-12-30T12:00:00Z").date)
+        let absent = PhoneDue(due: row.dueAt, now: now, minutes: row.minutes, zone: .gmt)
+        #expect(absent.words == "No deadline")
+        #expect(!absent.showsWarning)
+        let past = PhoneDue(due: "2026-12-30T09:00:00Z", now: now, zone: .gmt)
+        #expect(past.words == "Overdue")
+        #expect(past.showsWarning)
+        let future = PhoneDue(due: "2026-12-30T18:00:00Z", now: now, zone: .gmt)
+        #expect(future.words == "Due today, 18:00")
+    }
+
+    @Test func theHubBlankMastheadUsesTheBriefDayInThePhoneZone() throws {
+        var brief = try JSONDecoder().decode(Cockpit.BriefView.self, from: PhoneHubFixtures.brief())
+        let zone = try #require(TimeZone(secondsFromGMT: -4 * 3600))
+        let blank = PhoneBriefMasthead(brief, zone: zone)
+        #expect(blank.title == "The Tuesday Brief")
+        #expect(blank.article == "The")
+        #expect(blank.name == "Tuesday Brief")
+        #expect(blank.nextBriefLine == nil)
+
+        brief.title = "Morning notes"
+        brief.nextBriefAt = "2026-12-30T00:50:00Z"
+        brief.cadence = "Every morning"
+        let named = PhoneBriefMasthead(brief, zone: zone)
+        #expect(named.article == nil)
+        #expect(named.nextBriefLine == nil)
+        brief.nextBriefAt = "2026-12-30T05:30:00Z"
+        #expect(PhoneBriefMasthead(brief, zone: zone).nextBriefLine == "Next brief at 01:30. Every morning")
+    }
+
+    @Test func linksInFiledMarkdownKeepTheirWordsAndOnlyHTTPSIsTappable() {
+        let text = DecisionLinks.attributed("""
+            [Plain](http://workshop.example/notes) [Tool](workshop://open/item)
+            [App](morndo://open/item) [Script](javascript:alert) [Good](https://workshop.example/notes)
+            """)
+        #expect(String(text.characters).split(whereSeparator: \.isWhitespace) == ["Plain", "Tool", "App", "Script", "Good"])
+        #expect(text.runs.compactMap(\.link).map(\.absoluteString) == ["https://workshop.example/notes"])
+    }
+
     @Test func theHeroClipsTheRightAndBottomEdges() {
         let crop = PhoneArtworkCrop.frame(image: CGSize(width: 960, height: 600),
                                           viewport: CGSize(width: 402, height: 396))

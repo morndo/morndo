@@ -1,6 +1,7 @@
 import Foundation
 import MorndoCore
 import SwiftUI
+import Synchronization
 import Testing
 @testable import Morndo
 
@@ -37,6 +38,123 @@ import Testing
         await app.sceneChanged(.active)
         await app.sceneChanged(.active)
         #expect(await hub.briefReads == 2)
+    }
+
+    @Test func resetRereadsTheBriefAndOpenDecision() async throws {
+        let hub = TestHub()
+        let app = PhoneWorkspace(hub: hub)
+        let open = app.decision("sample")
+        await app.sceneChanged(.active)
+        let before = await hub.decisionReads
+        hub.emit(.frame(.resetSignal(.feedReset(.init()))))
+        hub.emit(.state(.offline))
+        try await waitFor { app.connection == .offline }
+        #expect(await hub.briefReads == 2)
+        #expect(await hub.decisionReads == before + 2)
+        #expect(open.view?.id == "sample")
+    }
+
+    @Test func reconnectRecoversAFailedFirstRead() async throws {
+        let hub = TestHub()
+        await hub.setBriefAvailable(false)
+        let app = PhoneWorkspace(hub: hub)
+        _ = app.decision("sample")
+        await app.sceneChanged(.active)
+        #expect(app.brief.view == nil)
+        let before = await hub.decisionReads
+        await hub.setBriefAvailable(true)
+        hub.emit(.state(.reconnecting))
+        hub.emit(.state(.connected))
+        hub.emit(.state(.offline))
+        try await waitFor { app.connection == .offline }
+        #expect(await hub.briefReads == 2)
+        #expect(await hub.decisionReads == before + 2)
+        #expect(app.brief.view?.title == "")
+    }
+
+    @Test func firstConnectAfterASuccessfulReadDoesNotReadAgain() async throws {
+        let hub = TestHub()
+        let app = PhoneWorkspace(hub: hub)
+        await app.sceneChanged(.active)
+        // The core emits reconnecting before its initial socket attempt, too.
+        hub.emit(.state(.reconnecting))
+        hub.emit(.state(.connected))
+        hub.emit(.state(.offline))
+        try await waitFor { app.connection == .offline }
+        #expect(await hub.briefReads == 1)
+    }
+
+    @Test func aLaterReconnectRereadsBothViews() async throws {
+        let hub = TestHub()
+        let app = PhoneWorkspace(hub: hub)
+        _ = app.decision("sample")
+        await app.sceneChanged(.active)
+        let before = await hub.decisionReads
+        hub.emit(.state(.reconnecting))
+        hub.emit(.state(.connected))
+        hub.emit(.state(.reconnecting))
+        hub.emit(.state(.connected))
+        hub.emit(.state(.offline))
+        try await waitFor { app.connection == .offline }
+        #expect(await hub.briefReads == 2)
+        #expect(await hub.decisionReads == before + 2)
+    }
+
+    @Test func anOptionlessHubAskExplainsWhereToAnswer() async throws {
+        let hub = TestHub()
+        await hub.requireWrittenAnswer()
+        let model = DecisionModel(hub: hub, id: "sample")
+        await model.load()
+        let view = try #require(model.view)
+        #expect(view.options == [])
+        #expect(view.approveLabel.isEmpty)
+        let bar = PhoneAnswerBar(model: model, view: view, refreshBrief: {})
+        #expect(bar.sentence == "This one needs an answer in your own words. Answer it on your Mac.")
+        #expect(bar.offeredLabels.isEmpty)
+    }
+
+    @Test func decisionMetadataReplacesTheHubsFallbackLead() async throws {
+        let hub = TestHub()
+        let model = DecisionModel(hub: hub, id: "sample")
+        await model.load()
+        var view = try #require(model.view)
+        #expect(PhoneDecisionLead.text(for: view) == nil)
+        view.contextLine = "Samples · Due 30 Dec, 09:00 UTC"
+        #expect(PhoneDecisionLead.text(for: view) == nil)
+        view.contextLine = "Ready to send."
+        #expect(PhoneDecisionLead.text(for: view) == "Ready to send.")
+    }
+
+    @Test(arguments: ["", "Sent: Ship the sample"])
+    func quickAnswerKeepsItsReceiptAndUsesTheHubsUndoRight(note: String) async {
+        let hub = TestHub(holdFirstChoice: false)
+        await hub.setReceipt(note)
+        let app = PhoneWorkspace(hub: hub)
+        await app.sceneChanged(.active)
+        #expect(app.decisionRows.map(\.id.rawValue) == ["sample"])
+        #expect(await app.answerQuickly("sample", shownLabel: "Ship the sample") == nil)
+        await app.refresh()
+        #expect(app.brief.view?.decisions.isEmpty == true)
+        #expect(app.brief.openCount == 0)
+        #expect(app.decisionRows.first?.doneNote == (note.isEmpty ? "You chose Ship the sample." : note))
+        #expect(app.canUndoQuickAnswer("sample"))
+        await hub.setUndoRight(false)
+        await app.refresh()
+        #expect(!app.canUndoQuickAnswer("sample"))
+        await hub.setUndoRight(true)
+        await app.refresh()
+        #expect(await app.undoQuickAnswer("sample") == nil)
+        #expect(app.decisionRows.first?.state == .open)
+        #expect(app.brief.openCount == 1)
+        #expect(await hub.commands == ["decision.choose", "decision.undo"])
+    }
+
+    private func waitFor(_ condition: () -> Bool) async throws {
+        for _ in 0..<100 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(condition())
     }
 
     @Test func thePhoneUsesTheMacsWordAndTheHubsReadFirstPolicy() async throws {
@@ -111,10 +229,16 @@ private actor TestHub: Hub {
     nonisolated var clockOffset: TimeInterval? { nil }
     private(set) var exchanges = 0
     private(set) var briefReads = 0
+    private(set) var decisionReads = 0
+    nonisolated private let feed = Mutex<(@Sendable (FeedSignal) -> Void)?>(nil)
     private(set) var commands: [String] = []
     private var waiting: CheckedContinuation<Void, Never>?
     private var started: CheckedContinuation<Void, Never>?
     private var answered = false
+    private var undoRight = true
+    private var briefAvailable = true
+    private var receipt = "Answer recorded."
+    private var options = #"[{"key":"ship","label":"Ship the sample","recommended":true}]"#
     private var approveLabel = "Ship the sample"
     private let holdFirstChoice: Bool
     private(set) var chosenOption: String?
@@ -124,19 +248,28 @@ private actor TestHub: Hub {
     }
 
     func changeApproveLabel(to label: String) { approveLabel = label }
+    func setBriefAvailable(_ available: Bool) { briefAvailable = available }
+    func setUndoRight(_ allowed: Bool) { undoRight = allowed }
+    func setReceipt(_ note: String) { receipt = note }
+    func requireWrittenAnswer() {
+        approveLabel = ""
+        options = "[]"
+    }
 
     func get(_ path: String) async throws -> Data {
         if path == "/brief" {
             briefReads += 1
-            throw HubFailure.unreachable("fixture")
+            guard briefAvailable else { throw HubFailure.unreachable("fixture") }
+            return PhoneHubFixtures.brief(answered ? 0 : 1)
         }
+        decisionReads += 1
         let state = answered ? "answered" : "open"
         return Data("""
-            {"id":"sample","approveLabel":"\(approveLabel)","canDecide":true,"canUndo":\(answered),
-            "cardContext":"The sample is ready.","changeRequest":null,"context":null,"contextLine":"Ready to send.",
-            "doneNote":"Answer recorded.","dueAt":"2026-12-30T18:00:00Z","goalChange":null,"guardrail":null,
-            "ifNoAnswer":null,"laneId":null,"minutes":2,"nextSteps":[],"numbers":[],"opportunity":null,
-            "options":[{"key":"ship","label":"Ship the sample","recommended":true}],"position":{"index":1,"of":1,"open":1},
+            {"id":"sample","approveLabel":"\(approveLabel)","canDecide":\(!answered),"canUndo":\(answered && undoRight),
+            "cardContext":"The sample is ready.","changeRequest":null,"context":"Ready to send.","contextLine":"Samples · No deadline",
+            "doneNote":"\(answered ? receipt : "")","dueAt":"1970-01-01T00:00:00Z","goalChange":null,"guardrail":null,
+            "ifNoAnswer":null,"laneId":null,"minutes":0,"nextSteps":[],"numbers":[],"opportunity":null,
+            "options":\(options),"position":{"index":1,"of":1,"open":1},
             "proof":null,"proposer":null,"provenance":null,"release":null,"risk":null,"rule":null,"shortTitle":"Ship",
             "state":"\(state)","suggestion":null,"title":"Ship the sample","topicId":"sample","topicName":"Samples","whyYours":null}
             """.utf8)
@@ -174,7 +307,12 @@ private actor TestHub: Hub {
         waiting = nil
     }
 
-    nonisolated func subscribe(_ onSignal: @escaping @Sendable (FeedSignal) -> Void) -> any FeedSubscription { NoSubscription() }
+    nonisolated func subscribe(_ onSignal: @escaping @Sendable (FeedSignal) -> Void) -> any FeedSubscription {
+        feed.withLock { $0 = onSignal }
+        return NoSubscription()
+    }
+
+    nonisolated func emit(_ signal: FeedSignal) { feed.withLock { $0 }?(signal) }
     nonisolated func close() {}
 
     func proveIdentity(pin: HubPin?) async throws -> HubPin {
@@ -189,5 +327,24 @@ private actor TestHub: Hub {
     func exchangeSignIn(code: String, verifier: String, device: String, install: String) async throws -> DeviceToken {
         exchanges += 1
         throw SignInFailure.refused
+    }
+}
+
+enum PhoneHubFixtures {
+    static func brief(_ openCount: Int = 1) -> Data {
+        let row = #"""
+            {"id":"sample","topicId":"owner-asks","topicName":"Workshop","title":"Ship the sample",
+             "dueAt":"1970-01-01T00:00:00Z","whyYours":"","context":"Ready to send.","minutes":0,
+             "doneNote":"","laneId":null,"state":"open","rule":null,"proposer":null,"canDecide":true,
+             "need":"decision","laterUntil":null,"doneLabel":null}
+            """#
+        return Data("""
+            {"lede":"One decision waits for you.","decisions":[\(openCount == 0 ? "" : row)],
+             "openCount":\(openCount),"minutes":0,"topics":[],"overnight":[],"burns":[],"settledBurns":[],
+             "sharedTopics":[],"spend":null,"edition":null,"inWorks":null,"burnsSub":null,
+             "drafts":{"count":0,"text":"","detail":""},"title":"","cadence":"",
+             "artwork":{"src":"","glass":"","position":"","index":0,"total":0,"title":"","manner":"","alt":"","credit":""},
+             "at":"2026-12-30T01:00:00Z","nextBriefAt":"2026-12-30T01:00:00Z","overnightSinceAt":"2026-12-30T01:00:00Z"}
+            """.utf8)
     }
 }
