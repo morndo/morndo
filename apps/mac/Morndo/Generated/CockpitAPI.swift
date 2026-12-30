@@ -2191,7 +2191,7 @@ extension Cockpit {
 
     /// One answer of a decision, chosen with `decision.choose`.
     struct DecisionOption: Codable, Hashable, Sendable {
-        /// Optional explanation of what happens when this answer is chosen.
+        /// Optional explanation of what happens when this answer is chosen. Added in 1.22.0.
         var detail: String? = nil
         /// What `decision.choose` names.
         var key: String

@@ -18,7 +18,9 @@ Contract 1.16.0 adds `DecisionView.sections` after Context. Each has a title and
 
 The same version adds optional `DecisionView.blocks`. Examples, Today and After pairs and copy text are literal. A missing list is empty. The Mac app shows a muted upgrade notice in place of each unfamiliar block or side. The other side stays visible.
 
-Contract 1.21.0 adds optional `DecisionOption.detail` for the explanation beneath an answer label. Older responses still display the label on its own. The major-1 release baseline stays unchanged.
+Contract 1.21.0 adds an optional `figure` to text and picture sides of comparisons. The figure contains a value and an optional note.
+
+Contract 1.22.0 adds optional `DecisionOption.detail` for the explanation beneath an answer label. Older responses still display the label on its own. The major-1 release baseline stays unchanged.
 
 Contract 1.17.0 lets an example or either side of a comparison carry a picture. The decision names the picture and its dimensions. Only an authorized reader of that version can fetch its PNG or JPEG with GET or HEAD.
 

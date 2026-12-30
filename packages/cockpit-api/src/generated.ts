@@ -5614,7 +5614,7 @@ export interface DecisionFigure {
  */
 export interface DecisionOption {
   /**
-   * Optional explanation of what happens when this answer is chosen.
+   * Optional explanation of what happens when this answer is chosen. Added in 1.22.0.
    */
   detail?: string;
   /**

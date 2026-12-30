@@ -438,7 +438,7 @@ pub struct DecisionOption {
     pub key: String,
     /// The words on the button.
     pub label: String,
-    /// Optional explanation of what happens when this answer is chosen.
+    /// Optional explanation of what happens when this answer is chosen. Added in 1.22.0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
     pub detail: Option<String>,

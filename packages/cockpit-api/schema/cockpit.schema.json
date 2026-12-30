@@ -4278,7 +4278,7 @@
       "description": "One answer of a decision, chosen with `decision.choose`.",
       "properties": {
         "detail": {
-          "description": "Optional explanation of what happens when this answer is chosen.",
+          "description": "Optional explanation of what happens when this answer is chosen. Added in 1.22.0.",
           "type": "string"
         },
         "key": {
@@ -15364,5 +15364,5 @@
   },
   "$id": "urn:morndo:cockpit-api:1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-contract-version": "1.21.0"
+  "x-contract-version": "1.22.0"
 }
