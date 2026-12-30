@@ -1,7 +1,8 @@
 # CI (ADR-0008 phase G): lint, types, tests, the production build and its own checks (no state gallery, the entry and
 # the whole client's JS within budget), then every e2e on a synthetic office with tmux and Playwright's Chromium, whose
 # screenshots are kept as an artifact.
-# Actions are pinned by full commit SHA, resolved from their release tags on 2026-10-02:
+# Actions are pinned by full commit SHA. The download pin matches the release workflow.
+#   actions/download-artifact v7.0.0, https://github.com/actions/download-artifact/releases/tag/v7.0.0
 #   actions/checkout v7.0.1 (2026-07-20), https://github.com/actions/checkout/releases/tag/v7.0.1
 #   actions/setup-node v7.0.0 (2026-07-14), https://github.com/actions/setup-node/releases/tag/v7.0.0
 #   actions/upload-artifact v7.0.1 (2026-04-10), https://github.com/actions/upload-artifact/releases/tag/v7.0.1
@@ -62,6 +63,9 @@ jobs:
       - name: Types
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: npm run check
+      - name: Mac UI test coverage and workflow
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: node --test apps/mac/scripts/ci.test.ts
       # The release workflow compiles every package and app like this, but only after the tag. An import that leaves its
       # package passes the type check above and fails there.
       - name: Compiles as a release
@@ -314,7 +318,6 @@ jobs:
       - run: node apps/mac/scripts/tokens.ts --check
       - run: node apps/mac/scripts/icons.ts --check
       - run: node --test apps/mac/scripts/generators.test.ts
-      - run: node --test apps/mac/scripts/ci.test.ts
 
       - name: Check compatibility and released baselines
         env:
@@ -389,11 +392,9 @@ jobs:
       - run: node scripts/sessions-check.ts --bin target/release --times
       - run: node scripts/cockpit-contract-v5-check.ts --sessions-bin target/release
 
-  mac:
-    # The Mac app (ADR-0045): the core for Apple silicon, the app with no warnings, the unit tests and the locked UI
-    # suite against stand-ins started from the repository. Automation mode is switched on for the UI tests.
+  # The Mac app (ADR-0045): build the core for Apple silicon, check the app for warnings and run the unit tests.
+  mac-build:
     runs-on: macos-26
-    # The UI suite alone takes about 50 minutes; 60 cancelled a run that ran slow (2026-12-02).
     timeout-minutes: 90
     defaults:
       run:
@@ -439,8 +440,55 @@ jobs:
       - name: Build the app (no warnings in the app target)
         working-directory: apps/mac
         run: |
-          xcodebuild build -project Morndo.xcodeproj -scheme Morndo -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/dd" | tee "$RUNNER_TEMP/build.log"
+          xcodebuild build-for-testing -project Morndo.xcodeproj -scheme Morndo -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/dd" | tee "$RUNNER_TEMP/build.log"
           if grep -E 'apps/mac/Morndo/.*warning:' "$RUNNER_TEMP/build.log"; then echo "warnings in the app target"; exit 1; fi
+
+      - name: Unit tests
+        run: |
+          xcodebuild test-without-building -xctestrun "$RUNNER_TEMP/dd/Build/Products/"*.xctestrun -destination 'platform=macOS' -only-testing:MorndoTests
+
+      # Preserve executable modes, framework symlinks and signatures. Keep the run file beside its products.
+      - name: Pack the test products and session binaries
+        run: |
+          tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/mac-tests.tar" dd/Build/Products session-runtime/release/{morndo-sessiond,morndo-keeper}
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mac-tests
+          path: ${{ runner.temp }}/mac-tests.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  # Run the locked UI suite against fresh stand-ins. A failed part leaves the other two running.
+  mac-ui:
+    needs: mac-build
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    runs-on: macos-26
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: package.json # engines.node
+          cache: npm
+
+      - run: npm ci
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: mac-tests
+          path: ${{ runner.temp }}
+
+      - run: tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/mac-tests.tar"
 
       - name: Display options of this runner
         run: |
@@ -494,10 +542,6 @@ jobs:
           swift "$RUNNER_TEMP/display-mode.swift" || echo "the display mode step could not run; the screen stays as it is"
           swift -e 'import AppKit; if let s = NSScreen.main { print("main screen now: frame=\(s.frame) visibleFrame=\(s.visibleFrame) scale=\(s.backingScaleFactor)") }' || true
 
-      - name: Unit tests
-        working-directory: apps/mac
-        run: xcodebuild test -project Morndo.xcodeproj -scheme Morndo -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/dd" -only-testing:MorndoTests
-
       # Keyboard navigation (System Settings, Keyboard) is the global default AppleKeyboardUIMode: 2 is "all controls".
       # The Full Keyboard Access UI tests skip where it is off; this turns it on for the runner's user, here only.
       - name: Keyboard navigation on
@@ -510,7 +554,7 @@ jobs:
           MORNDO_SESSIONS_BIN: ${{ runner.temp }}/session-runtime/release
         run: |
           sudo automationmodetool enable-automationmode-without-authentication
-          apps/mac/scripts/ui-test.sh "$RUNNER_TEMP/dd" -test-timeouts-enabled YES -maximum-test-execution-time-allowance 300 -resultBundlePath "$RUNNER_TEMP/ui-tests.xcresult"
+          apps/mac/scripts/ui-test.sh "$RUNNER_TEMP/dd" --part ${{ matrix.part }} -test-timeouts-enabled YES -maximum-test-execution-time-allowance 300 -resultBundlePath "$RUNNER_TEMP/ui-tests.xcresult"
 
       # The evidence of a failed UI run: the result bundle (every test's steps, screenshots and the app's crash logs).
       # actions/upload-artifact v7.0.1 README: `retention-days` is the days the artifact is kept, `if-no-files-found` is
@@ -519,7 +563,16 @@ jobs:
         if: ${{ failure() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: mac-ui-test-results
+          name: mac-ui-test-results-${{ matrix.part }}
           path: ${{ runner.temp }}/ui-tests.xcresult
           if-no-files-found: warn
           retention-days: 7
+
+  # Keep a single mac check. A skipped job can satisfy a required check, so explicitly require both successes.
+  mac:
+    needs: [mac-build, mac-ui]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          [[ "${{ needs.mac-build.result }}" == success && "${{ needs.mac-ui.result }}" == success ]]
