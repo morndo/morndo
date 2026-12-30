@@ -103,7 +103,12 @@ const states = [
         },
       ],
     },
-    "asks_for_money",
+    "One question was left out: it seemed to ask Grok to buy, book, order or pay.",
+  ],
+  [
+    "omitted",
+    { ...base, talks: [{ talk, report, omitted: { time, reason: "asks_for_money" } }] },
+    "One question was left out: it seemed to ask Grok to buy, book, order or pay.",
   ],
   [
     "approved",
@@ -171,7 +176,10 @@ for (const [id, state, needle] of states)
         expect(await outstanding.count()).toBe(1);
         expect(await outstanding.innerText()).toContain(text);
       }
-      if (id === "money") expect(await page.getByRole("button", { name: "Send", exact: true }).count()).toBe(0);
+      if (id === "money") {
+        expect(await page.locator("body").innerText()).not.toContain("Order one for me.");
+        expect(await page.getByRole("button", { name: "Send", exact: true }).count()).toBe(0);
+      }
       if (process.env.RELAY_CAPTURES)
         await page.screenshot({
           path: join(process.env.RELAY_CAPTURES, id + ".png"),

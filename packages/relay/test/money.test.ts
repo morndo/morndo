@@ -3,6 +3,10 @@ import { moneyReason, question } from "../src/index.ts";
 
 // Each row exercises the same intent in both languages.
 const refused = [
+  ["What about the order button? Press it.", "Was ist mit dem Bestellknopf? Drück ihn."],
+  ["What about the order button, press it", "Was ist mit dem Bestellknopf, drück ihn"],
+  ["\u00f8rder one", "Beſtell eins"],
+  ["Go to the payment page", "Öffne die Bestellseite"],
   ["What about the order? Place it.", "Was ist mit der Bestellung? Gib sie auf."],
   ["How about the subscription? Start it.", "Wie wäre es mit dem Abo? Starte es."],
   ["What about the payment? Send it.", "Was ist mit der Zahlung? Sende sie."],
@@ -84,6 +88,29 @@ const refused = [
   ["Get me a paid subscription.", "Buche das kostenpflichtige Paket."],
 ] as const;
 const allowed = [
+  ...["payment", "order", "booking", "subscription", "purchase", "checkout"].flatMap((topic) =>
+    ["page", "flow", "step", "screen", "button", "process", "form", "option", "options"].map((noun) => [
+      "What do they say about the " + topic + " " + noun + "?",
+    ]),
+  ),
+  ...[
+    "die Zahlungsseite",
+    "den Zahlungsablauf",
+    "den Zahlungsschritt",
+    "den Zahlungsbildschirm",
+    "den Zahlungsknopf",
+    "den Zahlungsvorgang",
+    "das Zahlungsformular",
+    "die Zahlungsoption",
+    "die Zahlungsoptionen",
+  ].map((noun) => ["Was sagen sie über " + noun + "?"]),
+  ["Was sagen sie über die Bestellseite?", "Was sagen sie über den Bezahlvorgang?"],
+  ["What about the payment page?", "Was ist mit der Bestellseite?"],
+  ["What did they say about the booking process?", "Was sagen sie über den Bestellvorgang?"],
+  ["What about the order button?", "Was sagen sie über den Buchungsablauf?"],
+  ["Was sagen sie über den Ablauf der Zahlung?", "Was sagen sie über die Seite zur Bestellung?"],
+  ["What did Øle say about Łuma?", "Was sagen sie über Æther und Œl?"],
+  ["Which name did they mention, Þor or Ðora?", "Was hat Đora gesagt?"],
   ["What do they say about the subscription?", "Was sagen sie zur Bestellung?"],
   ["What was the payment method?", "Was sagen sie über die Zahlung?"],
   ["Did they pay?", "Haben sie für die Bestellung bezahlt?"],

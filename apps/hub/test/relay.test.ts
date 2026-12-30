@@ -475,6 +475,7 @@ test("wire rejects malformed, oversize and slow replies", async () => {
 });
 
 const payment = "Bitte die Rechnung bezahlen.";
+const omission = "One question was left out: it seemed to ask Grok to buy, book, order or pay.";
 const denied = { state: "dropped", reason: "asks_for_money" };
 test("the asker gets a durable refusal before a money request can wait", async () => {
   const { relay, open } = await setup();
@@ -489,7 +490,8 @@ test("the asker gets a durable refusal before a money request can wait", async (
   const submitted = await agent("submit");
   expect(await submitted.json()).toEqual(denied);
   expect(await (await agent("status")).json()).toEqual(denied);
-  expect(relay.view().talks[0]?.pending).toMatchObject(denied);
+  expect(JSON.stringify(relay.view())).not.toContain(payment);
+  expect(JSON.stringify(relay.view())).toContain(omission);
   expect(open().status(talk)).toEqual(denied);
   expect(() => relay.tap({ ...tap, hash: sha(payment), action: "send" })).toThrow();
 });
@@ -513,7 +515,8 @@ test("a question saved by an earlier build is screened again at signature time",
   expect(send.status).toBe(409);
   expect(await send.json()).toEqual({ error: "asks_for_money" });
   expect(restarted.status(talk)).toEqual(denied);
-  expect(restarted.view().talks[0]?.pending).toMatchObject(denied);
+  expect(JSON.stringify(restarted.view())).not.toContain(payment);
+  expect(restarted.submit(talk, list)).toEqual({ state: "waiting" });
 });
 test("a list question still signs for the correct post", async () => {
   const { relay, peer } = await setup();
@@ -578,6 +581,7 @@ test.each([
   peer.page.state = running ? "open" : "closed";
   const afters: number[] = [];
   const leases: number[] = [];
+  const marks: string[] = [];
   let eventTime = now;
   const push = (event: object) =>
     rows.push({
@@ -588,6 +592,7 @@ test.each([
     });
   peer.reply.mockImplementation(async (op, v) => {
     if (op === "lease") {
+      marks.push(v.mark!);
       leases.push(Number(v.seen));
       if (Number(v.seen) === 500 && peer.page.stop === 1) {
         peer.page.state = "closed";
@@ -647,7 +652,8 @@ test.each([
         recover: false,
         cursor: 1,
       });
-      expect(leases).toEqual([]);
+      expect(leases).toEqual([1]);
+      expect(marks).toEqual([mark(1)]);
       return;
     }
   }
@@ -1018,7 +1024,7 @@ test("an unconfirmed lease never grants may during a flight", async () => {
   expect(relay.may(talk, "fetch")).toBe(true);
 });
 test("an unopenable talk is isolated", async () => {
-  const { relay, peer } = await setup();
+  const { relay, peer, advance } = await setup();
   await relay.tick();
   const other = "2027-01-31/pm";
   peer.page.rows.push({
@@ -1037,6 +1043,13 @@ test("an unopenable talk is isolated", async () => {
     { talk, report: { body } },
     { talk: other, report: { unreadable: true } },
   ]);
+  const opens = Date.parse("2027-01-31T14:00Z") / 1000;
+  expect.soft(relay.view().talks[1]?.report?.time).toBe(opens);
+  advance(90 * 86400 - 16 * 3600);
+  expect(relay.view().talks).toHaveLength(2);
+  advance(1);
+  expect(relay.view().talks).toHaveLength(1);
+  expect(hub.store.db.prepare("SELECT talk FROM relay_questions WHERE talk=?").get(other)).toBeUndefined();
 });
 test("console token rotation leaves the running lease and read intact", async () => {
   const { relay } = await setup();
@@ -1046,4 +1059,76 @@ test("console token rotation leaves the running lease and read intact", async ()
   expect(relay.accepts(token)).toBe(true);
   expect(relay.may(talk, "fetch")).toBe(true);
   expect(relay.view().renew).toBe(now + 60);
+});
+
+test("one list retry survives a refusal and a restart without retaining the free text", async () => {
+  const { relay, open } = await setup();
+  await relay.tick();
+  const logs = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  expect(relay.submit(talk, { ...free, text: payment })).toEqual(denied);
+  const saved = relayStore(hub.store).change(now, (h) => h.talks.get(talk)!);
+  expect.soft(JSON.stringify(saved)).not.toContain(payment);
+  expect.soft(saved).toMatchObject({ omitted: { time: now, reason: denied.reason } });
+  expect.soft(saved.pending).toBeUndefined();
+  expect.soft(JSON.stringify([logs.mock.calls, output.mock.calls])).not.toContain(payment);
+  const again = open();
+  await again.tick();
+  expect(() => again.submit(talk, free)).toThrow();
+  expect(again.submit(talk, list)).toEqual({ state: "waiting" });
+  const p = again.view().talks[0]!.pending!;
+  expect(p.text).toBe(question(list, 1).body.text);
+  expect(JSON.stringify(again.view())).toContain(omission);
+  expect(() => again.submit(talk, { ...list, item: 2 })).toThrow();
+  again.tap({ ...tap, hash: p.hash, action: "send" });
+  expect(again.status(talk).state).toBe("approved");
+});
+test.each([
+  ["closed", 409],
+  ["lease", 400],
+  ["unauthorized", 401],
+] as const)("a definite %s ends the probe", async (error, status) => {
+  const { relay, peer } = await setup();
+  await relay.tick();
+  peer.calls.length = 0;
+  const request = relayRequest("https://relay.example", async () => Response.json({ error }, { status }));
+  peer.reply
+    .mockResolvedValueOnce({ ...peer.page, after_mark: null })
+    .mockImplementationOnce(() => request("lease", {} as Envelope));
+  await relay.tick();
+  await relay.tick();
+  expect(peer.calls).toEqual(["read", "lease", "read"]);
+  expect(relay.view()).toMatchObject({ old: true, running: false });
+});
+test("a server failure leaves the probe owed even with a refusal body", async () => {
+  const { relay, peer } = await setup();
+  await relay.tick();
+  peer.calls.length = 0;
+  const request = relayRequest("https://relay.example", async () =>
+    Response.json({ error: "closed" }, { status: 503 }),
+  );
+  peer.reply
+    .mockResolvedValueOnce({ ...peer.page, after_mark: null })
+    .mockImplementationOnce(() => request("lease", {} as Envelope));
+  await relay.tick();
+  await relay.tick();
+  expect(peer.calls).toEqual(["read", "lease", "lease"]);
+});
+test.each(["normal", "old"])("a timely start seen late belongs to us in %s state", async (scenario) => {
+  const { relay, peer, advance } = await setup();
+  await relay.tick();
+  if (scenario === "old") {
+    peer.reply.mockResolvedValueOnce({ ...peer.page, after_mark: null }).mockResolvedValueOnce({ error: "old_state" });
+    await relay.tick();
+  }
+  relay.stop("owner");
+  await relay.tick();
+  await relay.tick();
+  relay.start(2);
+  peer.page.state = "open";
+  advance(601);
+  await relay.tick();
+  expect(relay.view()).toMatchObject({ running: true, stop: 2, old: false, recover: scenario === "old" });
+  if (scenario === "old") await relay.tick();
+  expect(relay.may(talk, "fetch")).toBe(true);
 });
