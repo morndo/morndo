@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { HUB_TTL_MS, type Message } from "@morndo/domain";
 import { parseBriefMarkdown } from "../src/adapters/brief-template.ts";
+import { log } from "../src/adapters/log.ts";
 import { startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 
 const NOW = Date.parse("2026-10-01T23:30:00Z");
@@ -27,7 +28,10 @@ beforeEach(async () => {
   lanes = hub.agents.issue("lanes", "worker").secret;
   hub.store.saveSetting("time_zone", "Europe/Berlin");
 });
-afterEach(async () => { await hub?.close(); });
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await hub?.close();
+});
 
 const draft = (headline = HEADLINE) => ({
   ...parseBriefMarkdown(example).draft, due: now + DAY, headline,
@@ -103,12 +107,54 @@ it("reports words by reference and stops matching after a take-back", async () =
   const response = await hub.post(`/api/escalations/${id}/answer`, { text: words, requestId: randomUUID(), seen: item.version }, { cookie });
   expect(response.status).toBe(200);
   const problems = await refused(await call("", draft()));
-  expect(problems[0]?.text).toContain(`answered in words, look for [${id}] in your conversation`);
+  expect(problems[0]?.text).toContain(`answered in words, look for "About ${id}:" in your conversation`);
   expect(JSON.stringify({ problems, saved: hub.store.decisions(), audit: hub.store.audit() })).not.toContain(words);
   const authenticated = hub.access.authenticate(cookie.split("=")[1]!);
   expect(authenticated).toBeTruthy();
   expect(await hub.escalations.takeBack(authenticated!, id, randomUUID())).toMatchObject({ ok: true });
   await file();
+});
+
+it("tells the drafting lane to ask the manager about an answer in words", async () => {
+  const id = await file(draft(), "sprout");
+  expect((await call(`/${id}/forward`)).status).toBe(200);
+  const cookie = `__Host-morndo=${await hub.cookie()}`;
+  const item = hub.escalations.board().items.find(item => item.id === id)!;
+  const words = "Try the plum basket.";
+  const response = await hub.post(`/api/escalations/${id}/answer`, { text: words, requestId: randomUUID(), seen: item.version }, { cookie });
+  expect(response.status).toBe(200);
+  const problems = await refused(await call("", draft(), "sprout"));
+  expect(problems[0]?.text).toContain("answered in words, ask the manager what was said");
+  expect(problems[0]?.text).not.toContain("About");
+  expect(problems[0]?.text).not.toContain(words);
+});
+
+it("matches an answered withdrawal and skips a withdrawal with only a note", async () => {
+  const answered = await file();
+  const unanswered = await file();
+  const cookie = `__Host-morndo=${await hub.cookie()}`;
+  const item = hub.escalations.board().items.find(item => item.id === answered)!;
+  const response = await hub.post(`/api/escalations/${answered}/answer`, { key: "b", requestId: randomUUID(), seen: item.version }, { cookie });
+  expect(response.status).toBe(200);
+  expect((await call(`/${answered}/withdraw`, { why: "The trial ended." })).status).toBe(200);
+  expect((await call(`/${unanswered}/withdraw`, { why: "The sample expired." })).status).toBe(200);
+  const problems = await refused(await call("", draft()));
+  expect(problems).toEqual([{ level: "error", code: "already_answered", where: "headline",
+    text: expect.stringMatching(new RegExp(`^${answered} .*b: Extend the triage script · The trial ended\\.`)),
+  }]);
+});
+
+it.each(["file", "forward", "unmatched override"])("logs only the refusal codes and earlier ids for %s", async mode => {
+  const earlier = await file(draft(), "sprout");
+  expect((await call(`/${earlier}/forward`)).status).toBe(200);
+  const repeat = await file(draft(), "pebble");
+  await settle(earlier, "Keep the trial settings.");
+  const info = vi.spyOn(log, "info").mockImplementation(() => {});
+  const attempt = mode === "file" ? call("", draft())
+    : mode === "forward" ? call(`/${repeat}/forward`) : call("?again=d-99", draft(), "pebble");
+  await refused(await attempt);
+  const line = mode === "unmatched override" ? /^brief refused \(1\): bad_again$/ : new RegExp(`^brief refused \\(1\\): already_answered \\(${earlier}\\)$`);
+  expect(info.mock.calls).toEqual([[expect.stringMatching(line)]]);
 });
 
 it("shows a lane its own decisions and checks across lanes when the manager forwards", async () => {

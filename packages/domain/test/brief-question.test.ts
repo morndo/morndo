@@ -12,6 +12,9 @@ it.each([
   [["Ticket Q-18", "Close the umbrella ticket?"], ["Umbrella", "Close ticket q-18?"]],
   [["Artwork", "Use the blue, square cover?"], ["Square cover", "Use blue artwork?"]],
   [["Lager", "Das Paket im Lager öffnen?"], ["Paket", "Paket im Lager offnen!"]],
+  [["Garden", "Approve option 1: plant bulbs today"], ["Garden", "Approve option 2: plant bulbs today"]],
+  [["Garden", "Choose option merge-4: plant bulbs"], ["Garden", "Approve option merge-5: plant bulbs"]],
+  [["Garden", "Choose option b: plant bulbs"], ["Garden", "Plant bulbs"]],
 ])("matches %j and %j", (left, right) => {
   expect(briefQuestionScore(question(left), question(right))).toBeGreaterThanOrEqual(0.6);
   expect(briefQuestionScore(question(right), question(left))).toBe(briefQuestionScore(question(left), question(right)));
@@ -27,6 +30,9 @@ it.each([
   [["Artwork", "Paint the square cover blue?"], ["Artwork", "Print the square cover red?"]],
   [["Lager", "Das Paket im Lager öffnen?"], ["Lager", "Den Schrank im Lager reparieren?"]],
   [["The", "Is it?"], ["Die", "Ist es?"]],
+  [["Shed", "Approve option b: paint it today"], ["Fence", "Approve option b: paint it today"]],
+  [["Release", "Approve option a: start it today"], ["Backup", "Approve option a: start it today"]],
+  [["Shed", "Approve option b: paint panels today"], ["Fence", "Approve option b: paint panels today"]],
 ])("distinguishes %j from %j", (left, right) => {
   expect(briefQuestionScore(question(left), question(right))).toBeLessThan(0.6);
 });

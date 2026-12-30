@@ -249,8 +249,71 @@ describe("filing a brief", () => {
     const closed = await json(await fetch(`${hub.base}/api/escalations`, { headers: { cookie: `__Host-morndo=${cookie}`, origin: ORIGIN } }));
     expect(closed.items).toMatchObject([{ id: "ny-400", status: "settled" }]);
     const taken = await agent(manager()).call("POST", "/api/agent/decisions", { markdown });
-    expect(taken.status).toBe(409);
-    expect((await json(taken)).error).toBe("ref_taken");
+    expect(taken.status).toBe(422);
+    expect(await json(taken)).toMatchObject({ error: "brief_refused", problems: [
+      { code: "already_answered", where: "headline", text: expect.stringContaining("kept manual triage") },
+    ] });
+  });
+
+  it.each(["dry run", "new brief", "forward"])("reads a new list closure before checking a %s", async mode => {
+    const dir = mkdtempSync(join(tmpdir(), "morndo-brief-ledger-"));
+    extras.push(dir);
+    const path = join(dir, "ledger.json");
+    writeFileSync(path, JSON.stringify({ needsYou: [{ id: "ny-410", kind: "tap", question: "How should triage work?" }], needsYouClosed: [] }));
+    await boot({ ledger: path });
+    const api = agent(manager());
+    const markdown = example();
+    const withRef = markdown.replace("project: support\n", "project: support\nref: ny-410\n");
+    expect((await api.call("POST", "/api/agent/decisions", { markdown: withRef })).status).toBe(201);
+    let response: () => Promise<Response>;
+    if (mode === "forward") {
+      const draft = await agent(worker(), "sprout").call("POST", "/api/agent/decisions", { markdown });
+      expect(draft.status).toBe(201);
+      expect((await json(draft)).id).toBe("d-1");
+      response = () => api.call("POST", "/api/agent/decisions/d-1/forward");
+    } else {
+      const query = mode === "dry run" ? "?dry=1" : "";
+      response = () => api.call("POST", "/api/agent/decisions" + query, { markdown });
+    }
+    writeFileSync(path, JSON.stringify({ needsYou: [], needsYouClosed: [
+      { id: "ny-410", question: "How should triage work?", answer: "Kept manual triage.", closedAt: new Date(now).toISOString() },
+    ] }));
+    expect(hub.store.brief("ny-410")?.state).toBe("open");
+    const next = hub.store.peekBriefNumber();
+    const repeat = await response();
+    expect(repeat.status).toBe(422);
+    expect(await json(repeat)).toMatchObject({ problems: [
+      { code: "already_answered", text: expect.stringMatching(/^ny-410 .*Kept manual triage\./) },
+    ] });
+    expect(hub.store.peekBriefNumber()).toBe(next);
+    expect(hub.store.brief("ny-410")?.state).toBe("settled");
+    if (mode === "forward") expect(hub.store.brief("d-1")?.state).toBe("draft");
+  });
+
+  it("explains how to reopen without the earlier answer's ref", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "morndo-brief-ledger-"));
+    extras.push(dir);
+    const path = join(dir, "ledger.json");
+    writeFileSync(path, JSON.stringify({ needsYou: [{ id: "ny-420", kind: "tap", question: "How should triage work?" }], needsYouClosed: [] }));
+    await boot({ ledger: path });
+    const api = agent(manager());
+    const markdown = example();
+    const withRef = markdown.replace("project: support\n", "project: support\nref: ny-420\n");
+    expect((await api.call("POST", "/api/agent/decisions", { markdown: withRef })).status).toBe(201);
+    writeFileSync(path, JSON.stringify({ needsYou: [], needsYouClosed: [
+      { id: "ny-420", question: "How should triage work?", answer: "Kept manual triage.", closedAt: new Date(now).toISOString() },
+    ] }));
+    expect((await api.call("GET", "/api/agent/decisions")).status).toBe(200);
+    const repeat = await api.call("POST", "/api/agent/decisions", { markdown: withRef });
+    expect(repeat.status).toBe(422);
+    expect(await json(repeat)).toMatchObject({ problems: [{
+      code: "already_answered",
+      text: expect.stringContaining("If it is really open again, file it without the ref and with --again ny-420"),
+    }] });
+    const again = await api.call("POST", "/api/agent/decisions?again=ny-420", { markdown });
+    expect(again.status).toBe(201);
+    expect((await json(again)).id).toBe("d-1");
+    expect(hub.store.brief("d-1")?.ref).toBeNull();
   });
 });
 
