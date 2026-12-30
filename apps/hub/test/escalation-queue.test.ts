@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { endpointId, sessionId, type Message } from "@morndo/domain";
+import { DECISION_SETTLE_MS, endpointId, sessionId, type Message } from "@morndo/domain";
 import { Store } from "../src/adapters/store.ts";
 import { ledgerReader } from "../src/adapters/ledger.ts";
 import { fleetDeliveries } from "../src/adapters/fleet-deliveries.ts";
@@ -18,6 +18,7 @@ import { watchDecisions } from "../src/application/cockpit-views/decisions.ts";
 import { DecisionLater } from "../src/application/decision-later.ts";
 import { EscalationService, type SettleInDoubt, type Watch } from "../src/application/escalation-service.ts";
 import { ManagerQueue } from "../src/application/manager-queue.ts";
+import { NotificationService } from "../src/application/notification-service.ts";
 import type { Authenticated } from "../src/application/access-service.ts";
 import type { Deliveries } from "../src/application/ports.ts";
 import { localNode, memoryBackend, until, type MemoryBackend } from "./helpers/fake-fleet.ts";
@@ -84,6 +85,164 @@ async function start(o: { on?: boolean; deliveries?: Deliveries; settle?: Settle
 const item = (svc: EscalationService, id = "ny-7") => svc.board().items.find(i => i.id === id);
 const answers = () => store.audit(50).filter(a => a.type === "EscalationAnswered").map(a => a.body);
 const ship = (svc: EscalationService, request = "r1") => svc.answer(auth, "ny-7", { kind: "option", key: "ship" }, request);
+
+function reopenStore() {
+  for (const active of running.splice(0)) { active.queue.stop(); active.svc.stop(); }
+  store.close();
+  store = new Store(dir);
+}
+
+function watchNotifications(svc: EscalationService) {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.setSystemTime(T0);
+  const send = vi.fn(async () => ({ status: 201 }));
+  const notifications = new NotificationService({
+    send, store: {
+      pushSubscriptions: () => [{ endpointId: "phone", endpoint: "https://push.example.test/phone", p256dh: "sample-key", auth: "sample-auth" }],
+      savePushSubscription: () => {}, deletePushSubscription: () => false, record: () => {},
+    },
+  });
+  notifications.board(svc.board().items);
+  const unsubscribe = svc.subscribe(board => notifications.board(board.items));
+  return {
+    send,
+    counts: () => notifications.counts(),
+    async flush() {
+      await vi.advanceTimersByTimeAsync(DECISION_SETTLE_MS + 5000);
+      await notifications.settled();
+    },
+    stop() {
+      unsubscribe();
+      notifications.stop();
+      vi.useRealTimers();
+    },
+  };
+}
+
+const sampleAsk: Message = {
+  id: "m9", at: T0, author: { kind: "agent", name: "manager" }, kind: "text",
+  text: "Choose a sample cover.\n\n[buttons ny-9] blue=Blue | green=Green",
+};
+const sampleTap = (at: number, key = "blue", label = "Blue"): Message => ({
+  id: `p9-${key}`, at, author: { kind: "principal", name: "You" }, kind: "text", text: `[tap ny-9] ${key} (${label})`,
+});
+const sampleListItem = { id: "ny-9", kind: "tap", question: "Which cover should the sample booklet use?" };
+const sampleUnreadable = {
+  id: "ny-9", status: "open", source: "unreadable", answerable: "cant_check",
+  title: "Choose a sample cover.", context: "Choose a sample cover.",
+  options: [{ key: "blue", label: "Blue", detail: null }, { key: "green", label: "Green", detail: null }],
+};
+
+describe("button asks during a list outage", () => {
+  it("shows and notifies a button ask arriving during an outage", async () => {
+    writeFileSync(ledgerPath, JSON.stringify({ needsYou: [] }));
+    manager = [];
+    const svc = await start();
+    const notices = watchNotifications(svc);
+    try {
+      writeFileSync(ledgerPath, "{ half-written");
+      svc.poll();
+      manager = [{ ...sampleAsk, at: ++clock }];
+      svc.poll();
+      expect(svc.board().ledger.ok).toBe(false);
+      expect.soft(item(svc, "ny-9")).toMatchObject(sampleUnreadable);
+      await notices.flush();
+      expect.soft(notices.send).toHaveBeenCalledTimes(1);
+
+      writeFileSync(ledgerPath, JSON.stringify({ needsYou: [sampleListItem] }));
+      svc.poll();
+      expect(svc.board().ledger.ok).toBe(true);
+      expect(item(svc, "ny-9")).toMatchObject({ title: sampleListItem.question, status: "open", source: "open" });
+      await notices.flush();
+      expect(notices.send).toHaveBeenCalledTimes(1);
+    } finally {
+      notices.stop();
+    }
+  });
+
+  it.each(["open", "closed"] as const)("waits for the list before showing old history on restart ($0)", async state => {
+    const list = JSON.stringify(state === "closed"
+      ? { needsYouClosed: [{ ...sampleListItem, resolution: "Blue was chosen." }] }
+      : { needsYou: [sampleListItem] });
+    writeFileSync(ledgerPath, list);
+    manager = [sampleAsk];
+    clock = T0 + 60_000;
+    await start();
+    expect(store.decisions()).toEqual([]);
+    rmSync(ledgerPath);
+    reopenStore();
+
+    const svc = await start();
+    const notices = watchNotifications(svc);
+    try {
+      expect(svc.board().ledger.ok).toBe(false);
+      expect.soft(svc.board().items).toEqual([]);
+      expect.soft(notices.counts().decisions).toBe(0);
+      await notices.flush();
+      expect.soft(notices.send).not.toHaveBeenCalled();
+
+      writeFileSync(ledgerPath, list);
+      svc.poll();
+      expect(svc.board().ledger.ok).toBe(true);
+      expect.soft(svc.board().items).toMatchObject(state === "closed" ? [] : [
+        { id: "ny-9", title: sampleListItem.question, status: "open", source: "open", answerable: null },
+      ]);
+      await notices.flush();
+      expect(notices.send).toHaveBeenCalledTimes(state === "closed" ? 0 : 1);
+    } finally {
+      notices.stop();
+    }
+  });
+
+  it.each(["outage", "list"] as const)("honors a later pane tap on an ask first seen from the %s", async source => {
+    writeFileSync(ledgerPath, JSON.stringify({ needsYou: [] }));
+    manager = [];
+    const svc = await start();
+    const notices = watchNotifications(svc);
+    try {
+      writeFileSync(ledgerPath, source === "outage" ? "{ half-written" : JSON.stringify({ needsYou: [sampleListItem] }));
+      manager = [{ ...sampleAsk, at: ++clock }];
+      svc.poll();
+      const before = item(svc, "ny-9")!;
+      expect(before.status).toBe("open");
+      writeFileSync(ledgerPath, "{ half-written");
+      const pressed = sampleTap(++clock);
+      manager.push(pressed);
+      svc.poll();
+      expect.soft(item(svc, "ny-9")).toMatchObject({
+        title: before.title, context: before.context, options: before.options, version: before.version,
+        source: "unreadable", status: "answered",
+        decision: { choice: { key: "blue", label: "Blue" }, at: pressed.at, via: "elsewhere" },
+      });
+      await notices.flush();
+      expect(notices.send).not.toHaveBeenCalled();
+    } finally {
+      notices.stop();
+    }
+  });
+
+  it("ignores the hub's paste on the next outage poll and honors an owner's later tap", async () => {
+    manager = [];
+    rmSync(ledgerPath);
+    const svc = await start();
+    manager = [{ ...sampleAsk, at: ++clock }];
+    svc.poll();
+    expect(item(svc, "ny-9")).toMatchObject(sampleUnreadable);
+
+    const key = "answer:ny-9:m9:option:blue";
+    expect(store.startSend(key, ++clock)).toBe(true);
+    store.finishSend(key, clock);
+    manager.push(sampleTap(clock));
+    svc.poll();
+    expect(item(svc, "ny-9")).toMatchObject({ status: "open", decision: null });
+
+    manager.push(sampleTap(++clock, "green", "Green"));
+    svc.poll();
+    expect(item(svc, "ny-9")).toMatchObject({
+      status: "answered", decision: { choice: { key: "green", label: "Green" }, via: "elsewhere" },
+    });
+  });
+});
 
 describe("an answer to the manager through the queue (spec §9.1)", () => {
   it("is queued under its answer key, counts as given (E8), and waits with its reason; nothing is typed by the hub", async () => {
@@ -548,16 +707,20 @@ it("keeps a main-version time answer queued across a hub restart", async () => {
 
 describe("withdrawn owner tasks whose items are still on the list", () => {
   it.each([
-    { name: "a queued answer", queued: true, parked: false, restart: false },
-    { name: "a Later item", queued: false, parked: true, restart: false },
-    { name: "a queued answer and a Later item after restart", queued: true, parked: true, restart: true },
-  ])("preserves $name through an unreadable list", async ({ queued, parked, restart }) => {
+    { name: "a queued answer", queued: true, parked: false, restart: false, typed: false },
+    { name: "a Later item", queued: false, parked: true, restart: false, typed: false },
+    { name: "a queued answer and a Later item after restart", queued: true, parked: true, restart: true, typed: false },
+    { name: "a typed answer and a Later item after restart", queued: true, parked: true, restart: true, typed: true },
+  ])("preserves $name through an unreadable list", async ({ queued, parked, restart, typed }) => {
     const queuedAsk = { id: "ny-7", kind: "time", question: "Call the sample shop" };
     const parkedAsk = { id: "ny-8", kind: "time", question: "Collect the sample cover" };
     const asks = [...(queued ? [queuedAsk] : []), ...(parked ? [parkedAsk] : [])];
     const list = JSON.stringify({ needsYou: asks });
     writeFileSync(ledgerPath, list);
-    manager = [];
+    manager = restart ? [
+      { ...sampleAsk, id: "m7", text: "The sample shop is open.\n\n[buttons ny-7] called=Called | wait=Wait" },
+      { ...sampleAsk, id: "m8", text: "The sample cover is ready.\n\n[buttons ny-8] picked=Picked up | wait=Wait" },
+    ] : [];
     const filed: { service?: BriefService } = {};
     let svc = await start({ filed });
     const actor = { kind: "manager" as const, name: "manager", token: "sample-manager" };
@@ -588,12 +751,18 @@ The shop gives the slot away.
 
     let later = new DecisionLater(store, () => clock, () => {});
     let watcher = watchDecisions(svc, () => clock, () => {}, later);
+    let notices: ReturnType<typeof watchNotifications> | undefined;
     try {
       if (queued) {
         expect(await svc.answer(auth, queuedAsk.id, { kind: "words", text: "Called." }, "sample-call")).toMatchObject({ ok: true });
         expect(item(svc, queuedAsk.id)).toMatchObject({ status: "answered", decision: { delivery: { state: "queued" } } });
       }
       const deliveryId = rig.fleet.deliveryCalls[0]?.id;
+      const deliveryState = typed ? "typed" : "queued";
+      if (typed && deliveryId) {
+        rig.fleet.moveDelivery(deliveryId, { state: "typed", typedAt: T0 });
+        await until(() => store.managerDelivery(deliveryId)?.state === "typed");
+      }
       const untilAt = T0 + 60 * 60_000;
       if (parked) {
         expect(later.set(item(svc, parkedAsk.id)!, { kind: "hour" })).toBe(true);
@@ -608,14 +777,18 @@ The shop gives the slot away.
       if (restart) {
         watcher.stop();
         later.stop();
-        for (const active of running.splice(0)) { active.queue.stop(); active.svc.stop(); }
-        store.close();
-        store = new Store(dir);
+        reopenStore();
         svc = await start({ filed });
         later = new DecisionLater(store, () => clock, () => {});
         watcher = watchDecisions(svc, () => clock, () => {}, later);
-        // A failed first read cannot establish which list items exist.
-        expect(svc.board().items).toEqual([]);
+        // Wait for a readable list to reconstruct asks with saved state.
+        expect(svc.board().items.filter(ask => ask.id !== sampleListItem.id)).toEqual([]);
+        notices = watchNotifications(svc);
+        manager.push({ ...sampleAsk, at: ++clock });
+        svc.poll();
+        expect.soft(item(svc, sampleListItem.id)).toMatchObject(sampleUnreadable);
+        await notices.flush();
+        expect.soft(notices.send).toHaveBeenCalledTimes(1);
       } else {
         svc.poll();
         expect(svc.board().items).toEqual(before.map(({ canUndo: _canUndo, ...ask }) => ({
@@ -625,22 +798,30 @@ The shop gives the slot away.
       }
       expect(svc.board().ledger.ok).toBe(false);
       expect(laterRows()).toEqual(savedLater);
-      if (deliveryId) expect(store.managerDelivery(deliveryId)?.state).toBe("queued");
+      if (deliveryId) expect(store.managerDelivery(deliveryId)?.state).toBe(deliveryState);
 
-      writeFileSync(ledgerPath, list);
+      writeFileSync(ledgerPath, restart ? JSON.stringify({ needsYou: [...asks, sampleListItem] }) : list);
       svc.poll();
       expect(svc.board().ledger.ok).toBe(true);
-      expect(svc.board().items).toEqual(before);
+      expect(svc.board().items.filter(ask => ask.id !== sampleListItem.id)).toEqual(before);
+      if (notices) {
+        expect(item(svc, sampleListItem.id)).toMatchObject({ title: sampleListItem.question, source: "open", status: "open" });
+        await notices.flush();
+        expect(notices.send).toHaveBeenCalledTimes(1);
+        notices.stop();
+        notices = undefined;
+      }
       expect(laterRows()).toEqual(savedLater);
       if (parked) expect(later.read()(item(svc, parkedAsk.id)!)).toBe(untilAt);
       if (deliveryId) {
-        expect(store.managerDelivery(deliveryId)?.state).toBe("queued");
+        expect(store.managerDelivery(deliveryId)?.state).toBe(deliveryState);
         rig.fleet.moveDelivery(deliveryId, { state: "delivered", deliveredAt: T0 + 1000 });
         await until(() => store.managerDelivery(deliveryId)?.state === "delivered");
         expect(answers()).toHaveLength(1);
       }
       expect(rig.fleet.cancels).toEqual([]);
     } finally {
+      notices?.stop();
       watcher.stop();
       later.stop();
     }

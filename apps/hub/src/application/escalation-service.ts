@@ -200,9 +200,11 @@ export class EscalationService {
   #inFlight = new Map<string, string | null>();
   #held: { row: ManagerDeliveryRow; view: QueueView }[] = [];   // queue words that arrived while that answer was being given
   #seen = new Map<string, number>();
+  #readingSince: number | undefined;
   #lastLedger: LedgerRead | null = null;
   #filed = new Map<string, LedgerItem>();              // the last readable list's items: wording while it can't be read
   #buttons = new Map<string, ButtonMessage>();         // each id's last button message: its options once it scrolls out
+  #deferredButtons = new Map<string, string>();         // old messages withheld until their list item is seen open
   #echoed = new Map<string, string>();                 // delivery id → the message taken as its echo, so a later tap is not it
   // A menu on a worker's screen by escalation id: the menu itself (its question and choices, menuIdentity), what its
   // version is made of instead of the screen's last lines, which a redraw or a spinner changes (Stage-4 review, 2).
@@ -381,6 +383,7 @@ export class EscalationService {
 
   poll() {
     const now = this.#now();
+    const readingSince = this.#readingSince ??= now;
     const ledger = this.#ledger ? this.#ledger() : null;
     this.#lastLedger = ledger;
     const openLedger = new Set(ledger?.ok ? ledger.items.filter(item => item.open).map(item => item.id) : []);
@@ -392,7 +395,7 @@ export class EscalationService {
       : briefs.filter(b => b.ref !== null &&
         !(b.closed?.state === "withdrawn" && isTaskBrief(b.brief) && openLedger.has(b.ref)));
     this.#briefOf = new Map([...briefs.filter(b => b.ref === null), ...refs].map(b => [b.id, b]));
-    const sightings = [...this.#managerSightings(ledger, now), ...this.#workerSightings(now), ...this.#hubSightings(), ...this.#memorySightings(), ...this.#signinSightings()];
+    const sightings = [...this.#managerSightings(ledger, now, readingSince), ...this.#workerSightings(now), ...this.#hubSightings(), ...this.#memorySightings(), ...this.#signinSightings()];
     const changed = this.#x.reconcile(sightings, now, ledger?.ok ?? true);
     for (const id of this.#buttons.keys()) if (!this.#x.get(id)) this.#buttons.delete(id);   // kept as long as its ask
     this.#followTakeBacks();
@@ -600,7 +603,7 @@ export class EscalationService {
   }
 
   // The manager's asks: button messages in its conversation joined with its list, by id.
-  #managerSightings(ledger: LedgerRead | null, now: number): Sighting[] {
+  #managerSightings(ledger: LedgerRead | null, now: number, readingSince: number): Sighting[] {
     const managerId = managerOf(this.#watch.workers(), this.#managerName);
     const manager = managerId === null ? null : { id: managerId };
     const pane = manager ? this.#watch.history(manager.id) : [];
@@ -636,6 +639,7 @@ export class EscalationService {
     const items = new Map<string, LedgerItem>((ledger?.ok ? ledger.items : []).map(i => [i.id, i]));
     if (ledger?.ok) this.#filed = items;
     const ids = new Set<string>(buttons.keys());
+    if (ledger?.ok === false) for (const id of taps.keys()) if (this.#x.get(id)?.tracking === "ledger") ids.add(id);
     for (const i of items.values()) {
       if (i.open || (i.closedAt !== null && now - i.closedAt < SETTLED_LEDGER_MS)) ids.add(i.id);
     }
@@ -655,12 +659,35 @@ export class EscalationService {
     for (const [id, b] of buttons) this.#buttons.set(id, b);
     for (const id of ids) {
       const onList = isLedgerId(id);
-      // Reconcile marks known list asks unreadable without replacing their wording or state.
-      if (onList && ledger?.ok === false) continue;
       // Out of the history window, or one empty read: the message it was asked in still gives its options and time (E10).
       const b = buttons.get(id) ?? this.#buttons.get(id);
+      const listUnreadable = onList && ledger?.ok === false;
       const l = items.get(id);
-      const words = l ?? this.#filed.get(id);           // how it reads; whether it's open comes from this read only
+      const tap = taps.get(id) ?? null;
+      // On a bad read, known list asks keep their projection and can still take a pane tap for that version.
+      // Saved answers and Later wait for a good read. An unseen ask needs a button posted after reading began.
+      // Older buttons withheld during the outage stay out if the list reads closed.
+      if (listUnreadable) {
+        const known = this.#x.get(id);
+        if (known) {
+          if (known.tracking === "ledger" && known.status === "open" && known.answerBy === "tap"
+            && tap && (!b || b.message.id === known.messageId) && !this.#store.hasSavedAskState(id)) {
+            const answered = this.#ownTapOf(known, tap);
+            if (answered) out.push({ ask: known, source: { kind: "unreadable" }, answered });
+          }
+          continue;
+        }
+        if (!b || this.#store.hasSavedAskState(id)) continue;
+        if (this.#cardAt(id, b.message) <= readingSince) {
+          this.#deferredButtons.set(id, b.message.id);
+          continue;
+        }
+      } else {
+        const deferred = this.#deferredButtons.get(id);
+        if (deferred !== undefined && !l?.open && (l || b?.message.id === deferred)) continue;
+      }
+      this.#deferredButtons.delete(id);
+      const words = listUnreadable ? undefined : l ?? this.#filed.get(id);
       const askedAt = b ? this.#cardAt(id, b.message) : words?.addedAt ?? this.#since(`ledger:${id}`, now);
       const ask: Ask = {
         id: escalationId(id),
@@ -693,7 +720,7 @@ export class EscalationService {
         : !ledger || !ledger.ok ? { kind: "unreadable" }
         : !l ? { kind: "missing" }
         : l.open ? { kind: "open" } : { kind: "settled", resolution: l.resolution, at: l.closedAt };
-      const filed = this.#briefOf.get(id);
+      const filed = listUnreadable ? undefined : this.#briefOf.get(id);
       let shown = ask;
       const filedTask = filed && isTaskBrief(filed.brief) ? filed.brief : null;
       if (filed?.ref) {
@@ -709,7 +736,7 @@ export class EscalationService {
         };
         if (filed.closed) source = { kind: "settled", resolution: filed.closed.resolution, at: filed.closed.at };
       }
-      out.push({ ask: shown, source, answered: filedTask ? null : this.#ownTapOf(shown, taps.get(id) ?? null) });
+      out.push({ ask: shown, source, answered: filedTask ? null : this.#ownTapOf(shown, tap) });
     }
     return out;
   }
