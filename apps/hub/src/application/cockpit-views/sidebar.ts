@@ -6,10 +6,13 @@ import { PIN_LIMIT } from "../cockpit-prefs.ts";
 import { cockpitLaneId, laneState, stamp, stateWord } from "./common.ts";
 
 function activity(lane: RosterEntry, question?: (id: string) => string | undefined) {
-  let words = lane.needsYou ? lane.waitingOn : lane.title;
-  // The observer also uses waitingOn for identities. A digest or question id is not display text.
-  if (words?.startsWith("q:")) words = question?.(lane.id) ?? null;
-  if (words?.startsWith("menu:")) words = null;
+  let words = lane.title;
+  if (lane.needsYou) {
+    // Only waitingOn uses identities. A title can start with the same text.
+    words = lane.waitingOn;
+    if (words?.startsWith("q:")) words = question?.(lane.id) ?? null;
+    else if (words?.startsWith("menu:")) words = null;
+  }
   const line = redactKeyMaterial(words ?? "").replace(/\s+/gu, " ").trim();
   return { changedAt: stamp(lane.changedAt), ...(line && { doing: Array.from(line).slice(0, 120).join("") }) };
 }
