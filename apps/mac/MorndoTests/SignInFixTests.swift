@@ -16,8 +16,17 @@ final class FlakyKeychain: KeychainBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var items: [String: Data] = [:]
     private var log: [String] = []
-    var failUpdates = false
-    var failAdds = false
+    private var updateFails = false
+    private var addFails = false
+
+    var failUpdates: Bool {
+        get { lock.withLock { updateFails } }
+        set { lock.withLock { updateFails = newValue } }
+    }
+    var failAdds: Bool {
+        get { lock.withLock { addFails } }
+        set { lock.withLock { addFails = newValue } }
+    }
 
     private func key(_ service: String, _ account: String) -> String { "\(service)|\(account)" }
 
@@ -26,7 +35,7 @@ final class FlakyKeychain: KeychainBackend, @unchecked Sendable {
     func update(service: String, account: String, data: Data) throws -> Bool {
         try lock.withLock {
             log.append("update")
-            if failUpdates { throw KeychainFailure(status: -25299) }
+            if updateFails { throw KeychainFailure(status: -25299) }
             guard items[key(service, account)] != nil else { return false }
             items[key(service, account)] = data
             return true
@@ -36,7 +45,7 @@ final class FlakyKeychain: KeychainBackend, @unchecked Sendable {
     func add(service: String, account: String, data: Data, label: String) throws {
         try lock.withLock {
             log.append("add")
-            if failAdds { throw KeychainFailure(status: -25299) }
+            if addFails { throw KeychainFailure(status: -25299) }
             items[key(service, account)] = data
         }
     }
