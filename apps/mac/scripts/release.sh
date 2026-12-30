@@ -110,6 +110,11 @@ sign_app() {
             codesign "${opts[@]}" "$part"
         fi
     done
+    # codesign creates new CodeResources files under the private umask.
+    chmod -R u+rwX,go+rX,go-w "$app"
+    local unreadable
+    unreadable=$(find "$app" -type f ! -perm -004 -print)
+    [[ -z $unreadable ]] || die "bundle files unreadable by other accounts: $unreadable"
     codesign --verify --deep --strict "$app"
     for part in "${parts[@]}"; do
         details=$(codesign -dvv "$part" 2>&1)

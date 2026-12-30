@@ -33,6 +33,13 @@ enum UpdateConfiguration {
 protocol UpdateChecking: AnyObject {
     var canCheckForUpdates: Bool { get }
     func checkForUpdates()
+    func waitForRestartRetry() async throws
+}
+
+extension UpdateChecking {
+    func waitForRestartRetry() async throws {
+        try await Task.sleep(for: .seconds(1))
+    }
 }
 
 @MainActor @Observable
@@ -43,6 +50,7 @@ final class AppUpdates {
     private let confirmRestart: () -> Bool
     private let showOpenWindowNotice: () -> Void
     private var install: (() -> Void)?
+    @ObservationIgnored private var retries: Task<Void, Never>?
     @ObservationIgnored private var polling: Task<Void, Never>?
 
     init(updater: any UpdateChecking, idleSeconds: @escaping () -> TimeInterval,
@@ -63,11 +71,12 @@ final class AppUpdates {
             if updater.canCheckForUpdates { updater.checkForUpdates() }
             return
         }
-        if allowsRestart() { install?() }
+        guard retries == nil else { return }
+        let reasons = busyReasons()
+        if allowsRestart(reasons) { restart(approved: reasons) }
     }
 
-    private func allowsRestart() -> Bool {
-        let reasons = busyReasons()
+    private func allowsRestart(_ reasons: Set<UpdateBusyReason>) -> Bool {
         if reasons.contains(.modalWindow) {
             showOpenWindowNotice()
             return false
@@ -77,12 +86,14 @@ final class AppUpdates {
 
     func shouldPostponeRelaunch(resume: @escaping () -> Void) -> Bool {
         // A staged install reaches this hook through the menu or the idle check, which already gated it.
-        guard install == nil, !allowsRestart() else { return false }
+        guard install == nil, !allowsRestart(busyReasons()) else { return false }
         stageInstallation(resume)
         return true
     }
 
     func stageInstallation(_ install: @escaping () -> Void) {
+        retries?.cancel()
+        retries = nil
         self.install = install
         guard polling == nil else { return }
         polling = Task { [weak self] in
@@ -96,14 +107,36 @@ final class AppUpdates {
     }
 
     func clearInstallation() {
+        retries?.cancel()
+        retries = nil
         install = nil
         polling?.cancel()
         polling = nil
     }
 
     func checkForIdleInstallation() {
-        guard let install else { return }
+        guard install != nil, retries == nil else { return }
         let state = UpdateIdleState(idleSeconds: idleSeconds(), busyReasons: busyReasons(), updateReady: true)
-        if state.shouldInstall { install() }
+        if state.shouldInstall { restart(approved: []) }
+    }
+
+    private func restart(approved: Set<UpdateBusyReason>) {
+        guard let install else { return }
+        polling?.cancel()
+        polling = nil
+        // Sparkle can miss the first quit request.
+        retries = Task { [weak self, updater] in
+            defer { if !Task.isCancelled { self?.retries = nil } }
+            for _ in 0..<5 {
+                do { try await updater.waitForRestartRetry() }
+                catch { return }
+                guard !Task.isCancelled, let self else { return }
+                let reasons = busyReasons()
+                guard !reasons.contains(.modalWindow),
+                      reasons.subtracting(approved).isDisjoint(with: [.unsentInput, .command]) else { return }
+                install()
+            }
+        }
+        install()
     }
 }
