@@ -35,3 +35,7 @@ apps/mac/MorndoCore/.generated/
 apps/mac/MorndoCore/Sources/
 apps/mac/MorndoCore/MorndoCoreFFI.xcframework/
 apps/mac/MorndoCore/.swiftpm/
+
+# The iPhone app's generated Xcode project and build inputs.
+apps/ios/.build/
+apps/ios/Morndo.xcodeproj/

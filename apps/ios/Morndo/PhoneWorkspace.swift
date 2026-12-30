@@ -1,0 +1,75 @@
+import SwiftUI
+
+@MainActor @Observable
+final class PhoneWorkspace {
+    let hub: any Hub
+    let brief: BriefModel
+    private(set) var currentDecision: DecisionModel?
+    private var needsForegroundRead = true
+    private var feed: (any FeedSubscription)?
+    private var feedGeneration = 0
+    private var refreshing = false
+    private var refreshAgain = false
+
+    init(hub: any Hub) {
+        self.hub = hub
+        brief = BriefModel(hub: hub)
+    }
+
+    func sceneChanged(_ phase: ScenePhase) async {
+        switch phase {
+        case .background:
+            pause()
+        case .active where needsForegroundRead:
+            needsForegroundRead = false
+            let generation = feedGeneration
+            feed = hub.subscribe { [weak self] signal in
+                Task { @MainActor in
+                    guard let self, self.feedGeneration == generation else { return }
+                    switch signal {
+                    case .frame(.event(let event)):
+                        let views = FeedRouter.affected(by: event.body)
+                        if views.contains(.brief) { await self.refresh() }
+                    case .unreadable:
+                        await self.refresh()
+                    default:
+                        break
+                    }
+                }
+            }
+            await refresh()
+        default:
+            break
+        }
+    }
+
+    func pause() {
+        needsForegroundRead = true
+        feedGeneration += 1
+        feed?.cancel()
+        feed = nil
+    }
+
+    func refresh() async {
+        if refreshing {
+            refreshAgain = true
+            return
+        }
+        refreshing = true
+        defer { refreshing = false }
+        repeat {
+            refreshAgain = false
+            await brief.load()
+            if let currentDecision, !currentDecision.acting { await currentDecision.load() }
+        } while refreshAgain && !needsForegroundRead
+    }
+
+    func decision(_ id: Cockpit.DecisionId) -> DecisionModel {
+        if let currentDecision, currentDecision.id == id { return currentDecision }
+        let model = DecisionModel(hub: hub, id: id)
+        currentDecision = model
+        return model
+    }
+
+    func closeDecision() { currentDecision = nil }
+}

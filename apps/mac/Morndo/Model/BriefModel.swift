@@ -75,10 +75,12 @@ final class BriefModel {
         topic.spend.amountMinor > 0 ? "\(Money.text(topic.spend)) this week" : nil
     }
 
+    #if os(macOS)
     /// "Where each project stands", after the word the sidebar uses for its groups.
     static func topicsTitle(kindWord: String, module: AppModel.Module) -> String {
         "Where each \(SidebarModel.sectionTitle(kindWord: kindWord, module: module).dropLast().lowercased()) stands"
     }
+    #endif
 
     /// What the row shows, in one sentence. A part the hub left empty is left out.
     static func topicAccessibilityLabel(_ topic: Cockpit.BriefTopic) -> String {

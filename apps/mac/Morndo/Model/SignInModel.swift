@@ -5,7 +5,9 @@
 import Foundation
 import MorndoCore
 import Observation
+#if os(macOS)
 import SystemConfiguration
+#endif
 
 /// What the signed-out state says about how it came to be.
 enum SignInLine: Equatable, Sendable {
@@ -768,8 +770,20 @@ enum InstallID {
 
 /// This Mac's name, as System Settings shows it ("Sharing"), for the hub's device list.
 enum DeviceName {
+    static var fallback: String {
+        #if os(macOS)
+        "Mac"
+        #else
+        "iPhone"
+        #endif
+    }
+
     static func current() -> String {
+        #if os(macOS)
         let name = (SCDynamicStoreCopyComputerName(nil, nil) as String?)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return name.isEmpty ? "Mac" : String(name.prefix(SignInRequest.deviceLimit))
+        return name.isEmpty ? fallback : String(name.prefix(SignInRequest.deviceLimit))
+        #else
+        return fallback
+        #endif
     }
 }

@@ -141,6 +141,7 @@ enum CommentAnchors {
     }
 
     /// What a topic's or a project's page offers, in the order it shows them: each section before its items.
+    #if os(macOS)
     static func spots(_ view: Cockpit.TopicView) -> [CommentSpot] {
         func section(_ id: String, _ label: String) -> CommentSpot {
             CommentSpot(kind: .section(id: id, label: label), type: "Section", owner: nil)
@@ -185,6 +186,7 @@ enum CommentAnchors {
         }
         return spots
     }
+    #endif
 
     /// The lane of the stuck box's first action that names one, as the hub's `commentItemSource` takes it.
     static func firstLane(of stuck: Cockpit.StuckReport) -> Cockpit.LaneId? {
