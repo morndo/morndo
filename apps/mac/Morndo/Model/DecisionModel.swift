@@ -224,6 +224,8 @@ final class DecisionModel {
         var found: [Section] = []
         if view.context != nil { found.append(.context) }
         let filed = view.sections ?? []
+        let hasNumbers = !view.numbers.isEmpty
+        if hasNumbers && !filed.isEmpty { found.append(.numbers) }
         let hasExamples = view.blocks?.isEmpty == false
         let consequence = view.need == .task ? filed.lastIndex(where: { $0.title == "If you do nothing" }) : nil
         if hasExamples && consequence == nil { found.append(.examples) }
@@ -233,7 +235,7 @@ final class DecisionModel {
         }
         // A development decision's proof (tests, a fresh review, the staging run, checks), from the decision's own data.
         if let proof = view.proof, !proof.items.isEmpty || !proof.meta.isEmpty || proof.unchecked != nil { found.append(.proof) }
-        if !view.numbers.isEmpty { found.append(.numbers) }
+        if hasNumbers && filed.isEmpty { found.append(.numbers) }
         if view.opportunity != nil || view.risk != nil { found.append(.scenarios) }
         if view.suggestion != nil { found.append(.suggestion) }
         if !view.nextSteps.isEmpty { found.append(.nextSteps) }

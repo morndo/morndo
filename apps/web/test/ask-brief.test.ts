@@ -53,6 +53,14 @@ describe("asking for a brief", () => {
     expect(queued).toEqual([{ worker: "node.1.alpha.0", workerName: "alpha", text: "Please restate d-1 as a decision brief: morndo-decide template", seen: "none" }]);
   });
 
+  it("requests a restatement even when the existing markdown has a Numbers heading", async () => {
+    const details = "## Numbers\n| Number | Value | Checked by | Where |\n|---|---|---|---|\n| Trial size | 27 | Aster Vale | Trial log |";
+    const queued: string[] = [];
+    const result = await askForBrief(ask({ details }), [], async c => { queued.push(c.text); }, async () => null);
+    expect(result).toEqual({ ok: true });
+    expect(queued).toEqual(["Please restate d-1 as a decision brief: morndo-decide template"]);
+  });
+
   it("explains a queue failure, on the phone as on the desktop", async () => {
     const out = await askForBrief(ask(), [], async () => { throw new ApiError(429, "rate_limited", 30_000); }, async () => null);
     expect(out).toEqual({ ok: false, error: "Too many attempts. Try again in 30 seconds." });

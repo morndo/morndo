@@ -40,6 +40,39 @@
     "whyNow": {
       "type": "string"
     },
+    "numbers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          },
+          "checkedBy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "where": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "value",
+          "checkedBy",
+          "where"
+        ],
+        "additionalProperties": false
+      }
+    },
     "options": {
       "type": "array",
       "items": {

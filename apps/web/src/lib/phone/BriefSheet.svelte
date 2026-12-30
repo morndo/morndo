@@ -9,6 +9,7 @@
   import ShieldAlert from "@lucide/svelte/icons/shield-alert";
   import Star from "@lucide/svelte/icons/star";
   import { renderBriefInline, renderBriefMarkdown, renderMarkdown } from "../markdown.ts";
+  import BriefNumbers from "../BriefNumbers.svelte";
   import { MAY_HAVE_GONE, againLabel } from "../catchup/answer.ts";
   import type { AnswerSession } from "../desktop/answer-session.svelte.ts";
   import type { AnswerBody, AskOutcome } from "../desktop/answer-session.ts";
@@ -112,6 +113,12 @@
         <h3>Why now</h3>
         <div class="md">{@html renderBriefMarkdown(brief.whyNow)}</div>
       </section>
+      {#if brief.numbers?.length}
+        <section>
+          <h3>Numbers</h3>
+          <BriefNumbers numbers={brief.numbers} />
+        </section>
+      {/if}
       <section>
         <h3>Options compared</h3>
         <table class="compare">

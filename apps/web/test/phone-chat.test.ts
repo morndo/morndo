@@ -62,6 +62,10 @@ describe("the chat list (H1, H2)", () => {
     expect(when(NOW - 24 * 60 * MIN, NOW)).toBe("Yesterday");
     expect(when(NOW - 3 * 24 * 60 * MIN, NOW)).toBe("Fri");
   });
+
+  it("preserves code span text at the start of a chat preview", () => {
+    expect(preview(m("1", 1, "`__init__.py` and `a*b*c`"))).toBe("__init__.py and a*b*c");
+  });
 });
 
 const ask = (o: Partial<DecisionItem> = {}): DecisionItem => ({

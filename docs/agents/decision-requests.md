@@ -24,11 +24,12 @@ The hub refuses a request that breaks one of these, and says which, one line per
    `Note:` says what the numbers include.
 5. **Money needs its assumptions.** If any amount of money appears anywhere, list at least one assumption behind it.
    Every request states a downside case.
-6. **Every section of the template,** in its order, under its exact heading. A heading the template doesn't have is
-   refused, so a typo never hides a section.
+6. **Every required section of the template,** in its order, under its exact heading. A heading the template doesn't
+   have is refused, so a typo never hides a section.
 7. **Plain markdown in the sections:** paragraphs, lists, bold, italic, code, tables, and `https:` links. No headings
    of your own, no HTML, no images.
 
+The hub warns when the ask has a number in bold and omits Numbers.
 The hub also warns, without refusing, when there is no evidence, when the ask has no number in bold, when "Why now"
 names no date, when "What would change the recommendation" has no number or date in it, or when the text takes
 longer to read than your minutes say.
@@ -40,6 +41,9 @@ How to write well within the rules:
 - **The ask carries the numbers.** Spend, effort, time to benefit, estimated benefit, in bold. Say which numbers are
   estimates.
 - **Why now is facts and the date that forces it,** not urgency words.
+- **Numbers is optional.** Give one to six rows between Why now and Options compared. Who checked each number is your
+  word. Name whoever else checked it. If only you did, write your own name. Say where it was checked in the last
+  column. Leave Checked by and Where blank for an unchecked number.
 - **What would change the recommendation is a condition someone can check:** a number crossing a line, an event on
   a date.
 - **Approval authorizes is a limit you commit to:** what you will spend and do, what needs a fresh approval, and
@@ -72,6 +76,11 @@ Main uncertainty: <the one thing most likely to be wrong, in one line>
 
 ## Why now
 <Facts, and the date that forces the decision.>
+
+## Numbers
+| Number | Value | Checked by | Where |
+|---|---|---|---|
+| <optional section, drop if unused> | <value> | <name if checked> | <where it was checked> |
 
 ## Options compared
 | Factor | A · <label> | B · <label> |
@@ -151,6 +160,15 @@ Main uncertainty: the saving comes from a two-week sample of 310 tickets.
 - Tickets waiting more than a day rose from 9 to 23 a week over the last month.
 - The contractor who wrote the script has a free slot from 2026-10-20 to 2026-11-07; the next one is in January.
 - A decision by 2026-10-14 keeps that slot.
+
+## Numbers
+| Number | Value | Checked by | Where |
+|---|---|---|---|
+| Contractor cost | $2,400 | Aster Vale | Contractor quote |
+| Internal effort | 6 agent-days | | |
+| Time to benefit | 3 weeks | | |
+| Estimated weekly savings | 5 staff hours a week | | |
+| Hosted add-on price | $180 a month | | |
 
 ## Options compared
 | Factor | A · Keep manual triage | B · Extend the triage script | C · Buy a hosted add-on |

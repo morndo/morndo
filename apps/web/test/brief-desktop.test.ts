@@ -2,7 +2,7 @@
 // The real DecisionsPanel and one card on its own, compiled by Vite, in headless Chromium. Synthetic data only.
 import type { Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { DecisionBrief } from "@morndo/domain";
+import { briefMarkdown, type DecisionBrief } from "@morndo/domain";
 import type { DecisionItem } from "../src/lib/desktop/decisions.ts";
 import { startWeb, type Web } from "./harness.ts";
 
@@ -79,7 +79,12 @@ const item = (id: string, over: Partial<DecisionItem>): DecisionItem => ({
   ...over,
 });
 
-const spend = item("d-1", {});
+const numbers = [
+  { label: "Trial size", value: "27", checkedBy: "Aster Vale", where: "Trial log" },
+  { label: "Queue size", value: "11", checkedBy: null, where: null },
+];
+const numberedBrief = { ...brief(), numbers };
+const spend = item("d-1", { brief: numberedBrief });
 const answered = item("d-2", {
   status: "answered",
   decision: { choice: { kind: "option", key: "b", label: "Extend the triage script" }, at: NOW - 5 * 60_000, via: "here", endpointId: null, sessionId: null },
@@ -102,7 +107,7 @@ const plain = item("ny-400", {
     { key: "thu", label: "Thursday", detail: null },
   ],
   version: "v-plain",
-  details: "The list has no brief.",
+  details: briefMarkdown(numberedBrief).split("\n\n").find(section => section.startsWith("## Numbers\n")) ?? null,
   context: "Sent on a weekday the team already works.",
 });
 
@@ -210,7 +215,9 @@ describe("desktop decision briefs", () => {
     const dialog = tab.getByRole("dialog", { name: "Approve option B: extend the in-house triage script" });
     await dialog.waitFor();
     await dialog.getByRole("columnheader", { name: /Recommended/ }).waitFor();
-    expect(await dialog.locator("th[scope='col']").count()).toBe(3);
+    expect(await dialog.locator("table.compare th[scope='col']").count()).toBe(3);
+    await dialog.getByRole("row", { name: "Trial size 27 Aster Vale Trial log" }).waitFor();
+    await dialog.getByRole("row", { name: /Queue size 11 Not checked/ }).waitFor();
     await dialog.getByText("Costs are cash only.").waitFor();
     await dialog.getByText("doesn't enforce the limits").waitFor();
     await tab.keyboard.press("Escape");
@@ -222,6 +229,8 @@ describe("desktop decision briefs", () => {
     await plainCard.getByRole("button", { name: "Details ›" }).click();
     const plainDialog = tab.getByRole("dialog", { name: "Pick the weekday for the newsletter" });
     await plainDialog.getByRole("button", { name: "Ask for a brief" }).waitFor();
+    await plainDialog.getByRole("row", { name: "Trial size 27 Aster Vale Trial log" }).waitFor();
+    await plainDialog.getByRole("row", { name: /Queue size 11 Not checked/ }).waitFor();
     await tab.keyboard.press("Escape");
   }, 60_000);
 

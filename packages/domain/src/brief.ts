@@ -10,6 +10,17 @@ import { escalationId } from "./escalation.ts";
 export type Md = string;              // prose in the brief's markdown subset (DB7)
 
 export type BriefOption = { key: string; label: string };            // the manager protocol's grammar, so a tap line answers
+export type BriefNumber = { label: string; value: string; checkedBy: string | null; where: string | null };
+export const BRIEF_NUMBER_COLUMNS = ["Number", "Value", "Checked by", "Where"] as const;
+export const BRIEF_NUMBER_LIMIT = 6;
+
+export function numberChecker(value: string): string | null {
+  const checker = value.trim();
+  return /^(?:-|no|not checked)?$/i.test(checker) ? null : checker;
+}
+
+// GFM keeps an escaped pipe inside the cell. Keep its backslash in the stored markdown.
+export const TABLE_PIPE = /(?<!\\)(?:\\\\)*\|/;
 
 type Picture = { kind: "picture"; caption: string; alt: string };
 export type PictureFile = Picture & { file: string };
@@ -29,6 +40,7 @@ export type DecisionBrief<P = BriefPicture> = {
   recommend: string;                  // an option key
   ask: { text: Md; alternative: Md; uncertainty: Md };   // alternative and uncertainty: one line each
   whyNow: Md;
+  numbers?: BriefNumber[];
   options: BriefOption[];             // 2–6, in the table's column order
   comparison: { rows: { factor: string; cells: string[] }[]; note: string };   // cells in option order
   why: { text: Md; assumptions: string[]; downside: string };
@@ -170,7 +182,7 @@ class Lint {
 
 // The brief's own keys, and each fixed object's parts (DB6: an unknown section is refused, so a misspelt heading never
 // drops its text). Checked before the sections, so a typo is named first. Array items are checked where they are read.
-const KNOWN = new Set(["topic", "due", "minutes", "headline", "recommend", "ask", "whyNow", "options", "comparison", "why",
+const KNOWN = new Set(["topic", "due", "minutes", "headline", "recommend", "ask", "whyNow", "numbers", "options", "comparison", "why",
   "changeIf", "risk", "authorizes", "ifNoAnswer", "evidence", "blocks", "blocking", "project", "task", "ref"]);
 const FIXED: Record<string, readonly string[]> = {
   ask: ["text", "alternative", "uncertainty"], why: ["text", "assumptions", "downside"],
@@ -268,6 +280,48 @@ export function lintExamples(draft: unknown, redact?: (words: string) => string)
   const lint = new Lint();
   const blocks = readBlocks(isObj(draft) ? draft.blocks : undefined, lint, redact);
   return { blocks, problems: lint.problems };
+}
+
+function readNumbers(raw: unknown, lint: Lint): BriefNumber[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || !raw.length || raw.length > BRIEF_NUMBER_LIMIT) {
+    lint.error("number_rows", "numbers", `write 1 to ${BRIEF_NUMBER_LIMIT} rows or omit Numbers`);
+    return undefined;
+  }
+  const caps = { label: 40, value: 40, checkedBy: 60, where: 120 } as const;
+  return raw.flatMap((row: unknown, i) => {
+    const path = `numbers[${i}]`;
+    if (!isObj(row) || Object.keys(row).some(key => !Object.hasOwn(caps, key))) {
+      lint.error("bad_number", path, "give only a number label, value, checker and source");
+      return [];
+    }
+    const field = (key: keyof typeof caps, nullable = false) => {
+      const rawValue = row[key];
+      if (nullable && (rawValue === null || rawValue === "")) return null;
+      const name = `${path}.${key}`;
+      if (!isText(rawValue)) {
+        lint.error("bad_number", name, nullable ? "use text or null" : "use text");
+        return undefined;
+      }
+      const value = lint.string(name, rawValue, caps[key]);
+      if (value === null) return undefined;
+      if (TABLE_PIPE.test(value)) lint.error("bad_markdown", name, 'escape "|" inside a table cell');
+      else if (endsInBareBackslash(value.trimEnd())) lint.error("bad_markdown", name, "no backslash at the end of a cell");
+      else lint.inline(name, value);
+      return value.trim();
+    };
+    const label = field("label");
+    const value = field("value");
+    const checker = field("checkedBy", true);
+    const where = field("where", true);
+    if (!label || !value || checker === undefined || where === undefined) return [];
+    const checkedBy = checker === null ? null : numberChecker(checker);
+    if (checkedBy !== null && where === null) {
+      lint.error("bad_number", path + ".where", "give Where when someone checked the number");
+      return [];
+    }
+    return [{ label, value, checkedBy, where: checkedBy === null ? null : where }];
+  });
 }
 
 export function lintBrief(draft: unknown, now: number, redact?: (words: string) => string): { brief: DecisionBrief<PictureFile> | null; problems: BriefProblem[] } {
@@ -494,6 +548,7 @@ export function lintBrief(draft: unknown, now: number, redact?: (words: string) 
   }
 
   const blocks = readBlocks(draft.blocks, lint, redact);
+  const numbers = readNumbers(draft.numbers, lint);
 
   // DB5: a money figure anywhere in the brief needs at least one stated assumption. When the assumptions are missing
   // outright, that is named where they belong; this fires when they are there and empty.
@@ -514,8 +569,11 @@ export function lintBrief(draft: unknown, now: number, redact?: (words: string) 
   if (!Array.isArray(draft.evidence) || draft.evidence.length === 0) {
     warn("no_evidence", "evidence", "no evidence listed; link what backs the numbers");
   }
-  if (askText !== null && !/\*\*[^*]*\d[^*]*\*\*/.test(askText)) {
+  const boldFigure = askText !== null && /\*\*[^*]*\d[^*]*\*\*|__[^_]*\d[^_]*__/.test(askText);
+  if (!boldFigure) {
     warn("ask_no_bold_figure", "ask.text", "the ask carries no number in bold; put the key numbers in bold, the principal reads them first");
+  } else if (numbers === undefined) {
+    warn("ask_no_numbers", "numbers", "the ask has a number in bold; use Numbers to say who checked it and where");
   }
   if (whyNow !== null && !WHEN.test(whyNow)) {
     warn("why_now_no_date", "whyNow", "\"Why now\" names no date or time; say what forces the decision, and when");
@@ -536,6 +594,7 @@ export function lintBrief(draft: unknown, now: number, redact?: (words: string) 
     recommend,
     ask: { text: askText!, alternative: alternative!, uncertainty: uncertainty! },
     whyNow: whyNow!,
+    ...(numbers ? { numbers } : {}),
     options,
     comparison: { rows, note: note! },
     why: { text: whyText!, assumptions: assumptions ?? [], downside: downside! },
@@ -727,9 +786,6 @@ export function briefSections(brief: FiledBrief<Picture>): { context: string | n
   return { context, sections };
 }
 
-// The brief as one text (§4.5): the guide's own headings, in the guide's order, so an old app behind "More" and the
-// CLI's `show` print the case the same way the template writes it. A section the brief leaves out is left out here
-// too. Pure derivation: the value is the source, this is one reading of it.
 export function pictureName(n: number, p: BriefPicture) {
   return "picture-" + n + (p.id.endsWith(".jpg") ? ".jpg" : ".png");
 }
@@ -773,6 +829,16 @@ export function briefPictures<P extends Picture>(brief: Pick<DecisionBrief<P>, "
   return pictures;
 }
 
+export function briefNumbersTable(numbers: readonly BriefNumber[]): string {
+  return [
+    "| " + BRIEF_NUMBER_COLUMNS.join(" | ") + " |",
+    "|---|---|---|---|",
+    ...numbers.map(({ label, value, checkedBy, where }) =>
+      `| ${label} | ${value} | ${checkedBy ?? "Not checked"} | ${where ?? ""} |`),
+  ].join("\n");
+}
+
+// The brief's text for older apps and CLI show (§4.5), with each form's headings in order.
 export function briefMarkdown(brief: FiledBrief<BriefPicture | PictureFile>): string {
   function literal(label: string, text: string, title?: string): string {
     const longest = Math.max(2, ...Array.from(text.matchAll(/`+/g), m => m[0].length));
@@ -810,6 +876,7 @@ export function briefMarkdown(brief: FiledBrief<BriefPicture | PictureFile>): st
     ["## The ask", brief.ask.text],
     [`Alternative: ${brief.ask.alternative}`, `Main uncertainty: ${brief.ask.uncertainty}`],
     ["## Why now", brief.whyNow],
+    ...(brief.numbers?.length ? [["## Numbers", briefNumbersTable(brief.numbers)]] : []),
     ["## Options compared", ...table],
     [`Note: ${brief.comparison.note}`],
     ["## Why the recommendation", brief.why.text],

@@ -1,6 +1,6 @@
 // The phone's chat list and status view, in words (ADR-0011): which rows, in which order (H2), what each previews, how
 // many messages that matter it holds (H1), and its status in one line (H3). Pure: the feed's state comes in.
-import { chatOrder, cutText, laneStatus, statusOf, type LaneStatus, type Message, type RosterEntry, type Run } from "@morndo/domain";
+import { chatOrder, cutText, laneStatus, statusOf, stripInlineMarkdown, type LaneStatus, type Message, type RosterEntry, type Run } from "@morndo/domain";
 import type { ChatRowWire } from "@morndo/protocol";
 import type { DecisionItem } from "../../desktop/decisions.ts";
 import { stripButtonsLine, stripMarkers, withoutFileNotes } from "../../desktop/present.ts";
@@ -15,13 +15,10 @@ export const displayName = (name: string) => (name === MANAGER ? "Manager" : nam
 // A message as one plain line: no markers, no STATUS lead, no markdown, the first line of words, at most `max` characters.
 export function plain(text: string, max = 120): string {
   const t = statusOf(stripButtonsLine(stripMarkers(withoutFileNotes(text)))).rest;
-  const line = t.split("\n").map(l => l
-    .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, "")
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/(^|[^\w\\])(\*{1,3}|_{1,3})([^\s*_].*?[^\s*_]|[^\s*_])\2(?=$|[^\w])/g, "$1$3")
-    .replace(/(^|[^\w\\])`([^`\n]+)`(?=$|[^\w])/g, "$1$2")
-    .replace(/^[`*_]+/, "")
-    .trim()).find(l => l.length > 0) ?? "";
+  const line = t.split("\n").map(l => {
+    const content = l.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, "");
+    return stripInlineMarkdown(content, { trimLeadingMarkers: true }).trim();
+  }).find(l => l.length > 0) ?? "";
   return line.length > max ? `${cutText(line, max - 1).trimEnd()}…` : line;
 }
 

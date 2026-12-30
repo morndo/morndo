@@ -8,6 +8,8 @@ import {
   type Ask, type BriefProblem, type DecisionBrief, type PictureFile, type Sighting, type SourceState,
 } from "../src/index.ts";
 
+const checkedNumber = { label: "Trial size", value: "27", checkedBy: "Aster Vale", where: "Trial log" };
+
 // The guide's example is dated: `now` is fixed at 2026-10-01, its due is the end of 2026-10-14 (a date alone is the end
 // of its day, as the template adapter will read it).
 const NOW = Date.UTC(2026, 9, 1, 8, 0);
@@ -25,6 +27,7 @@ const example = (): Record<string, unknown> => ({
     uncertainty: "the saving comes from a two-week sample of 310 tickets.",
   },
   whyNow: "- Tickets waiting more than a day rose from 9 to 23 a week over the last month.\n- The contractor who wrote the script has a free slot from 2026-10-20 to 2026-11-07; the next one is in January.\n- A decision by 2026-10-14 keeps that slot.",
+  numbers: [checkedNumber],
   options: [
     { key: "a", label: "Keep manual triage" },
     { key: "b", label: "Extend the triage script" },
@@ -305,6 +308,10 @@ describe("DB5: money needs its assumptions, every brief a downside case", () => 
     expect(lines(d => {
       noMoney(d);
       d.blocks = [{ kind: "copy", text: "$36" }];
+    })).toEqual(["error money_without_assumption (why.assumptions)"]);
+    expect(lines(d => {
+      noMoney(d);
+      d.numbers = [{ ...checkedNumber, value: "$36" }];
     })).toEqual(["error money_without_assumption (why.assumptions)"]);
   });
 });
@@ -751,8 +758,11 @@ describe("DB9: restating a brief makes the next version and a new ask", () => {
 
 describe("briefMarkdown: the brief as one text, in the guide's own shape", () => {
   it("renders the guide's sections in the guide's order, and its table one column per option", () => {
-    const brief = lintBrief(example(), NOW).brief!;
+    const draft = example();
+    delete draft.numbers;
+    const brief = lintBrief(draft, NOW).brief!;
     const md = briefMarkdown(brief);
+    expect(md).not.toContain("## Numbers");
     expect(md.startsWith("# Approve option B: extend the in-house triage script\n\n## The ask\n")).toBe(true);
     expect(md).toContain("Alternative: buy the hosted add-on (C) for **$180 a month**; it starts faster and costs more from month 14.");
     expect(md).toContain("Main uncertainty: the saving comes from a two-week sample of 310 tickets.");
@@ -899,4 +909,36 @@ it("skips newer example kinds while keeping the readable case", () => {
   Object.assign(brief, { blocks: [{ kind: "comparison", today: newer, after: { kind: "text", text: "One stop" } }] });
   expect(briefMarkdown(brief)).toContain("Example: After");
   expect(briefMarkdown(brief)).toContain("One stop");
+});
+
+describe("checked numbers", () => {
+  it.each([["label", 40], ["value", 40], ["checkedBy", 60], ["where", 120]] as const)(
+    "limits %s to %i characters on one line", (field, cap) => {
+      const withField = (value: string) => (d: Record<string, unknown>) => {
+        d.numbers = [{ ...checkedNumber, [field]: value }];
+      };
+      expect(lines(withField("x".repeat(cap)))).toEqual([]);
+      expect(lines(withField("x".repeat(cap + 1)))).toEqual([`error too_long (numbers[0].${field})`]);
+      expect(lines(withField("first\nsecond"))).toEqual([`error control_char (numbers[0].${field})`]);
+    });
+
+  it.each([
+    ["<b>text</b>", "bad_markdown"], ["![dot](https://sample.example/dot)", "bad_markdown"],
+    ["[log](http://sample.example/log)", "bad_link"], ["trial | log", "bad_markdown"],
+    ["trial\\", "bad_markdown"],
+  ])("checks %s by the same inline rules as a comparison cell", (where, code) => {
+    expect(lines(d => { d.numbers = [{ ...checkedNumber, where }]; })).toEqual([`error ${code} (numbers[0].where)`]);
+  });
+
+  it("warns about a bold figure without Numbers and accepts the brief", () => {
+    const without = lint(d => { delete d.numbers; });
+    expect(without.brief).not.toBeNull();
+    expect(without.brief).not.toHaveProperty("numbers");
+    expect(without.problems).toEqual([expect.objectContaining({ level: "warning", where: "numbers" })]);
+    expect(lint(d => {
+      delete d.numbers;
+      d.ask = { ...d.ask as object, text: "Approve **the trial** for 27 items." };
+    }).problems).toEqual([expect.objectContaining({ code: "ask_no_bold_figure" })]);
+    expect(lint(() => {}).problems).toEqual([]);
+  });
 });

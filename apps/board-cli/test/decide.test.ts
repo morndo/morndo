@@ -354,8 +354,16 @@ it("prints a task template and forwards a worker task with its default done word
   expect((await cli(["list"], manager)).out).not.toContain("d-1");
   expect((await cli(["forward", "d-1"], manager)).code).toBe(0);
   const shown = await cli(["show", "d-1"], manager);
-  expect(shown.out).toContain("done: Done");
-  expect(shown.out).toContain("Copy: Pickup note");
+  const printed = source.trimEnd().replace("18:00:00Z", "18:00:00.000Z").replace("minutes: 3\n---\n", "minutes: 3\ndone: Done\n---\n\n");
+  expect(shown).toEqual({ code: 0, err: "", out: [
+    "d-1  v1  open  drafted by builder",
+    "Sample cover pickup",
+    "Call the print shop",
+    "",
+    printed,
+    "",
+    "Answer: no answer yet",
+  ].join("\n") });
   const lint = await cli(["lint", "task.md"], null, { files: { "task.md": ownerTask().replace("Call the shop.", "Send the password.") } });
   expect(lint.code).toBe(0);
   expect(lint.err).toContain("secret request");
@@ -453,4 +461,22 @@ it("refuses stored picture descriptors in task JSON as in decision JSON", async 
     const restated = await cli(["restate", id, "shown.json", "--json"], manager, { files: { "shown.json": JSON.stringify(shown.brief) } });
     expect(restated).toMatchObject({ code: 1, err: expect.stringContaining("give only a file, caption and alt") });
   }
+});
+
+it("warns about omitted Numbers on dry run and still files", async () => {
+  const source = example().replace(/## Numbers\n[\s\S]*?(?=## Options compared)/, "");
+  const files = { "brief.md": source };
+  const warning = "warning ask_no_numbers (numbers): the ask has a number in bold; use Numbers to say who checked it and where";
+  expect(await cli(["new", "brief.md", "--dry"], manager, { files })).toEqual({ code: 0, out: "Would file", err: warning });
+  expect(hub.store.currentBriefs()).toEqual([]);
+  expect(await cli(["new", "brief.md"], manager, { files })).toEqual({ code: 0, out: "d-1", err: warning });
+});
+
+it("shows the example's Numbers table as display markdown", async () => {
+  const filed = await cli(["new", "-"], manager);
+  expect(filed.code, filed.err).toBe(0);
+  const shown = await cli(["show", filed.out], manager);
+  expect(shown.code, shown.err).toBe(0);
+  expect(shown.out).toContain("## Numbers\n| Number | Value | Checked by | Where |");
+  expect(shown.out).not.toMatch(/^---$/m);
 });

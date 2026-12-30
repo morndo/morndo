@@ -32,3 +32,46 @@ export function cutText(text: string, n: number): string {
   const end = n > 0 && /[\uD800-\uDBFF]/.test(text.charAt(n - 1)) ? n - 1 : n;
   return text.slice(0, Math.max(0, end));
 }
+
+// Keep the words of inline links, emphasis and code for plain-text previews.
+export function stripInlineMarkdown(text: string, { trimLeadingMarkers = false } = {}): string {
+  const fences = [...text.matchAll(/`+/g)];
+  const closing = new Map<number, number>();
+  const nextByLength = new Map<number, number>();
+  // Index the next matching run once so unmatched fences never rescan the remaining text.
+  for (let i = fences.length - 1; i >= 0; i--) {
+    const fence = fences[i]!;
+    let before = fence.index;
+    while (text[before - 1] === "\\") before--;
+    const length = fence[0].length;
+    const next = nextByLength.get(length - (fence.index - before) % 2);
+    if (next !== undefined) closing.set(i, next);
+    nextByLength.set(length, i);
+  }
+
+  const tokens: string[] = [];
+  const code: string[] = [];
+  // Double literal NULs so they remain distinct from the numbered placeholders.
+  const escapeNuls = (literal: string) => literal.replaceAll("\0", "\0\0");
+  let from = 0;
+  for (let i = 0; i < fences.length; i++) {
+    const next = closing.get(i);
+    if (next === undefined) continue;
+    const opener = fences[i]!;
+    const closer = fences[next]!;
+    const contentStart = opener.index + opener[0].length;
+    const openingStart = contentStart - closer[0].length;
+    tokens.push(escapeNuls(text.slice(from, openingStart)), `\0${code.length}\0`);
+    code.push(text.slice(contentStart, closer.index));
+    from = closer.index + closer[0].length;
+    i = next;
+  }
+  tokens.push(escapeNuls(text.slice(from)));
+
+  // Apply the preview rules while code is opaque, including when a link or emphasis wraps it.
+  const plain = tokens.join("")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/(^|[^\w\\])(\*{1,3}|_{1,3})([^\s*_].*?[^\s*_]|[^\s*_])\2(?=$|[^\w])/g, "$1$3");
+  return (trimLeadingMarkers ? plain.replace(/^[`*_]+/, "") : plain)
+    .replace(/\0(\d*)\0/g, (_, index: string) => index === "" ? "\0" : code[Number(index)]!);
+}

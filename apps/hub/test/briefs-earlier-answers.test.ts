@@ -86,6 +86,17 @@ it("finds a stored answer off the board, for new and dry, without writing", asyn
     .toMatchObject({ again: id });
 });
 
+it("finds the same earlier question when its checked numbers change", async () => {
+  const withNumber = (value: string) => ({
+    ...draft(), numbers: [{ label: "Trial size", value, checkedBy: "Aster Vale", where: "Trial log" }],
+  });
+  const id = await file(withNumber("27"));
+  await settle(id, "Use the trial settings.");
+  expect(await refused(await call("", withNumber("31")))).toEqual([
+    expect.objectContaining({ code: "already_answered", text: expect.stringContaining(id) }),
+  ]);
+});
+
 it("keeps a tap as an earlier answer after the brief leaves the board", async () => {
   const id = await file();
   history.push({ id: "sample-tap", at: now, author: { kind: "principal", name: "You" }, kind: "text", text: `[tap ${id}] b (Extend the triage script)` });
