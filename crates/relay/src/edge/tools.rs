@@ -12,15 +12,12 @@ use rmcp::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
-use crate::{Envelope, Relay, documents::hash};
+use crate::{Agent, Envelope, Relay};
 
-#[derive(Clone)]
-pub(super) struct Bearer(pub [u8; 32]);
-
-impl Bearer {
-    pub fn new(key: &str) -> Self {
-        Self(hash(key))
-    }
+#[derive(Clone, Copy)]
+pub(super) struct Bearer {
+    pub digest: [u8; 32],
+    pub agent: Agent,
 }
 
 const SEND: &str = "relay_send";
@@ -92,9 +89,29 @@ struct Ack {
     close: bool,
 }
 
-fn args<T: DeserializeOwned>(request: CallToolRequestParams) -> Result<T, ErrorData> {
-    serde_json::from_value(Value::Object(request.arguments.unwrap_or_default()))
-        .map_err(|_| ErrorData::invalid_params("The tool arguments do not match its form.", None))
+enum Action {
+    Send(Send),
+    Fetch,
+    Ack(Ack),
+}
+
+impl Action {
+    fn parse(request: CallToolRequestParams) -> Result<Self, ErrorData> {
+        fn args<T: DeserializeOwned>(request: CallToolRequestParams) -> Result<T, ErrorData> {
+            serde_json::from_value(Value::Object(request.arguments.unwrap_or_default())).map_err(
+                |_| ErrorData::invalid_params("The tool arguments do not match its form.", None),
+            )
+        }
+        match request.name.as_ref() {
+            SEND => args(request).map(Self::Send),
+            FETCH => args::<Fetch>(request).map(|Fetch {}| Self::Fetch),
+            ACK => args(request).map(Self::Ack),
+            _ => Err(ErrorData::invalid_params(
+                "Use a supported Relay tool.",
+                None,
+            )),
+        }
+    }
 }
 
 impl ServerHandler for Tools {
@@ -135,34 +152,20 @@ impl ServerHandler for Tools {
             .ok_or_else(|| {
                 ErrorData::internal_error("The agent credential is unavailable.", None)
             })?;
+        let action = Action::parse(request).inspect_err(|_| {
+            self.relay.record_refusal(key.agent.name(), "invalid_call");
+        })?;
         let relay = self.relay.clone();
-        let result = match request.name.as_ref() {
-            SEND => {
-                let Send {
-                    kind,
-                    body,
-                    approval,
-                } = args(request)?;
-                super::blocking(move || {
-                    relay.send_digest(&key.0, &kind, Value::Object(body), approval.as_ref())
-                })
-                .await
-            }
-            FETCH => {
-                let Fetch {} = args(request)?;
-                super::blocking(move || relay.fetch_digest(&key.0)).await
-            }
-            ACK => {
-                let Ack { delivery, close } = args(request)?;
-                super::blocking(move || relay.ack_digest(&key.0, &delivery, close)).await
-            }
-            _ => {
-                return Err(ErrorData::invalid_params(
-                    "Use a supported Relay tool.",
-                    None,
-                ));
-            }
-        };
+        let result = super::blocking(move || match action {
+            Action::Send(Send {
+                kind,
+                body,
+                approval,
+            }) => relay.send_digest(&key.digest, &kind, Value::Object(body), approval.as_ref()),
+            Action::Fetch => relay.fetch_digest(&key.digest),
+            Action::Ack(Ack { delivery, close }) => relay.ack_digest(&key.digest, &delivery, close),
+        })
+        .await;
         match result {
             Ok(body) => Ok(CallToolResult::structured(body).into()),
             Err(error) if error.code() == "internal" => Err(ErrorData::internal_error(

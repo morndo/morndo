@@ -3,6 +3,7 @@
 mod documents;
 pub mod edge;
 mod forms;
+mod refusals;
 mod settings;
 mod storage;
 

@@ -14,6 +14,10 @@ A signed stop takes effect without an active lease. Opening requires both
 a signed start and a confirmation on the Relay machine. A network caller
 cannot undo a stop, even if it can reach every endpoint.
 
+Relay limits authenticated requests per key. The TLS front sees the
+original client addresses and will enforce per-address limits in a later
+slice.
+
 Anyone who controls the Relay machine can write arbitrary content to an
 agent that fetches there. Agents receive the content as information and
 should treat it accordingly.

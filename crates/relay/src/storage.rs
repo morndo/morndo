@@ -16,6 +16,7 @@ use crate::{
     Error, Settings,
     documents::{self, APPROVE, Envelope, LEASE, READ, START, STOP, hash, hex},
     forms::{self, Kind, Message},
+    refusals::{self, Refusals},
     settings::{Talk, current},
 };
 
@@ -32,7 +33,7 @@ pub enum Agent {
 }
 
 impl Agent {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Grok => "grok",
             Self::Asker => "asker",
@@ -92,6 +93,7 @@ pub struct Relay {
     work: VerifyingKey,
     stop: VerifyingKey,
     hooks: Hooks,
+    refusals: Refusals,
 }
 
 impl std::fmt::Debug for Relay {
@@ -106,13 +108,14 @@ struct State {
     lease_end: i64,
     highest: i64,
     stopped_at: i64,
+    recovery_stop: i64,
 }
 
 impl State {
     fn load(db: &Connection) -> Result<Self, Error> {
         Ok(db.query_row(
             "SELECT open, stop, lease_end,
-                coalesce((SELECT seq FROM sqlite_sequence WHERE name='audit'),0), stopped_at FROM state",
+                coalesce((SELECT seq FROM sqlite_sequence WHERE name='audit'),0), stopped_at, recovery_stop FROM state",
             [],
             |r| {
                 Ok(Self {
@@ -120,7 +123,8 @@ impl State {
                     stop: r.get(1)?,
                     lease_end: r.get(2)?,
                     highest: r.get(3)?,
-                stopped_at: r.get(4)?,
+                    stopped_at: r.get(4)?,
+                    recovery_stop: r.get(5)?,
                 })
             },
         )?)
@@ -142,7 +146,8 @@ const SCHEMA: &str = "
       open INTEGER NOT NULL, stop INTEGER NOT NULL,
       lease_end INTEGER NOT NULL,
       key_serial INTEGER NOT NULL, stopped_at INTEGER NOT NULL DEFAULT 0,
-      control_row INTEGER, control_time INTEGER, control_data TEXT
+      control_row INTEGER, control_time INTEGER, control_data TEXT,
+      recovery_stop INTEGER NOT NULL DEFAULT 0
     );
     INSERT OR IGNORE INTO state(singleton,open,stop,lease_end,key_serial) VALUES(1,0,1,0,0);
     CREATE TABLE IF NOT EXISTS keys (
@@ -167,26 +172,67 @@ const SCHEMA: &str = "
     );
     CREATE TABLE IF NOT EXISTS audit (
       row INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL,
-      data TEXT NOT NULL, message TEXT, refusal TEXT UNIQUE
+      data TEXT NOT NULL, message TEXT
     );
     CREATE INDEX IF NOT EXISTS audit_time ON audit(time);
 ";
 
 fn check_mode(path: &Path, mode: u32, directory: bool, missing: bool) -> Result<(), Error> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata)
-            if (if directory {
-                metadata.is_dir()
-            } else {
-                metadata.is_file()
-            }) && metadata.permissions().mode() & 0o7777 == mode =>
-        {
-            Ok(())
-        }
-        Ok(_) => Err(Error::Permissions),
-        Err(error) if missing && error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if missing && error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let kind_matches = if directory {
+        metadata.is_dir()
+    } else {
+        metadata.is_file()
+    };
+    if !kind_matches || metadata.permissions().mode() & 0o7777 != mode {
+        return Err(Error::Permissions);
     }
+    Ok(())
+}
+
+fn install_schema(tx: &Transaction<'_>, now: i64) -> Result<(), Error> {
+    tx.execute_batch(SCHEMA)?;
+    tx.execute_batch(refusals::SCHEMA)?;
+    refusals::reserve(tx)?;
+    let legacy: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('audit') WHERE name='refusal')",
+        [],
+        |row| row.get(0),
+    )?;
+    if legacy {
+        let sequence: Option<i64> = tx
+            .query_row(
+                "SELECT seq FROM sqlite_sequence WHERE name='audit'
+             AND NOT EXISTS(SELECT 1 FROM audit WHERE refusal IS NOT NULL)",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        refusals::import_legacy(tx, now)?;
+        tx.execute_batch(
+            "ALTER TABLE state ADD COLUMN recovery_stop INTEGER NOT NULL DEFAULT 0;
+             DELETE FROM audit WHERE refusal IS NOT NULL;
+             DROP INDEX audit_time;
+             ALTER TABLE audit RENAME TO old_audit;
+             CREATE TABLE audit (
+                 row INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL,
+                 data TEXT NOT NULL, message TEXT
+             );
+             INSERT INTO audit SELECT row,time,data,message FROM old_audit;
+             CREATE INDEX audit_time ON audit(time);
+             DROP TABLE old_audit;",
+        )?;
+        let control: Option<i64> =
+            tx.query_row("SELECT control_row FROM state", [], |row| row.get(0))?;
+        if let Some(row) = control.into_iter().chain(sequence).max() {
+            advance_sequence(tx, row)?;
+        }
+    }
+    Ok(())
 }
 
 impl Relay {
@@ -235,7 +281,7 @@ impl Relay {
         connection.pragma_update(None, "secure_delete", "ON")?;
         connection.pragma_update(None, "journal_size_limit", 0)?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(SCHEMA)?;
+        install_schema(&tx, (hooks.now)())?;
         let page_size = tx.pragma_query_value(None, "page_size", |row| row.get::<_, i64>(0))?;
         tx.commit()?;
         let configured = i64::try_from(settings.database_bytes).unwrap_or(i64::MAX) / page_size;
@@ -246,6 +292,7 @@ impl Relay {
             work,
             stop,
             hooks,
+            refusals: Refusals::default(),
         })
     }
 
@@ -263,6 +310,9 @@ impl Relay {
         let key = format!("mrk_{}", B64.encode(entropy));
         let mut connection = self.connection()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if State::load(&tx)?.recovery_stop != 0 {
+            return Err(Error::OldState);
+        }
         let serial: i64 = tx.query_row(
             "UPDATE state SET key_serial=key_serial+1 RETURNING key_serial",
             [],
@@ -276,17 +326,16 @@ impl Relay {
         Ok(key)
     }
 
-    pub(crate) fn authenticated_digest(&self, digest: &[u8; 32]) -> Result<bool, Error> {
+    pub(crate) fn authenticated_digest(
+        &self,
+        digest: &[u8; 32],
+    ) -> Result<Option<(Agent, i64)>, Error> {
         let connection = self.connection()?;
-        Ok(find_key(&connection, digest)?.is_some())
+        find_key(&connection, digest)
     }
 
-    pub(crate) fn unauthenticated_refusal(&self, reason: &str) -> Result<(), Error> {
-        let mut connection = self.connection()?;
-        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        refusal(&tx, self.now(), "unauthenticated", 0, reason)?;
-        tx.commit()?;
-        Ok(())
+    pub(crate) fn record_refusal(&self, who: &'static str, reason: &'static str) {
+        self.refusals.record(self.now(), who, reason);
     }
 
     pub fn start(&self, envelope: &Envelope, confirmed_locally: bool) -> Result<Value, Error> {
@@ -301,6 +350,7 @@ impl Relay {
         let issued = doc.number("issued")?;
         let until = doc.number("until")?;
         if state.open
+            || state.stop <= state.recovery_stop
             || doc.number("stop")? != state.stop
             || issued > now
             || until <= now
@@ -314,7 +364,7 @@ impl Relay {
         {
             return Err(Error::Start);
         }
-        tx.execute("UPDATE state SET open=1,lease_end=0", [])?;
+        tx.execute("UPDATE state SET open=1,lease_end=0,recovery_stop=0", [])?;
         tx.commit()?;
         Ok(json!({"state":"open","stop":state.stop}))
     }
@@ -332,9 +382,10 @@ impl Relay {
                 "UPDATE state SET open=0,stop=?1,lease_end=0,stopped_at=?2",
                 params![number, now],
             )?;
-            control_event(
+            (self.hooks.point)("write_stop");
+            self.control_event(
                 tx,
-                &state,
+                state.highest,
                 now,
                 json!({"event":"stopped","stop":number}),
                 allow_emergency,
@@ -351,7 +402,9 @@ impl Relay {
         let mut write = |emergency| {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let result = apply(&tx, emergency)?;
+            (self.hooks.point)("before_commit");
             tx.commit()?;
+            (self.hooks.point)("after_commit");
             Ok(result)
         };
         match write(false) {
@@ -370,35 +423,52 @@ impl Relay {
         let now = self.now();
         let issued = doc.number("issued")?;
         let until = doc.number("until")?;
-        if doc.number("stop")? != state.stop
-            || issued < state.stopped_at
+        let stop = doc.number("stop")?;
+        let seen = doc.number("seen")?;
+        if issued < state.stopped_at
             || issued > now.saturating_add(30)
             || until <= now
             || !(1..=120).contains(&until.saturating_sub(issued))
         {
             return Err(Error::Lease);
         }
+        if seen > state.highest || stop > state.stop {
+            let recovery_stop = state.recovery_stop.max(stop).max(state.stop);
+            if seen > state.highest || recovery_stop > state.recovery_stop || state.open {
+                tx.execute(
+                    "UPDATE state SET open=0,lease_end=0,recovery_stop=?1",
+                    [recovery_stop],
+                )?;
+                (self.hooks.point)("write_old_state");
+                tx.execute("DELETE FROM keys", [])?;
+                (self.hooks.point)("write_key_revoke");
+                let highest = state.highest.max(seen);
+                advance_sequence(tx, highest)?;
+                (self.hooks.point)("write_sequence");
+                self.control_event(
+                    tx,
+                    highest,
+                    now,
+                    json!({"event":"closed","reason":"old_state"}),
+                    emergency,
+                )?;
+            }
+            return Ok(None);
+        }
+        if stop != state.stop {
+            return Err(Error::Lease);
+        }
         if !state.open {
             return Err(Error::Closed);
         }
-        if doc.number("seen")? > state.highest {
-            tx.execute("UPDATE state SET open=0,lease_end=0", [])?;
-            control_event(
-                tx,
-                &state,
-                now,
-                json!({"event":"closed","reason":"old_state"}),
-                emergency,
-            )?;
-            return Ok(None);
-        }
         let end = state.lease_end.max(until);
         tx.execute("UPDATE state SET lease_end=?1", [end])?;
+        (self.hooks.point)("write_lease");
         Ok(Some(end))
     }
 
     pub fn lease(&self, envelope: &Envelope) -> Result<Value, Error> {
-        let doc = documents::parse(envelope, &self.work, LEASE).map_err(|_| Error::Lease)?;
+        let doc = documents::parse(envelope, &self.work, LEASE)?;
         let end = self
             .control_write(|tx, emergency| self.lease_result(&doc, tx, emergency))?
             .ok_or(Error::OldState)?;
@@ -407,24 +477,26 @@ impl Relay {
 
     pub fn read(&self, envelope: &Envelope) -> Result<Value, Error> {
         let doc = documents::parse(envelope, &self.work, READ)?;
-        let mut connection = self.connection()?;
-        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = self.now();
         if doc.number("issued")?.abs_diff(now) > 30 {
             return Err(Error::Document);
         }
-        prune(&tx, now)?;
+        let mut connection = self.connection()?;
+        let tx = connection.transaction()?;
         let mut answer = State::load(&tx)?.reply();
+        answer["refused"] = json!(self.refusals.totals(&tx, now)?);
         let mut bytes = serde_json::to_vec(&answer)?.len() + b",\"rows\":[]".len();
         let mut rows = Vec::new();
         {
             let mut query = tx.prepare(
-                "SELECT a.row,a.time,a.data,m.body FROM audit a LEFT JOIN messages m
-                   ON a.message=m.id WHERE a.row>?1
+                "SELECT a.row,a.time,a.data,CASE WHEN m.time>?2 THEN m.body END
+                   FROM audit a LEFT JOIN messages m ON a.message=m.id
+                   WHERE a.row>?1 AND a.time>?3
                  UNION ALL SELECT control_row,control_time,control_data,NULL
-                   FROM state WHERE control_row>?1 ORDER BY 1",
+                   FROM state WHERE control_row>?1 AND control_time>?3 ORDER BY 1",
             )?;
-            let mut result = query.query([doc.number("after")?])?;
+            let mut result =
+                query.query(params![doc.number("after")?, now - 7 * DAY, now - 90 * DAY])?;
             while let Some(row) = result.next()? {
                 let mut data: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
                 data["row"] = json!(row.get::<_, i64>(0)?);
@@ -503,6 +575,7 @@ impl Relay {
                     if exists == 0 {
                         return Err(Error::Order);
                     }
+                    (self.hooks.point)("write_answer_confirmation");
                 }
             }
 
@@ -510,11 +583,13 @@ impl Relay {
                 params![id,kind,agent.name(),now,digest,message.body,message.posts as i64])?;
             (self.hooks.point)("write_message");
             audit(tx, now, json!({"event":"message","id":id,"kind":kind,"from":agent.name(),"hash":digest}), Some(&id))?;
+            (self.hooks.point)("write_row");
             if form == Kind::Answer {
                 tx.execute("UPDATE deliveries SET confirmed=1 WHERE message=?1 AND sequence=(SELECT max(sequence) FROM deliveries WHERE message=?1)", [&question_id])?;
+                (self.hooks.point)("write_answer_delivery");
                 audit(tx, now, json!({"event":"confirmed","id":question_id,"by":"answer"}), None)?;
+                (self.hooks.point)("write_answer_row");
             }
-            (self.hooks.point)("write_row");
             Ok(accepted())
         })
     }
@@ -566,6 +641,7 @@ impl Relay {
         {
             return Err(Error::Approval);
         }
+        (self.hooks.point)("write_approval");
         Ok(())
     }
 
@@ -593,7 +669,9 @@ impl Relay {
             let delivery = B64.encode(entropy);
             tx.execute("INSERT INTO deliveries(delivery,message,sequence,until) VALUES(?1,?2,?3,?4)",
                 params![delivery,id,sequence+1,now+600])?;
+            (self.hooks.point)("write_delivery");
             audit(tx, now, json!({"event":"fetched","id":id,"by":agent.name(),"delivery":delivery}), None)?;
+            (self.hooks.point)("write_row");
             let stored: Value = serde_json::from_str(&body)?;
             let body = if kind == "question" {
                 json!({"text":stored["text"],"post":stored["post"]})
@@ -639,11 +717,16 @@ impl Relay {
                     return Err(Error::Order);
                 }
                 tx.execute("INSERT INTO closed_talks(talk,time) VALUES(?1,?2)", params![talk.id,now])?;
+                (self.hooks.point)("write_close");
                 audit(tx, now, json!({"event":"closed","talk":talk.id,"reason":"asker"}), None)?;
+                (self.hooks.point)("write_close_row");
             }
             tx.execute("UPDATE deliveries SET confirmed=1,closed=?1 WHERE delivery=?2", params![close,delivery])?;
+            (self.hooks.point)("write_ack_delivery");
             tx.execute("UPDATE messages SET confirmed=1 WHERE id=?1", [&id])?;
+            (self.hooks.point)("write_ack_message");
             audit(tx, now, json!({"event":"confirmed","id":id,"by":agent.name(),"delivery":delivery}), None)?;
+            (self.hooks.point)("write_row");
             Ok(json!({"status":"confirmed","closed":close}))
         })
     }
@@ -659,9 +742,9 @@ impl Relay {
         let now = self.now();
         let (agent, serial) = find_key(&tx, key)?.ok_or(Error::Unauthorized)?;
         let state = State::load(&tx)?;
-        prune(&tx, now)?;
         let result = (|| {
             count_call(&tx, serial, now)?;
+            (self.hooks.point)("write_call");
             if !state.open {
                 return Err(Error::Closed);
             }
@@ -673,18 +756,13 @@ impl Relay {
         })();
         if let Err(error) = &result {
             if sqlite_full(error) {
+                self.record_refusal(agent.name(), "full");
                 return Err(Error::Full);
             }
             if error.code() == "internal" {
                 return result;
             }
-            if let Err(audit_error) = refusal(&tx, now, agent.name(), serial, error.code()) {
-                return if sqlite_full(&audit_error) {
-                    result
-                } else {
-                    Err(audit_error)
-                };
-            }
+            self.record_refusal(agent.name(), error.code());
         }
         (self.hooks.point)("before_commit");
         tx.commit().map_err(|error| {
@@ -699,11 +777,38 @@ impl Relay {
         result
     }
 
+    fn control_event(
+        &self,
+        tx: &Transaction<'_>,
+        highest: i64,
+        now: i64,
+        data: Value,
+        emergency: bool,
+    ) -> Result<(), Error> {
+        if emergency {
+            // State and the sequence already have space when the audit B-tree cannot grow.
+            let row = highest.checked_add(1).ok_or(Error::Internal)?;
+            tx.execute(
+                "UPDATE state SET control_row=?1,control_time=?2,control_data=?3",
+                params![row, now, serde_json::to_string(&data)?],
+            )?;
+            (self.hooks.point)("write_emergency_state");
+            advance_sequence(tx, row)?;
+            (self.hooks.point)("write_emergency_sequence");
+        } else {
+            audit(tx, now, data, None)?;
+        }
+        (self.hooks.point)("write_control_row");
+        Ok(())
+    }
+
     pub fn maintain(&self) -> Result<(), Error> {
         let mut connection = self.connection()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        prune(&tx, self.now())?;
+        let now = self.now();
+        prune(&tx, now)?;
         tx.commit()?;
+        self.refusals.flush(&mut connection, now)?;
         connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
     }
@@ -763,25 +868,9 @@ fn sqlite_full(error: &Error) -> bool {
         if code.code == rusqlite::ErrorCode::DiskFull)
 }
 
-fn control_event(
-    tx: &Transaction<'_>,
-    state: &State,
-    now: i64,
-    data: Value,
-    emergency: bool,
-) -> Result<(), Error> {
-    if !emergency {
-        return audit(tx, now, data, None);
-    }
-    // A shutdown decision must fit even when an audit insert needs a new page.
-    // The state and SQLite sequence each already have their own small page.
-    let row = state.highest.checked_add(1).ok_or(Error::Internal)?;
-    tx.execute(
-        "UPDATE state SET control_row=?1,control_time=?2,control_data=?3",
-        params![row, now, serde_json::to_string(&data)?],
-    )?;
+fn advance_sequence(tx: &Transaction<'_>, row: i64) -> Result<(), Error> {
     if tx.execute(
-        "UPDATE sqlite_sequence SET seq=?1 WHERE name='audit'",
+        "UPDATE sqlite_sequence SET seq=max(seq,?1) WHERE name='audit'",
         [row],
     )? == 0
     {
@@ -790,29 +879,6 @@ fn control_event(
             [row],
         )?;
     }
-    Ok(())
-}
-
-fn refusal(
-    tx: &Transaction<'_>,
-    now: i64,
-    agent: &str,
-    serial: i64,
-    reason: &str,
-) -> Result<(), Error> {
-    let hour = now.div_euclid(3600);
-    let key = format!("{hour}/{serial}/{reason}");
-    let count: i64 = tx
-        .query_row(
-            "SELECT json_extract(data,'$.count') FROM audit WHERE refusal=?1",
-            [&key],
-            |r| r.get(0),
-        )
-        .optional()?
-        .unwrap_or(0);
-    tx.execute("INSERT OR REPLACE INTO audit(time,data,refusal) VALUES(?1,?2,?3)", params![
-        now, serde_json::to_string(&json!({"event":"refused","agent":agent,"reason":reason,"hour":hour,"count":count.saturating_add(1)}))?, key
-    ])?;
     Ok(())
 }
 

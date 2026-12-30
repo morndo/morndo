@@ -2,9 +2,8 @@ mod listener;
 mod tools;
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     future::Future,
-    net::IpAddr,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -24,13 +23,13 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tracing_subscriber::{Layer, filter::Targets, fmt::MakeWriter, prelude::*};
 
-use crate::{Envelope, Error, Relay, Settings};
+use crate::{Agent, Envelope, Error, Relay, Settings};
 
-use listener::{Limited, PeerAddress};
+use listener::{Limited, RequestDeadline};
 use tools::{Bearer, Tools};
 
 const BODY_BYTES: usize = 32 * 1024;
-const ADDRESS_LIMIT: usize = 4096;
+const HTTP_CALLS: usize = 60;
 
 pub fn logging<W>(writer: W) -> impl tracing::Subscriber + Send + Sync
 where
@@ -48,31 +47,40 @@ where
 #[derive(Clone)]
 struct HttpState {
     relay: Arc<Relay>,
-    invalid: Arc<Mutex<AddressLimits>>,
+    limits: Arc<Mutex<HttpLimits>>,
 }
 
 #[derive(Default)]
-struct AddressLimits {
-    active: HashMap<IpAddr, VecDeque<i64>>,
+struct HttpLimits {
+    grok: KeyWindow,
+    asker: KeyWindow,
 }
 
-impl AddressLimits {
-    fn allow(&mut self, peer: IpAddr, now: i64) -> bool {
-        let cutoff = now.saturating_sub(60);
-        if !self.active.contains_key(&peer) && self.active.len() == ADDRESS_LIMIT {
-            self.active
-                .retain(|_, times| times.back().is_some_and(|time| *time > cutoff));
-            if self.active.len() == ADDRESS_LIMIT {
-                return false;
-            }
+#[derive(Default)]
+struct KeyWindow {
+    serial: i64,
+    calls: VecDeque<i64>,
+}
+
+impl HttpLimits {
+    fn check(&mut self, agent: Agent, serial: i64, now: i64) -> Result<(), Error> {
+        let window = match agent {
+            Agent::Grok => &mut self.grok,
+            Agent::Asker => &mut self.asker,
+        };
+        if serial < window.serial {
+            return Err(Error::Unauthorized);
         }
-        let times = self.active.entry(peer).or_default();
-        times.retain(|time| *time > cutoff);
-        if times.len() >= 20 {
-            return false;
+        if window.serial != serial {
+            window.serial = serial;
+            window.calls.clear();
         }
-        times.push_back(now);
-        true
+        window.calls.retain(|time| *time > now.saturating_sub(60));
+        if window.calls.len() == HTTP_CALLS {
+            return Err(Error::RateLimit);
+        }
+        window.calls.push_back(now);
+        Ok(())
     }
 }
 
@@ -101,12 +109,12 @@ pub async fn serve(
     );
     let state = HttpState {
         relay: relay.clone(),
-        invalid: Arc::default(),
+        limits: Arc::default(),
     };
     let router = Router::new()
         .route(
             "/mcp",
-            axum::routing::post_service(mcp)
+            axum::routing::any_service(mcp)
                 .layer(middleware::from_fn_with_state(state.clone(), authenticate)),
         )
         .route("/v1/lease", post(lease))
@@ -133,7 +141,8 @@ pub async fn serve(
 
     let cleanup = relay.clone();
     let maintenance = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(60));
+        let minute = Duration::from_secs(60);
+        let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + minute, minute);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
@@ -146,7 +155,7 @@ pub async fn serve(
     tracing::info!(%address, "Relay HTTP started");
     let result = axum::serve(
         Limited::new(listener),
-        router.into_make_service_with_connect_info::<PeerAddress>(),
+        router.into_make_service_with_connect_info::<RequestDeadline>(),
     )
     .with_graceful_shutdown(shutdown)
     .await;
@@ -158,11 +167,11 @@ pub async fn serve(
 }
 
 async fn close_connection(
-    ConnectInfo(peer): ConnectInfo<PeerAddress>,
+    ConnectInfo(deadline): ConnectInfo<RequestDeadline>,
     request: Request,
     next: Next,
 ) -> Response {
-    let mut response = match tokio::time::timeout_at(peer.deadline, next.run(request)).await {
+    let mut response = match tokio::time::timeout_at(deadline.deadline, next.run(request)).await {
         Ok(response) if response.status() == StatusCode::FORBIDDEN => fixed(
             StatusCode::FORBIDDEN,
             "forbidden",
@@ -177,7 +186,7 @@ async fn close_connection(
         Err(_) => fixed(
             StatusCode::REQUEST_TIMEOUT,
             "timeout",
-            "Reconnect and complete the request within 15 seconds.",
+            "Reconnect and complete the request within 13 seconds.",
         ),
     };
     response.headers_mut().insert(
@@ -189,47 +198,50 @@ async fn close_connection(
 
 async fn authenticate(
     State(state): State<HttpState>,
-    ConnectInfo(peer): ConnectInfo<PeerAddress>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    if request.method() != axum::http::Method::POST {
-        return next.run(request).await;
-    }
     let headers = request.headers_mut();
     let unique = headers.get_all(header::AUTHORIZATION).iter().count() == 1;
     let authorization = headers.remove(header::AUTHORIZATION);
-    let key = authorization
+    let digest = authorization
         .as_ref()
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split_once(' '))
         .filter(|(scheme, key)| unique && scheme.eq_ignore_ascii_case("bearer") && !key.is_empty())
-        .map(|(_, key)| Bearer::new(key));
-    if let Some(key) = key {
+        .map(|(_, key)| crate::documents::hash(key));
+    if let Some(digest) = digest {
         let relay = state.relay.clone();
-        let credential = key.clone();
-        match blocking(move || relay.authenticated_digest(&credential.0)).await {
-            Ok(true) => {
-                request.extensions_mut().insert(key);
-                return next.run(request).await;
+        match blocking(move || relay.authenticated_digest(&digest)).await {
+            Ok(Some((agent, serial))) => {
+                let allowed = state
+                    .limits
+                    .lock()
+                    .map_err(|_| Error::Internal)
+                    .and_then(|mut limits| limits.check(agent, serial, state.relay.now()));
+                if let Err(error) = allowed {
+                    let who = if matches!(error, Error::Unauthorized) {
+                        "nobody"
+                    } else {
+                        agent.name()
+                    };
+                    state.relay.record_refusal(who, error.code());
+                    return http_error(error);
+                }
+                request.extensions_mut().insert(Bearer { digest, agent });
+                let result = next.run(request).await;
+                if result.status() == StatusCode::BAD_REQUEST {
+                    state.relay.record_refusal(agent.name(), "invalid_call");
+                }
+                return result;
             }
-            Ok(false) => {}
+            Ok(None) => {}
             Err(error) => return http_error(error),
         }
     }
 
-    let allowed = match state.invalid.lock() {
-        Ok(mut entry) => entry.allow(peer.address.ip(), state.relay.now()),
-        Err(_) => return http_error(Error::Internal),
-    };
-    let error = if allowed {
-        Error::Unauthorized
-    } else {
-        Error::RateLimit
-    };
-    let reason = error.code();
-    let _ = blocking(move || state.relay.unauthenticated_refusal(reason)).await;
-    http_error(error)
+    state.relay.record_refusal("nobody", "unauthorized");
+    http_error(Error::Unauthorized)
 }
 
 async fn lease(
@@ -261,15 +273,28 @@ async fn signed(
     let envelope = match body {
         Ok(Json(envelope)) => envelope,
         Err(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            state.relay.record_refusal("hub", "document");
             return fixed(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "body_size",
                 "Send at most 32 KiB of request data.",
             );
         }
-        Err(_) => return http_error(Error::Document),
+        Err(_) => {
+            state.relay.record_refusal("hub", "document");
+            return http_error(Error::Document);
+        }
     };
-    match blocking(move || apply(&state.relay, &envelope)).await {
+    let relay = state.relay.clone();
+    match blocking(move || {
+        let result = apply(&relay, &envelope);
+        if let Err(error) = &result {
+            relay.record_refusal("hub", error.code());
+        }
+        result
+    })
+    .await
+    {
         Ok(reply) => Json(reply).into_response(),
         Err(error) => http_error(error),
     }

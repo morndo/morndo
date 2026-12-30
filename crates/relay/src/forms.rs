@@ -189,7 +189,8 @@ fn url(value: &str) -> bool {
         return false;
     };
     host.len() <= 253
-        && top.bytes().any(|c| c.is_ascii_alphabetic())
+        && (top.bytes().all(|c| c.is_ascii_alphabetic())
+            || top.to_ascii_lowercase().starts_with("xn--"))
         && host.split('.').all(|label| {
             (1..=63).contains(&label.len())
                 && !label.starts_with('-')

@@ -112,7 +112,7 @@ pub(crate) fn parse<'a>(
             }),
             _ => value
                 .parse::<i64>()
-                .is_ok_and(|n| n >= 0 && n.to_string() == value),
+                .is_ok_and(|n| (0..=9_007_199_254_740_991).contains(&n) && n.to_string() == value),
         };
         if !valid {
             return Err(Error::Document);

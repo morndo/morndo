@@ -36,15 +36,20 @@ confirming the report with `close: true` before a question is stored.
 
 ## Agent calls
 
-Run `morndo-relay --settings relay.toml serve` to listen. Use `POST /mcp` with `Authorization: Bearer <key>`. MCP revision
+Run `morndo-relay --settings relay.toml serve` to listen. Use
+`POST /mcp` with `Authorization: Bearer <key>`. MCP revision
 `2026-07-28` uses stateless requests. Legacy clients can start with
 `initialize`. Relay uses JSON responses and allows no browser origins.
-Only the configured Host authorities are accepted. GET and DELETE on
-`/mcp` return 405. A missing, wrong or replaced key returns 401 before
-Relay reads the body. After the unauthenticated address limit is reached,
-further attempts return 429. The bodies of HTTP requests are limited to 32 KiB.
-Connections are limited to 64 and slow or silent clients time out after
-15 seconds.
+Only the configured Host authorities are accepted. An authenticated GET
+or DELETE on `/mcp` returns 405. A missing, wrong or replaced key, or
+duplicate Authorization headers, returns 401 before Relay reads the body.
+Each current key gets 60 MCP HTTP calls per rolling minute, including
+initialization, discovery and malformed calls. Further calls return 429.
+The TLS front is responsible for per-address limits in a later slice.
+
+HTTP request bodies are limited to 32 KiB. Relay handles up to 64
+connections at a time. A request still running at 13 seconds receives
+408, and a slow or silent socket is closed at 15 seconds.
 
 - `relay_send {kind, body, approval?}` returns
   `{"status":"accepted","id":"<talk>/<kind>"}`. Each kind is stored at most
@@ -110,7 +115,8 @@ An envelope is `{document, signature}`. The document is a UTF-8 string.
 Its first line is the document name. Each remaining line is
 `key=value`, in the following order. All lines end in exactly one LF,
 including the last line. Values are nonempty. There is no whitespace
-around the equals sign. Numbers use canonical nonnegative decimal.
+around the equals sign. Numbers use canonical nonnegative decimal up to
+9007199254740991, the largest safe integer in TypeScript.
 Timestamps are whole Unix seconds, hashes are lowercase SHA-256 hex,
 and text, nonces and signatures use unpadded base64url. Nonces encode
 16 random bytes. The Ed25519 signature covers the document's exact
@@ -134,8 +140,17 @@ It lasts at most 120 seconds.
 Its issue time may be up to 30 seconds ahead of Relay's clock. An
 existing later expiry is kept. Relay checks the lease on each agent
 action and refuses the action at or after expiry. `seen` is the highest
-row number the hub knows. A signed lease whose `seen` exceeds the
-database's highest row closes Relay with reason `old_state`.
+row number the hub knows. After checking signature and times, Relay
+treats a `seen` above its highest event row or a stop number above its
+own as an old copy, even if it is already closed. It revokes both agent
+keys, advances its event cursor to at least `seen` and records an
+`old_state` closure above that cursor. The stored stop number stays the
+same. Read after the hub's existing cursor to receive the new events.
+
+To recover, send a signed stop with a number above both Relay's stored
+number and the highest stop number that exposed the old copy. Then
+perform the local start and issue new agent keys. The hub can use its
+existing `seen` when renewing the lease.
 
 A question send supplies its approval envelope as `approval`. Use
 `action=send-question` and `to=grok`. Use the current talk, the stored
@@ -145,26 +160,37 @@ text, including the rebuilt text for a list question, and its UTF-8 hash.
 Use the current stop number and an issue time at or after the last stop.
 Expiry is at or before `question_until`.
 Relay atomically consumes a successful approval nonce and stores the
-question. A refusal leaves the nonce and message slot available.
-An identical retry returns the original receipt.
+question. The nonce is a second lock. The first accepted send already
+occupies the question's place. A refusal leaves the nonce and message
+slot available. An identical retry returns the original receipt.
 
 A stop number greater than Relay's current number closes it and
 invalidates the lease immediately. A signed stop never expires and
 returns `{changed, stop}`. Equal and lower numbers return
 `changed:false`. A successful lease returns `{lease_end}`.
 
-A read's issue time must be within 30 seconds of Relay's clock. Its
-response includes `state`, `stop`, `highest`, `lease_end` (null when
-no lease is present) and `rows`. Pass `after=0` to read from the start.
+A read document is good for 30 seconds. Relay checks its issue time
+against its clock. A read changes nothing and its nonce stays usable
+during that window. Keep the document protected by the TLS connection
+that carries it. The response includes `state`, `stop`, `highest`,
+`lease_end` (null when no lease is present), `rows` and `refused`.
+Pass `after=0` to read from the start.
 To continue, pass the last row received. Rows have `row`, `time`, and
 `event` and are in ascending row order. Events are `message`,
-`fetched`, `confirmed`, `closed`, `stopped` and `refused`.
+`fetched`, `confirmed`, `closed` and `stopped`.
 Message rows contain the body and its canonical hash. Question rows
 include the question class and resolved text, with table and item for a
 list question. A page is limited
 to 200,000 bytes and includes a whole row whenever any row is available.
-Refusal rows are cumulative per hour, key and reason. A new count may
-move an aggregate to a higher row number.
+The separate `refused` array contains `{hour, who, reason, count}`
+for the current UTC hour and the two preceding hours. The hour is
+the Unix timestamp divided by 3,600 and rounded down. The possible
+values of `who` are `grok`, `asker`, `hub` and `nobody`. Malformed tool
+arguments count as `invalid_call`. Refusals never advance the event
+cursor. Relay accumulates the counts in memory and writes them once
+a minute and on clean shutdown. Reads include pending counts.
+Unauthenticated calls and rejected hub signatures do not write to
+SQLite during the call.
 
 ## Local state and storage
 
@@ -186,6 +212,5 @@ timestamps, and rows for 90 days. Relay refuses new sends at the database
 send limit and keeps capacity for administrative writes. If the
 SQLite file reaches its page limit, Relay records the latest emergency
 closure in its reserved state row so a stop can still take effect.
-Agent keys are
-limited to 10 calls in 60 seconds and 300 in 24 hours. A socket peer address without a valid key has an in-memory
-limit of 20 calls in 60 seconds.
+Each agent key is limited to 10 tool actions in 60 seconds and 300 in
+24 hours.

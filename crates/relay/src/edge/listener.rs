@@ -37,16 +37,14 @@ impl Limited {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct PeerAddress {
-    pub address: SocketAddr,
+pub(super) struct RequestDeadline {
     pub deadline: tokio::time::Instant,
 }
 
-impl Connected<IncomingStream<'_, Limited>> for PeerAddress {
+impl Connected<IncomingStream<'_, Limited>> for RequestDeadline {
     fn connect_info(stream: IncomingStream<'_, Limited>) -> Self {
         Self {
-            address: *stream.remote_addr(),
-            deadline: stream.io().deadline.deadline(),
+            deadline: stream.io().deadline.deadline() - Duration::from_secs(2),
         }
     }
 }
