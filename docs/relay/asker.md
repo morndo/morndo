@@ -5,6 +5,9 @@ windows (07:30–11:30 and 15:00–19:00). The hub records permission before
 the asker contacts Claude. Each talk can use one permission, including
 when the asker dies or Claude times out. The asker keeps no files of its
 own. Relay keeps track of lent reports and the hub keeps the question.
+If a pass dies while holding a report, Relay can lend it again after
+ten minutes. The hub remembers any permission or question from the
+first pass.
 
 Claude Opus 5.6 sees the report as data and may suggest one short question.
 The asker counts the input first and uses at most 4,000 input tokens by
@@ -50,3 +53,14 @@ Press **Stop everything** on the hub to stop calls and delivery. A request
 already at Claude may finish, but the hub discards its question after
 Stop. Disable the asker timer to stop future passes and stop the service
 to end a pass in progress.
+
+
+## Local integration test
+
+With the workspace dependencies ready, run `npm run test:relay-e2e`.
+It builds the ordinary Relay executable and a separate Cargo example
+for the test clock. It runs the hub and asker as processes and uses that
+example for Relay over loopback. The fake model speaks the same HTTP
+API that the SDK uses. Keys, database files and the owner session are
+generated for each test. The tests advance the shared clock without
+changing the system clock.

@@ -27,7 +27,7 @@ async function complete(r: Rig, form: typeof list | typeof free, report = report
   assert.equal((await r.talk())?.useful, true);
 }
 
-test("1/10/11: list and free talks, including an 8000-byte framed report", async (t) => {
+void test("1/10/11: list and free talks, including an 8000-byte framed report", async (t) => {
   const r = await rig(t);
   const large = largestReport();
   await complete(r, list, large);
@@ -41,7 +41,7 @@ test("1/10/11: list and free talks, including an 8000-byte framed report", async
   assert.equal(r.generations.length, 2);
 });
 
-test("2: the third attempt after two daily calls never reaches Claude", async (t) => {
+void test("2: the third attempt after two daily calls never reaches Claude", async (t) => {
   const r = await rig(t);
   for (const slot of [0, 7.5 * 3600]) {
     r.advance(slot);
@@ -57,7 +57,7 @@ test("2: the third attempt after two daily calls never reaches Claude", async (t
 });
 
 for (const crash of ["charged", "generated", "submitted"] as const) {
-  test(`2: process death after ${crash} does not duplicate work`, async (t) => {
+  void test(`2: process death after ${crash} does not duplicate work`, async (t) => {
     const r = await rig(t);
     await r.sendReport();
     const child = r.launch();
@@ -91,7 +91,7 @@ for (const crash of ["charged", "generated", "submitted"] as const) {
   });
 }
 
-test("3: input over 4000 counts once and never generates", async (t) => {
+void test("3: input over 4000 counts once and never generates", async (t) => {
   const r = await rig(t);
   r.setModel({ count: 4001, form: free });
   await r.sendReport();
@@ -101,7 +101,17 @@ test("3: input over 4000 counts once and never generates", async (t) => {
   await until("talk did not close", async () => (await r.talk())?.closed || false);
 });
 
-test("3: missing file cannot use SDK environment or profile credentials", async (t) => {
+void test("3: a reply tagged with another model is discarded", async (t) => {
+  const r = await rig(t);
+  r.setModel({ model: "sample-other-model", form: free });
+  await r.sendReport();
+  await r.pass();
+  assert.equal(r.generations.length, 1);
+  await until("talk did not close", async () => (await r.talk())?.closed || false);
+  assert.equal((await r.talk())?.pending, undefined);
+});
+
+void test("3: missing file cannot use SDK environment or profile credentials", async (t) => {
   const r = await rig(t);
   r.removeModelKey();
   const child = r.launch();
@@ -113,7 +123,7 @@ test("3: missing file cannot use SDK environment or profile credentials", async 
 });
 
 for (const where of ["fetch", "call", "in-flight", "send"] as const) {
-  test(`4: Stop at ${where} fences the rest of the pass`, async (t) => {
+  void test(`4: Stop at ${where} fences the rest of the pass`, async (t) => {
     const r = await rig(t);
     await r.sendReport();
     const stop = () => r.stopHub();
@@ -135,7 +145,7 @@ for (const where of ["fetch", "call", "in-flight", "send"] as const) {
   });
 }
 
-test("5: the last lease permits actions only until the 120-second boundary", async (t) => {
+void test("5: the last lease permits actions only until the 120-second boundary", async (t) => {
   const r = await rig(t);
   const { granted } = await r.waitLease();
   assert.equal(granted - r.time(), 120);
@@ -146,7 +156,7 @@ test("5: the last lease permits actions only until the 120-second boundary", asy
   assert.equal((await r.grok.fetch()).error, "lease");
 });
 
-test("6: both local start locks are required and an older start is refused", async (t) => {
+void test("6: both local start locks are required and an older start is refused", async (t) => {
   const r = await rig(t, false);
   r.rotate();
   const valid = await r.downloadStart();
@@ -162,7 +172,7 @@ test("6: both local start locks are required and an older start is refused", asy
   assert.equal((await r.grok.fetch()).error, "closed");
 });
 
-test("6: the current lease alone cannot send a question", async (t) => {
+void test("6: the current lease alone cannot send a question", async (t) => {
   const r = await rig(t);
   await r.sendReport();
   const reply = await r.mcp("relay_send", { kind: "question", body: free }, r.askerKey());
@@ -173,7 +183,7 @@ test("6: the current lease alone cannot send a question", async (t) => {
   assert.ok((await r.grok.fetch()).message);
 });
 
-test("7: Stop ends an unsent delivery even after restarting Relay and starting again", async (t) => {
+void test("7: Stop ends an unsent delivery even after restarting Relay and starting again", async (t) => {
   const r = await rig(t);
   await r.sendReport();
   await r.pass();
@@ -189,7 +199,7 @@ test("7: Stop ends an unsent delivery even after restarting Relay and starting a
 });
 
 for (const copy of ["old", "empty"] as const) {
-  test(`8: ${copy} database kills both old keys and recovery permits a full talk`, async (t) => {
+  void test(`8: ${copy} database kills both old keys and recovery permits a full talk`, async (t) => {
     const r = await rig(t);
     if (copy === "old") await r.snapshot();
     await r.sendReport();
@@ -197,9 +207,9 @@ for (const copy of ["old", "empty"] as const) {
     r.disconnect(true);
     await r.restart(copy);
     r.disconnect(false);
-    await until("hub did not detect old Relay state", async () => {
+    await until("hub did not finish its old-state lease probe", async () => {
       const v = await r.view();
-      return v.old && !v.running ? v : false;
+      return v.old && !v.running && !v.probe ? v : false;
     });
     assert.deepEqual(await r.mcp("relay_fetch", {}, r.grokKey()), { http: 401 });
     assert.deepEqual(await r.mcp("relay_fetch", {}, r.askerKey()), { http: 401 });
@@ -207,6 +217,7 @@ for (const copy of ["old", "empty"] as const) {
     await r.stopHub();
     r.localStart(await r.downloadStart());
     r.rotate();
+    await r.waitLease();
     r.advance(7.5 * 3600);
     await r.waitLease();
     await complete(r, list);
@@ -227,7 +238,7 @@ const bad = [
   ["silence", { silent: true }],
 ] as const;
 for (const [name, reply] of bad) {
-  test(`9: ${name} ends the talk without a question`, async (t) => {
+  void test(`9: ${name} ends the talk without a question`, async (t) => {
     const r = await rig(t);
     r.setModel(reply);
     await r.sendReport();
@@ -241,7 +252,7 @@ for (const [name, reply] of bad) {
   });
 }
 
-test("released Relay rejects the test clock setting", async (t) => {
+void test("released Relay rejects the test clock setting", async (t) => {
   const r = await rig(t, false);
   const release = spawnSync(relayRelease, [
     "--clock-file", join(r.dir, "clock"), "--settings", r.settings, "serve",
@@ -250,7 +261,7 @@ test("released Relay rejects the test clock setting", async (t) => {
   assert.match(release.stderr, /unexpected argument '--clock-file'/);
 });
 
-test("a Drop decision never leaves for Grok", async (t) => {
+void test("a Drop decision never leaves for Grok", async (t) => {
   const r = await rig(t);
   await r.sendReport();
   await r.pass();

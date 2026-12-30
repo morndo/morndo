@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { createPublicKey, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -10,7 +10,9 @@ import { join, resolve } from "node:path";
 import type { TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type Envelope, type question, report, sha } from "@morndo/relay";
+import { relayKeys, rotateRelayToken } from "../../apps/hub/src/adapters/relay.ts";
 import { Store } from "../../apps/hub/src/adapters/store.ts";
+import { openKeyring } from "../../apps/hub/src/adapters/record-keys.ts";
 import { AccessService } from "../../apps/hub/src/application/access-service.ts";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -114,14 +116,14 @@ export async function until<T>(message: string, check: () => Promise<T | undefin
 type Hook = { name: string; when: "before" | "after"; action: () => Promise<unknown> };
 type View = {
   current: string; stop: number; lease: number; granted: number; running: boolean;
-  confirmed: boolean; old: boolean; recover: boolean; reachable: boolean;
+  confirmed: boolean; old: boolean; probe: boolean; recover: boolean; reachable: boolean;
   talks: Array<{
     talk: string; pending?: { text: string; state: string; hash: string; stop: number };
     report?: { body: unknown }; question?: { body: ReturnType<typeof question>["body"] };
     answer?: { body: unknown }; useful?: boolean; closed?: boolean;
   }>;
 };
-type ModelReply = { form?: unknown; stop?: string; raw?: string; silent?: boolean; count?: number };
+type ModelReply = { form?: unknown; stop?: string; raw?: string; silent?: boolean; count?: number; model?: string };
 
 export async function rig(t: TestContext, start = true) {
   assert.ok(existsSync(relayTest), "missing test-clock Relay program");
@@ -184,11 +186,20 @@ export async function rig(t: TestContext, start = true) {
       res.destroy();
       return;
     }
+    const headers = new Headers(json);
+    for (const header of ["authorization", "accept", "mcp-protocol-version", "mcp-method", "mcp-name"]) {
+      const value = req.headers[header];
+      if (typeof value === "string") headers.set(header, value);
+    }
     const response = await fetch((path.startsWith("/api/") ? hubURL : relayURL) + path, {
       method: "POST",
-      headers: { ...json, ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}) },
+      headers,
       body: raw,
       signal: AbortSignal.timeout(2000),
+    }).catch((error: unknown) => {
+      // The control connection can be in flight when Relay shuts down.
+      if (!path.startsWith("/v1/")) throw error;
+      return new Response(null, { status: 503 });
     });
     const data = await response.text();
     if (intercept?.when === "after") await intercept.action();
@@ -198,35 +209,48 @@ export async function rig(t: TestContext, start = true) {
 
   const hubEnv = {
     ...base, MORNDO_HOME: hubDir, MORNDO_PORT: hubPort, MORNDO_ORIGIN: ownerOrigin, MORNDO_RELAY_URL: gate.url,
-    MORNDO_CLAUDE_DIR: "off", MORNDO_WEB_DIR: web, MORNDO_PUSH_CONTACT: "mailto:relay@example.test",
+    MORNDO_RECORD_KEYS: join(dir, "record-keys"), MORNDO_CLAUDE_DIR: "off", MORNDO_WEB_DIR: web, MORNDO_PUSH_CONTACT: "mailto:relay@example.com",
     MORNDO_TMUX_SOCKET: keyPairName(),
   };
-  const hubCli = (...args: string[]) =>
-    execFileSync(process.execPath, ["--import", preload, hubMain, "relay", ...args], { env: hubEnv, encoding: "utf8" }).trim();
-  const pub = hubCli("keys");
-  const hubToken = hubCli("token");
-  secrets.push(hubToken);
-  writeFileSync(join(creds, "hub-token"), hubToken, { mode: 0o600 });
+  const keys = relayKeys(hubDir, true);
+  const pub = (["work", "stop"] as const).map((role) =>
+    role + '_key = "' + createPublicKey(keys[role]).export({ format: "jwk" }).x + '"',
+  ).join("\n");
   const settings = join(dir, "relay.toml");
   writeFileSync(settings, pub + `\nlisten = "127.0.0.1:${relayPort}"\ndatabase = ${JSON.stringify(db)}\n`);
   const relayArgs = ["--clock-file", clock, "--settings", settings];
-  const relayCli = (...args: string[]) =>
-    execFileSync(relayTest, [...relayArgs, ...args], { env: base, encoding: "utf8" }).trim();
+  const relayCli = (...args: string[]) => {
+    const reply = spawnSync(relayTest, [...relayArgs, ...args], { env: base, encoding: "utf8", timeout: 2000 });
+    if (reply.status !== 0) throw new Error("Relay console refused " + args[0]);
+    return reply.stdout.trim();
+  };
   let relay: Run;
   async function serveRelay() {
     relay = run(relayTest, [...relayArgs, "serve"], base, logs);
     runs.push(relay);
-    await until("test Relay failed to start", async () =>
-      !!(await fetch(relayURL + "/healthz").catch(() => undefined)) || false);
+    await until("test Relay failed to start", async () => {
+      if (relay.child.exitCode !== null) throw new Error("test Relay exited before listening");
+      return !!(await fetch(relayURL + "/healthz").catch(() => undefined)) || false;
+    });
   }
   await serveRelay();
   const hub = run(process.execPath, ["--import", preload, hubMain, "serve"], hubEnv, logs);
   runs.push(hub);
-  await until("hub failed to start", async () => !!(await fetch(hubURL).catch(() => undefined)) || false);
+  await until("hub failed to start", async () => {
+    if (hub.child.exitCode !== null) throw new Error("hub exited before listening");
+    return !!(await fetch(hubURL).catch(() => undefined)) || false;
+  });
 
+  const openStore = () => new Store(hubDir, { keys: openKeyring({ path: hubEnv.MORNDO_RECORD_KEYS, create: false }) });
+  const seed = openStore();
+  try {
+    const hubToken = rotateRelayToken(seed, () => randomBytes(16).toString("base64url"));
+    secrets.push(hubToken);
+    writeFileSync(join(creds, "hub-token"), hubToken, { mode: 0o600 });
+  } finally { seed.close(); }
   let cookie = "";
   async function freshOwner() {
-    const store = new Store(hubDir);
+    const store = openStore();
     try {
       const access = new AccessService(store, {
         registrationOptions: async () => ({ challenge: "sample-registration" }) as never,
@@ -329,8 +353,11 @@ export async function rig(t: TestContext, start = true) {
       res.writeHead(200, json).end(modelReply.raw);
       return;
     }
-    say(res, { model: input.model, stop_reason: modelReply.stop ?? "end_turn",
-      content: [{ type: "text", text: JSON.stringify({ question: modelReply.form ?? null }) }] });
+    say(res, { model: modelReply.model ?? input.model, stop_reason: modelReply.stop ?? "end_turn",
+      content: [
+        { type: "thinking", thinking: "Sample summary", signature: "sample" },
+        { type: "text", text: JSON.stringify({ question: modelReply.form ?? null }) },
+      ] });
   });
   cleanup.push(model.close);
 
@@ -338,6 +365,7 @@ export async function rig(t: TestContext, start = true) {
     ...base, MORNDO_RELAY_ASKER_HUB: gate.url, MORNDO_RELAY_ASKER_RELAY: gate.url, CREDENTIALS_DIRECTORY: creds,
     RELAY_TEST_MODEL: model.url, ANTHROPIC_API_KEY: decoyKey, ANTHROPIC_AUTH_TOKEN: decoyToken,
     ANTHROPIC_PROFILE: "unusable-test-profile", ANTHROPIC_BASE_URL: "https://decoy.example",
+    ANTHROPIC_DEFAULT_OPUS_MODEL: "sample-other-model", ANTHROPIC_CUSTOM_HEADERS: "Authorization: Bearer " + decoyToken,
   };
   const launch = (extra: NodeJS.ProcessEnv = {}) => {
     const child = run(process.execPath, ["--import", preload, askerMain, "run"], { ...askerEnv, ...extra }, logs);
@@ -353,8 +381,17 @@ export async function rig(t: TestContext, start = true) {
   };
   async function mcp(name: string, args = {}, key = grokKey) {
     const response = await fetch(relayURL + "/mcp", {
-      method: "POST", headers: { ...json, authorization: "Bearer " + key },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 8, method: "tools/call", params: { name, arguments: args } }),
+      method: "POST", headers: {
+        ...json, authorization: "Bearer " + key, accept: "application/json, text/event-stream",
+        "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/call", "mcp-name": name,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 8, method: "tools/call", params: {
+        name, arguments: args, _meta: {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientInfo": { name: "sample-grok", version: "1" },
+          "io.modelcontextprotocol/clientCapabilities": {},
+        },
+      } }),
     });
     if (response.status !== 200) return { http: response.status };
     const rpc = await response.json() as { result?: { structuredContent?: Record<string, unknown> } };
@@ -395,18 +432,22 @@ export async function rig(t: TestContext, start = true) {
     await stop(relay);
     if (copy) {
       rmSync(db, { recursive: true, force: true });
-      if (copy === "old") cpSync(join(dir, "backup"), db, { recursive: true });
+      if (copy === "old") {
+        mkdirSync(db, { mode: 0o700 });
+        const restored = join(db, "relay.sqlite3");
+        cpSync(join(dir, "backup"), restored);
+        chmodSync(restored, 0o600);
+      }
     }
     await serveRelay();
   }
   const snapshot = async () => {
     await stop(relay);
-    cpSync(db, join(dir, "backup"), { recursive: true });
-    chmodSync(join(dir, "backup"), 0o700);
+    cpSync(join(db, "relay.sqlite3"), join(dir, "backup"));
     await serveRelay();
   };
   const calls = () => {
-    const store = new Store(hubDir);
+    const store = openStore();
     try { return store.db.prepare("SELECT count(*) FROM relay_calls").pluck().get(); }
     finally { store.close(); }
   };

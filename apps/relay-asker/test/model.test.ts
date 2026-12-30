@@ -28,11 +28,13 @@ test("counts the same framed request and uses only the supplied API key", async 
     expect(headers.get("x-api-key")).toBe(key);
     expect(headers.has("authorization")).toBe(false);
     expect(init?.redirect).toBe("error");
-    return { path: new URL(String(url)).pathname, body: JSON.parse(String(init?.body)) };
+    if (typeof init?.body !== "string") throw new Error("expected a JSON request");
+    const target = url instanceof Request ? url.url : url;
+    return { path: new URL(target).pathname, body: JSON.parse(init.body) };
   });
   expect(requests[0]?.path).toBe("/v1/messages/count_tokens");
   expect(requests[1]?.path).toBe("/v1/messages");
-  const { max_tokens, ...input } = requests[1]?.body;
+  const { max_tokens, ...input } = requests[1]!.body;
   expect(max_tokens).toBe(4000);
   expect(input).toEqual(requests[0]?.body);
   expect(input).toMatchObject({ model: "claude-opus-5-6", output_config: { effort: "low", format: { type: "json_schema" } } });

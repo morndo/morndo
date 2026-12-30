@@ -305,6 +305,8 @@ jobs:
 
       - run: cargo test --workspace --locked
 
+      - run: npm run test:relay-e2e
+
       - run: cargo run --locked -p cockpit-api --bin export-schema -- --check
 
       - run: node scripts/cockpit-contract-check.ts

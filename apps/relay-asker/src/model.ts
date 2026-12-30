@@ -49,7 +49,7 @@ export function makeModel(apiKey: string, fetcher: typeof fetch = fetch) {
     timeout: TIME,
     logLevel: "off",
     fetch: async (url, init) => {
-      const target = new URL(String(url));
+      const target = new URL(url instanceof Request ? url.url : url);
       check(target.href === ORIGIN + "/v1/messages" || target.href === ORIGIN + "/v1/messages/count_tokens");
       // The SDK can read custom headers from the environment. Forward just
       // the protocol headers and the key that was read from the credential.

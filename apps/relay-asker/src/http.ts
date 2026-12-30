@@ -21,11 +21,11 @@ export async function boundedBody(response: Response, max: number) {
 }
 
 function jsonPost(base: string, key: string, max: number) {
-  return async (path: string, body: object, signal?: AbortSignal): Promise<unknown> => {
+  return async (path: string, body: object, signal?: AbortSignal, headers?: Record<string, string>): Promise<unknown> => {
     const timeout = AbortSignal.timeout(3000);
     const response = await fetch(new URL(path, base), {
       method: "POST",
-      headers: { authorization: "Bearer " + key, "content-type": "application/json" },
+      headers: { authorization: "Bearer " + key, "content-type": "application/json", ...headers },
       redirect: "error",
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       body: JSON.stringify(body),
@@ -46,8 +46,24 @@ export function connections(settings: { hub: string; hubToken: string; relay: st
   return {
     hub: (op: string, args: object, signal?: AbortSignal) => hub("/api/agent/relay/" + op, args, signal),
     relay: async (name: string, args: object) => {
+      const version = "2026-07-28";
       const rpc = await relay("/mcp", {
-        jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args },
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name, arguments: args,
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": version,
+            "io.modelcontextprotocol/clientInfo": { name: "morndo-relay-asker", version: "1" },
+            "io.modelcontextprotocol/clientCapabilities": {},
+          },
+        },
+      }, undefined, {
+        accept: "application/json, text/event-stream",
+        "mcp-protocol-version": version,
+        "mcp-method": "tools/call",
+        "mcp-name": name,
       });
       check(rpc && typeof rpc === "object" && "id" in rpc && rpc.id === 1 && "result" in rpc);
       const result = rpc.result;
