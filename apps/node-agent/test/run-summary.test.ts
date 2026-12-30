@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -6,14 +6,22 @@ import { isolatedTmux, tempHome, type TestTmux } from "./helpers.ts";
 import { opsHarness, type Harness } from "./ops-harness.ts";
 
 vi.mock("node:fs/promises", { spy: true });
-const calls = vi.hoisted(() => ({ open: vi.fn<(path: string) => void>() }));
+const calls = vi.hoisted(() => ({
+  open: vi.fn<(path: string) => void>(),
+  opened: vi.fn<(path: string, fh: import("node:fs/promises").FileHandle) => void>(),
+}));
 vi.mock("../src/ops/node-files.ts", async importOriginal => {
   const actual = await importOriginal<typeof import("../src/ops/node-files.ts")>();
   return {
     ...actual,
     nodeOpener: (options: Parameters<typeof actual.nodeOpener>[0]) => {
       const open = actual.nodeOpener(options);
-      return (path: string) => { calls.open(path); return open(path); };
+      return async (path: string) => {
+        calls.open(path);
+        const result = await open(path);
+        if (result.ok) calls.opened(path, result.fh);
+        return result;
+      };
     },
   };
 });
@@ -28,6 +36,8 @@ let repo: string;
 let runs: string;
 
 beforeEach(() => {
+  calls.open.mockReset();
+  calls.opened.mockReset();
   vi.clearAllMocks();
   home = tempHome();
   tmux = isolatedTmux();
@@ -176,4 +186,77 @@ it("keeps all unfinished steps ahead of done steps when the JSON byte budget is 
   const pane = (await h.inventory.refresh()).panes[0] as { run?: unknown } | undefined;
   expect(pane?.run).toMatchObject({ steps: Array.from({ length: 12 }, (_, i) => ({ name: `Step ${i}`, state: "todo" })) });
   expect(Buffer.byteLength(JSON.stringify(pane?.run))).toBeLessThanOrEqual(3 * 1024);
+});
+
+it("reports a pane-only run with null size, review, report and finish", async () => {
+  start();
+  const path = summary("sample-unmeasured", { size: null });
+  const later = new Date(Date.now() + 5000);
+  utimesSync(path, later, later);
+  const { panes } = await h.inventory.refresh();
+  expect(panes[0]).toHaveProperty("run", {
+    slug: "sample-unmeasured", size: null, updatedAt: expect.any(String),
+    steps: [], checks: [], review: null, finished: null, waiting: 0,
+  });
+});
+
+it("keeps each session's run on its own pane in a shared checkout", async () => {
+  start();
+  tmux.tmux("new-window", "-d", "-t", "=main:", "-n", "sample-neighbor", "-c", repo, shell);
+  tmux.tmux("new-window", "-d", "-t", "=main:", "-n", "sample-untracked", "-c", repo, shell);
+  const noRunSid = "33333333-3333-4333-8333-333333333333";
+  for (const [index, sessionId] of [sid, otherSid, noRunSid].entries()) {
+    const pane = `%${index}`;
+    const pid = Number(tmux.tmux("display-message", "-p", "-t", pane, "#{pane_pid}"));
+    put(join(home.home, ".claude/sessions", `${pid}.json`), JSON.stringify({ tmux: `main:@${index}.${pane}`, pid, sessionId }));
+  }
+  summary("sample-first", { lane: { sessionId: sid, pane: "%1" }, updatedAt: "2026-02-04T12:05:00Z" });
+  summary("sample-newer", { lane: { sessionId: otherSid, pane: "%2" }, updatedAt: "2026-02-04T12:06:00Z" });
+
+  const { panes } = await h.inventory.refresh();
+  expect(panes).toMatchObject([
+    { sessionId: sid, run: { slug: "sample-first" } },
+    { sessionId: otherSid, run: { slug: "sample-newer" } },
+    { sessionId: noRunSid },
+  ]);
+  expect(panes[2]).not.toHaveProperty("run");
+});
+
+it("retries an unreadable or moving file on the next scan and keeps a stable parse failure cached", async () => {
+  const elapsed = vi.spyOn(performance, "now");
+  const tick = performance.now();
+  elapsed.mockReturnValue(tick);
+  start();
+  const at = new Date(Date.now() + 5000);
+  const retry = summary("sample-retry", { updatedAt: at.toISOString() });
+  const moving = summary("sample-moving", { updatedAt: new Date(at.getTime() + 1000).toISOString() });
+  const malformed = put(join(runs, "sample-broken/summary.json"), "{");
+  for (const path of [retry, moving]) utimesSync(path, at, at);
+
+  calls.open.mockImplementation(path => { if (path === retry) throw new Error("sample read refusal"); });
+  calls.opened.mockImplementation((path, fh) => {
+    if (path !== moving) return;
+    const read = fh.read.bind(fh);
+    vi.spyOn(fh, "read").mockImplementationOnce(async (...args) => {
+      const result = await read(...args);
+      writeFileSync(path, readFileSync(path, "utf8").replace('"small"', '"large"'));
+      utimesSync(path, at, at);
+      return result;
+    });
+  });
+  const first = await h.inventory.refresh();
+  expect.soft(first.panes[0]).not.toHaveProperty("run");
+
+  calls.open.mockReset();
+  calls.opened.mockReset();
+  elapsed.mockReturnValue(tick + 15_000);
+  const second = await h.inventory.refresh();
+  expect.soft(calls.open.mock.calls.map(([path]) => path).sort()).toEqual([moving, retry].sort());
+  expect.soft(second.panes[0]).toMatchObject({ run: { slug: "sample-moving", size: "large" } });
+
+  calls.open.mockClear();
+  put(malformed, "{}");
+  elapsed.mockReturnValue(tick + 30_000);
+  await h.inventory.refresh();
+  expect(calls.open.mock.calls.map(([path]) => path)).toEqual([malformed]);
 });

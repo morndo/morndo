@@ -278,7 +278,7 @@ it("the history of a tmux lane reads under the lane's new id after its tmux serv
   expect((await history(who, project)).events.map(line => line.laneId).filter(id => id !== null)).toEqual([newId]);
 });
 
-it("shows a tmux pane's run in the lane view and keeps a visible owner wait", async () => {
+it("shows a tmux pane's run in the lane view and keeps the lane state independent of run questions", async () => {
   const name = "sample-runner";
   const backend = memoryBackend({ "%1": { name, cwd: "/sample/repo", screen: "$ " } });
   const node = localNode("sample-node", "0123abcd", backend);
@@ -291,6 +291,7 @@ it("shows a tmux pane's run in the lane view and keeps a visible owner wait", as
       { name: "Build", state: "running" as const, note: "Packing the sample" },
       { name: "Publish", state: "todo" as const, note: "" },
       { name: "Export", state: "failed" as const, note: "No output" },
+      { name: "Archive", state: "failed" as const, note: "" },
     ],
     checks: [
       { kind: "check" as const, text: "Sample lint", result: "passed", at },
@@ -316,7 +317,8 @@ it("shows a tmux pane's run in the lane view and keeps a visible owner wait", as
   const who = await boot(observation);
   await observation.poll();
   const id = (await rosterLane(who, name)).id;
-  expect(await laneView(who, id)).toMatchObject({ session: null, steps: [], doneNote: "", standing: { headline: "", detail: "" } });
+  const initial = await laneView(who, id);
+  expect(initial).toMatchObject({ session: null, steps: [], doneNote: "", standing: { headline: "", detail: "" } });
 
   async function publish() {
     version++;
@@ -327,19 +329,20 @@ it("shows a tmux pane's run in the lane view and keeps a visible owner wait", as
   }
 
   includeRun = true;
+  run.waiting = 2;
   expect.soft(await publish()).toMatchObject({
     session: null,
     steps: [
       { kind: "ok", text: "Prepare", who: "" },
       { kind: "now", text: "Build", who: "" },
       { kind: "todo", text: "Publish", who: "" },
-      { kind: "todo", text: "Export — failed: No output", who: "" },
+      { kind: "todo", text: "Export: failed. No output", who: "" },
+      { kind: "todo", text: "Archive: failed", who: "" },
       { kind: "todo", text: "Fresh review: 2 rounds, 1 serious finding open", who: "" },
       { kind: "ok", text: "Checked: Sample lint", who: "passed" },
-      { kind: "ok", text: "Checked: Sample page", who: "looked good" },
     ],
     doneNote: "",
-    standing: { headline: "Build", detail: "Packing the sample" },
+    standing: { headline: "Build", detail: "Packing the sample 2 questions open." },
   });
 
   run.review.p1 = 0;
@@ -347,11 +350,11 @@ it("shows a tmux pane's run in the lane view and keeps a visible owner wait", as
   run.waiting = 1;
   const finished = await publish();
   expect.soft(finished).toMatchObject({
-    stateWord: "needs you", waitsFor: { id: "owner" },
+    state: initial.state, stateWord: initial.stateWord, waitsFor: initial.waitsFor,
     doneNote: "Done. Sample packed. Reviewed at 1234567.",
-    standing: { headline: "Finished", detail: "Waiting for the owner." },
+    standing: { headline: "Finished", detail: "1 question open." },
   });
-  expect.soft(finished.steps[4]).toMatchObject({ kind: "ok", text: "Fresh review: 2 rounds, nothing serious open" });
+  expect.soft(finished.steps[5]).toMatchObject({ kind: "ok", text: "Fresh review: 2 rounds, nothing serious open" });
 
   run.finished.head = "abcdef1234567890abcdef1234567890abcdef12";
   expect((await publish()).doneNote).toBe("Done. Sample packed.");
