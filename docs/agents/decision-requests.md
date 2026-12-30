@@ -52,6 +52,11 @@ How to write well within the rules:
 
 ## The template
 
+If the item named by `ref` is missing from the manager's list, the hub marks the request settled ten minutes
+after it opens unless the manager adds the item by then. A draft opens when the manager forwards it.
+Restating an open request starts a fresh ten minutes. To remove a reference, withdraw the request or draft
+and file it again without the `ref` line.
+
 `morndo-decide template` prints it.
 
 ````markdown
@@ -63,7 +68,7 @@ recommend: <the key of the option you recommend>
 blocking: <true or false; optional>
 project: <optional>
 task: <a board task such as T-12; optional>
-ref: <ny- and your own id, such as ny-742; optional>
+ref: <the id of an item already on the manager's list, such as ny-742, or leave this line out>
 ---
 
 # <Verb> option <KEY>: <what it does>
@@ -253,7 +258,7 @@ done: <button words, optional, defaults to Done>
 blocking: <true or false, optional>
 project: <optional>
 task: <a board task such as T-12, optional>
-ref: <ny- and your own id, such as ny-742, optional>
+ref: <the id of an item already on the manager's list, such as ny-742, or leave this line out>
 ---
 
 # <What to do, starting with a verb>

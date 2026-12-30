@@ -98,24 +98,30 @@ function readPictures(brief: Pick<DecisionBrief<PictureFile>, "blocks">, path: s
 
 const ID = /^[A-Za-z0-9_-]{1,32}$/;
 
-const REF_HINT = "use ny- followed by 1 to 29 letters, digits, - or _ (for example ny-742), or leave out ref";
+const REF_HINT = "use the id of an item already on the manager's list, such as ny-742, or leave out the ref line";
 
-function checkRef(draft: unknown) {
-  if (draft && typeof draft === "object" && "ref" in draft && typeof draft.ref === "string" && !BRIEF_REF.test(draft.ref)) {
-    throw new Refused(REF_HINT);
-  }
+function badRef(draft: unknown) {
+  return draft !== null && typeof draft === "object" && "ref" in draft && typeof draft.ref === "string" && !BRIEF_REF.test(draft.ref);
 }
 
 function explain(error: string, cmd: string): string {
   switch (error) {
     case "bad_ref": return cmd === "restate" ? "keep the same reference as the earlier version" : REF_HINT;
-    case "not_allowed": return "you don't have permission to do that";
+    case "not_allowed":
+      if (cmd === "forward" || cmd === "decline") return `only the manager may ${cmd} a draft`;
+      if (cmd === "restate" || cmd === "withdraw" || cmd === "settle") {
+        return `only the lane that filed the request may ${cmd} it (the manager after forwarding)`;
+      }
+      return "you don't have permission to do that";
     case "unknown": return "no such request";
     case "due_past": return "the due date has passed; restate it before forwarding";
     case "no_ledger": return "this hub has no list to match references against, so leave out ref";
     case "ref_taken": return "another request already uses that reference";
     case "too_many_open": return "you have 20 open requests, so settle or withdraw one first";
-    case "not_open": return "that request is no longer open";
+    case "not_open":
+      if (cmd === "forward" || cmd === "decline") return `you can only ${cmd} a draft`;
+      if (cmd === "settle") return "you can only settle an open request";
+      return `you can only ${cmd} an open request or a draft`;
     case "reason_needed": return "say why: --why \"…\"";
     case "too_long": return "keep the reason or note to 300 characters or fewer";
     case "bad_text": return "remove the control character from the reason or note";
@@ -184,17 +190,29 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
       io.out(decidePromptFor(role).trimEnd());
       return 0;
     }
+    const checkBrief = (raw: string) => {
+      const parsed = flags.json === true
+        ? { draft: filingJson(raw), problems: [] as BriefProblem[] }
+        : parseBriefMarkdown(raw, io.timeZone ?? "UTC");
+      const invalid = badRef(parsed.draft);
+      // The hub owns date-only deadlines. Only run the full local lint on a filing if the ref already prevents it.
+      if (cmd !== "lint" && !invalid) {
+        const errors = parsed.problems.filter(p => p.level === "error" && p.where.startsWith("blocks"));
+        return { draft: parsed.draft, errors, warnings: [], brief: null };
+      }
+      const lint = lintRequestForFiling(parsed.draft, (io.now ?? Date.now)());
+      const errors = [...parsed.problems, ...lint.problems].filter(p => p.level === "error");
+      if (invalid) errors.push({ level: "error", code: "bad_ref", where: "ref", text: explain("bad_ref", cmd) });
+      const warnings = errors.length ? [] : lint.problems.filter(p => p.level === "warning");
+      return { draft: parsed.draft, errors, warnings, brief: lint.brief };
+    };
     if (cmd === "lint") {
       const path = rest[0];
       if (!path) throw new Usage("usage: morndo-decide lint <file|-> [--json]");
       const raw = await io.read(path);
-      const parsed = flags.json === true ? { draft: filingJson(raw), problems: [] as BriefProblem[] } : parseBriefMarkdown(raw, io.timeZone ?? "UTC");
-      const lint = lintRequestForFiling(parsed.draft, (io.now ?? Date.now)());
-      const errors = [...parsed.problems.filter(p => p.level === "error"), ...lint.problems.filter(p => p.level === "error")];
-      if (!errors.length) checkRef(parsed.draft);
-      const warnings = errors.length ? [] : lint.problems.filter(p => p.level === "warning");
+      const { brief, errors, warnings } = checkBrief(raw);
       for (const p of [...errors, ...warnings]) io.err(problemLine(p));
-      if (!errors.length && lint.brief) readPictures(lint.brief, path);
+      if (!errors.length && brief) readPictures(brief, path);
       return errors.length ? 1 : 0;
     }
     if (cmd === "card") {
@@ -255,18 +273,11 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
     const load = async (path: string | undefined) => {
       if (!path) throw new Usage("which file? give a path, or - for stdin");
       const raw = await io.read(path);
-      if (flags.json === true) {
-        const json = filingJson(raw);
-        checkRef(json);
-        const pictures = picturesOf(json, path);
-        return pictures ? { json, pictures } : { json };
-      }
-      const parsed = parseBriefMarkdown(raw, io.timeZone ?? "UTC");
-      const errors = parsed.problems.filter(p => p.level === "error" && p.where.startsWith("blocks"));
+      const { draft, errors } = checkBrief(raw);
       if (errors.length) throw new Refused(errors.map(problemLine).join("\n"));
-      checkRef(parsed.draft);
-      const pictures = picturesOf(parsed.draft, path);
-      return pictures ? { markdown: raw, pictures } : { markdown: raw };
+      const pictures = picturesOf(draft, path);
+      const body = flags.json === true ? { json: draft } : { markdown: raw };
+      return pictures ? { ...body, pictures } : body;
     };
     const warn = (data: Record<string, unknown>) => {
       if (!Array.isArray(data.warnings)) return;
@@ -355,6 +366,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
       case "forward": {
         const { status, data } = await call("POST", `/api/agent/decisions/${idOf(rest[0])}/forward${filingQuery()}`);
         if (status !== 200) refused(data);
+        warn(data);
         io.out(`${rest[0]} forwarded`);
         return 0;
       }

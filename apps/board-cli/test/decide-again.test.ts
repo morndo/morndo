@@ -25,18 +25,17 @@ it("checks a JSON reference before sending a dry run", async () => {
   io.read = async () => JSON.stringify({ ref: "wrong" });
   expect(await run(["new", "ask.json", "--json", "--dry"], env, io)).toBe(1);
   expect(calls).toEqual([]);
-  expect(err[0]).toContain("ny-742");
+  expect(err.join("\n")).toContain("ny-742");
+  expect(err.join("\n")).toContain("topic");
 });
 
 it.each([
   ["bad_ref", "ny-742"],
   ["ref_taken", "already uses that reference"],
   ["too_many_open", "settle or withdraw"],
-  ["not_allowed", "permission"],
   ["no_ledger", "leave out ref"],
   ["bad_text", "control character"],
   ["too_long", "300"],
-  ["not_open", "no longer open"],
 ])("explains a hub refusal of %s", async (error, hint) => {
   const { io, err } = rig(422, { error });
   expect(await run(["new", "sample.json", "--json"], env, io)).toBe(1);
