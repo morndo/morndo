@@ -82,7 +82,9 @@ Every request names a `talk`, for example `2027-02-01/am`.
   hub derives list text from the table and checks the local report.
 - `status` returns the state, a reason for a dropped question or an
   approval envelope for an approved one. Ask for send permission too.
-  Before there is a question, the reply is `{state:"none", report, called}`.
+  An omission without a replacement has state `dropped` and reason
+  `asks_for_money`. A talk with no question or omission has the reply
+  `{state:"none", report, called}`.
   `report` says whether the hub has read an eligible report for the talk.
   `called` says whether the hub has already granted call permission.
 

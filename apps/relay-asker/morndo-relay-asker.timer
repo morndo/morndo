@@ -1,8 +1,11 @@
 [Unit]
-Description=Run the Morndo Relay asker once a minute
+Description=Run the Morndo Relay asker each minute during a talk
 
 [Timer]
-OnCalendar=*-*-* *:*:00
+OnCalendar=*-*-* 07:30..59:00 Europe/Berlin
+OnCalendar=*-*-* 08..10:*:00 Europe/Berlin
+OnCalendar=*-*-* 11:00..29:00 Europe/Berlin
+OnCalendar=*-*-* 15..18:*:00 Europe/Berlin
 AccuracySec=1s
 
 [Install]

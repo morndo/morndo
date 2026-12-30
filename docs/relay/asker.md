@@ -10,6 +10,11 @@ ten minutes. The hub remembers any permission or question from the
 first pass.
 
 Claude Opus 5.6 sees the report as data and may suggest one short question.
+A free question may come with a list question as a second choice. If the
+hub refuses the free question for asking to spend money, it shows the
+owner a notice. The asker submits the list question once if Claude
+included one. A later pass confirms the report if needed and leaves the
+notice in place.
 The asker counts the input first and uses at most 4,000 input tokens by
 that count and at most 4,000 output tokens. A failed call or invalid
 reply gives no question. The model has no tools. The asker cannot send
@@ -43,7 +48,9 @@ needed for those names. Use a destination-aware egress control for
 hostnames that share or change addresses. The unit restricts socket
 families. The destination rules are installation-specific.
 
-The pass logs the talk, its last step and a fixed result code. The exit
+The timer runs once a minute during the Berlin windows. A manual pass
+outside those hours exits silently. During a talk the pass logs the talk,
+its last step and a fixed result code. The exit
 status is 0 for ordinary outcomes and 1 for invalid settings in a talk
 window.
 

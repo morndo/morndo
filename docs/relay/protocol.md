@@ -139,7 +139,12 @@ A lease is for the current stop number and cannot predate the last stop.
 It lasts at most 120 seconds.
 Its issue time may be up to 30 seconds ahead of Relay's clock. An
 existing later expiry is kept. Relay checks the lease on each agent
-action and refuses the action at or after expiry. Use the highest row
+action and refuses the action at or after expiry. A connection break or
+a Relay restart leaves the owner's approval valid through
+`question_until` unless the talk is stopped, and a fresh lease lets
+delivery continue.
+
+Use the highest row
 the hub has read as `seen`, and its `mark` as `mark`. A mark is 16 random
 bytes encoded as unpadded base64url. At `seen=0`, the mark must encode
 16 zero bytes.

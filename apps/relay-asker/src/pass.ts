@@ -1,13 +1,14 @@
-import { check, encoded, fields, moneyReason, question, report, sha } from "@morndo/relay";
+import { check, encoded, fields, question, report, sha } from "@morndo/relay";
 
 import { Refused } from "./http.ts";
+import type { Suggestion } from "./model.ts";
 
 type Report = ReturnType<typeof report>["body"];
 type Request = (op: string, args: object, signal?: AbortSignal) => Promise<unknown>;
 type Ports = {
   hub: Request;
   relay: Request;
-  model: (body: Report, stillAllowed: () => Promise<boolean>) => Promise<unknown>;
+  model: (body: Report, stillAllowed: () => Promise<boolean>) => Promise<Suggestion | undefined>;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
 };
@@ -120,22 +121,20 @@ export async function runPass({ hub, relay, model, sleep, now }: Ports) {
       return await ack(current.state === "none");
     }
 
-    let form: unknown;
-    try {
-      const proposed = await model(valid, () => may("fetch"));
-      const checked = question(proposed, valid.posts.length);
-      if (!moneyReason(checked.body.text) && !/[?？].*[?？]/u.test(checked.body.text)) form = JSON.parse(checked.canonical) as unknown;
-    } catch {
-      // Invalid, failed and unanswered model calls all end without a question.
-    }
-    if (!form) return await ack(true);
+    const proposal = await model(valid, () => may("fetch")).catch(() => undefined);
+    if (!proposal) return await ack(true);
 
     step = "submit";
     for (let attempt = 0; attempt < 4; attempt++) {
-      const reply = await hub("submit", { talk, question: form });
+      const reply = await hub("submit", { talk, question: proposal.question });
       if (reply === undefined) continue;
       const submitted = status(reply);
       check(submitted.state !== "none");
+      if (submitted.state === "dropped" && submitted.reason === "asks_for_money" && proposal.instead) {
+        const alternate = await hub("submit", { talk, question: proposal.instead });
+        if (alternate === undefined) return end(step, "unanswered");
+        check(status(alternate).state !== "none");
+      }
       return await ack(false);
     }
     return end(step, "unanswered");

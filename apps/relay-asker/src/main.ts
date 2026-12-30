@@ -14,10 +14,7 @@ async function main() {
     log({ talk, step: "settings", code: "invalid" });
     return 1;
   }
-  if (talk === "-") {
-    log({ talk, step: "window", code: "outside" });
-    return 0;
-  }
+  if (talk === "-") return 0;
   let ports;
   try {
     const config = settings(process.env);
@@ -26,7 +23,8 @@ async function main() {
     log({ talk, step: "settings", code: "invalid" });
     return 1;
   }
-  log(await runPass(ports));
+  const result = await runPass(ports);
+  if (result.talk !== "-") log(result);
   return 0;
 }
 
