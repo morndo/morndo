@@ -786,9 +786,6 @@ export function briefSections(brief: FiledBrief<Picture>): { context: string | n
   return { context, sections };
 }
 
-// The brief as one text (§4.5): the guide's own headings, in the guide's order, so an old app behind "More" and the
-// CLI's `show` print the case the same way the template writes it. A section the brief leaves out is left out here
-// too. Pure derivation: the value is the source, this is one reading of it.
 export function pictureName(n: number, p: BriefPicture) {
   return "picture-" + n + (p.id.endsWith(".jpg") ? ".jpg" : ".png");
 }
@@ -841,6 +838,7 @@ export function briefNumbersTable(numbers: readonly BriefNumber[]): string {
   ].join("\n");
 }
 
+// Display markdown (§4.5) for older apps and CLI show, with the guide's headings in order.
 export function briefMarkdown(brief: FiledBrief<BriefPicture | PictureFile>): string {
   function literal(label: string, text: string, title?: string): string {
     const longest = Math.max(2, ...Array.from(text.matchAll(/`+/g), m => m[0].length));
@@ -861,9 +859,6 @@ export function briefMarkdown(brief: FiledBrief<BriefPicture | PictureFile>): st
     return literal(b.kind === "copy" ? "Copy" : "Example", b.text, b.title);
   });
   if (isTaskBrief(brief)) return [
-    ["---", "kind: task", `topic: ${brief.topic}`, `due: ${new Date(brief.due).toISOString()}`, `minutes: ${brief.minutes}`,
-      `done: ${brief.doneLabel}`, ...(brief.blocking ? ["blocking: true"] : []),
-      ...(["project", "task", "ref"] as const).flatMap(key => brief[key] === null ? [] : [`${key}: ${brief[key]}`]), "---"],
     [`# ${brief.headline}`],
     ...briefSections(brief).sections.map(({ title, text }) => [`## ${title}`, text]),
     ...(examples.length ? [["## Examples", examples.join("\n\n")]] : []),
@@ -874,12 +869,6 @@ export function briefMarkdown(brief: FiledBrief<BriefPicture | PictureFile>): st
     ...brief.comparison.rows.map(r => `| ${r.factor} | ${r.cells.join(" | ")} |`),
   ];
   const blocks: string[][] = [
-    // Numbered briefs can be filed from this text. Older briefs keep their original display format.
-    ...(brief.numbers?.length ? [[
-      "---", `topic: ${brief.topic}`, `due: ${new Date(brief.due).toISOString()}`, `minutes: ${brief.minutes}`,
-      `recommend: ${brief.recommend}`, ...(brief.blocking ? ["blocking: true"] : []),
-      ...(["project", "task", "ref"] as const).flatMap(key => brief[key] === null ? [] : [`${key}: ${brief[key]}`]), "---",
-    ]] : []),
     [`# ${brief.headline}`],
     ["## The ask", brief.ask.text],
     [`Alternative: ${brief.ask.alternative}`, `Main uncertainty: ${brief.ask.uncertainty}`],

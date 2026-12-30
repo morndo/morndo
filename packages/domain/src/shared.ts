@@ -32,3 +32,11 @@ export function cutText(text: string, n: number): string {
   const end = n > 0 && /[\uD800-\uDBFF]/.test(text.charAt(n - 1)) ? n - 1 : n;
   return text.slice(0, Math.max(0, end));
 }
+
+// Keep the words of inline links, emphasis and code for plain-text previews.
+export function stripInlineMarkdown(text: string): string {
+  return text
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/(^|[^\w\\])(\*{1,3}|_{1,3})([^\s*_].*?[^\s*_]|[^\s*_])\2(?=$|[^\w])/g, "$1$3")
+    .replace(/(^|[^\w\\])`([^`\n]+)`(?=$|[^\w])/g, "$1$2");
+}

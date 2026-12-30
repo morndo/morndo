@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BriefDecision, DecisionQueueView, DecisionState, DecisionView, Event } from "@morndo/cockpit-api";
-import { briefPictures, briefSections, isTaskBrief, readableBlocks, TAKE_BACK_NOT_TOLD, type Ask } from "@morndo/domain";
+import { briefPictures, briefSections, isTaskBrief, readableBlocks, stripInlineMarkdown, TAKE_BACK_NOT_TOLD, type Ask } from "@morndo/domain";
 import type { EscalationService, EscalationView } from "../escalation-service.ts";
 import { cockpitLaneId, stamp } from "./common.ts";
 import { laterOffers } from "@morndo/cockpit-api";
@@ -98,6 +98,7 @@ export function briefDecisions(asks: readonly EscalationView[], later: LaterFor 
 }
 
 const dueWords = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
+const numberText = (text: string) => stripInlineMarkdown(text).replaceAll("\\|", "|");
 
 function decisionView(open: readonly EscalationView[], index: number, ask: EscalationView, now: number, later: LaterFor, zone: string): DecisionView {
   const card = openCard(ask, index >= 0 ? later(ask) : null);
@@ -122,7 +123,9 @@ function decisionView(open: readonly EscalationView[], index: number, ask: Escal
     approveLabel: recommendedOption(ask)?.label ?? "", options: choices(ask), canUndo: ask.canUndo === true,
     goalChange: null, release: null, changeRequest: null, provenance: null,
     numbers: numbers.map(({ label, value, checkedBy, where }) => ({
-      label, value, sub: checkedBy === null ? "Not checked" : `Checked by ${checkedBy}, ${where}`, money: null,
+      label: numberText(label), value: numberText(value),
+      sub: checkedBy === null ? "Not checked" : `Checked by ${numberText(checkedBy)}, ${numberText(where ?? "")}`,
+      money: null,
     })),
     proof: null, opportunity: null, risk: null, suggestion: null, guardrail: null, nextSteps: [],
   };
