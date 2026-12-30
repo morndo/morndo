@@ -5,7 +5,7 @@
 // Exit codes, as morndo-board: 0 done, 1 the hub (or the lint) refused, 2 usage, 3 the hub can't be reached.
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { briefPictures, pictureName, pictureHeader, PICTURE_LIMIT, PICTURE_TOTAL, briefMarkdown, lintCard, cardText, type BriefProblem, type DecisionBrief, type FiledBrief, type PictureFile } from "@morndo/domain";
+import { BRIEF_REF, briefPictures, pictureName, pictureHeader, PICTURE_LIMIT, PICTURE_TOTAL, briefMarkdown, lintCard, cardText, type BriefProblem, type DecisionBrief, type FiledBrief, type PictureFile } from "@morndo/domain";
 import { lintExamplesForFiling, lintRequestForFiling, BRIEF_TEMPLATE, TASK_TEMPLATE, parseBriefMarkdown, CARD_TEMPLATE, parseCardMarkdown } from "@morndo/protocol";
 import { parseArgs } from "./cli.ts";
 import { decidePromptFor } from "./prompt.ts";
@@ -25,11 +25,11 @@ export const HELP = `morndo-decide: a decision brief for the principal.
 
   template                                print the decision blank
   template --task                         print the blank for a task only the principal can do
-  lint <file.md|->                        check a brief; files nothing
-  card <file.md|->                        check a short card (outcome, 2 to 4 options, a recommendation, a default); prints the card to post
+  lint <file|-> [--json]                  check a brief; files nothing
+  card <file|-> [--json]                  check a short card (outcome, 2 to 4 options, a recommendation, a default); prints the card to post
   card --template                         print the blank card
-  new <file.md|-> [--json] [--dry] [--again <id>]  file it and print its id. --dry only checks it
-  restate <id> <file.md|-> [--json] [--dry]  file the next version. Answers to the old one are refused
+  new <file|-> [--json] [--dry] [--again <id>]  file it and print its id. --dry only checks it
+  restate <id> <file|-> [--json] [--dry]  file the next version. Answers to the old one are refused
   show <id> [--json] [--pictures <folder>]     the brief as filed, its status, and the answer once given
   list [--open] [--drafts] [--json]       your requests (the manager: --drafts adds the lanes' drafts)
   forward <id> [--again <id>]              manager: send a lane's draft to the principal
@@ -37,6 +37,9 @@ export const HELP = `morndo-decide: a decision brief for the principal.
   withdraw <id> --why "…"                 the question went away
   settle <id> [--note "…"]                you acted on the answer; it leaves the principal's list
   prompt --role manager|worker            the instruction block for a lane's prompt
+
+For lint, card, new and restate, --json reads the file as JSON. Leave it out for Markdown.
+For show and list, --json prints the result as JSON.
 
 Environment: MORNDO_HUB (the hub's address), MORNDO_AGENT_TOKEN (from \`morndo agent-token new\`), MORNDO_LANE (this
 lane's name; without it, the tmux window's name). With none of them in the environment, the settings are read from
@@ -95,18 +98,27 @@ function readPictures(brief: Pick<DecisionBrief<PictureFile>, "blocks">, path: s
 
 const ID = /^[A-Za-z0-9_-]{1,32}$/;
 
-function explain(error: string): string {
+const REF_HINT = "use ny- followed by 1 to 29 letters, digits, - or _ (for example ny-742), or leave out ref";
+
+function checkRef(draft: unknown) {
+  if (draft && typeof draft === "object" && "ref" in draft && typeof draft.ref === "string" && !BRIEF_REF.test(draft.ref)) {
+    throw new Refused(REF_HINT);
+  }
+}
+
+function explain(error: string, cmd: string): string {
   switch (error) {
-    case "not_allowed": return "only the manager may do that";
+    case "bad_ref": return cmd === "restate" ? "keep the same reference as the earlier version" : REF_HINT;
+    case "not_allowed": return "you don't have permission to do that";
     case "unknown": return "no such request";
     case "due_past": return "the due date has passed; restate it before forwarding";
-    case "no_ledger": return "this hub has no list, so a ref cannot be answered";
-    case "ref_taken": return "that ref is already a request";
-    case "too_many_open": return "20 open requests already; settle or withdraw one first";
-    case "not_open": return "that request is not open";
+    case "no_ledger": return "this hub has no list to match references against, so leave out ref";
+    case "ref_taken": return "another request already uses that reference";
+    case "too_many_open": return "you have 20 open requests, so settle or withdraw one first";
+    case "not_open": return "that request is no longer open";
     case "reason_needed": return "say why: --why \"…\"";
-    case "too_long": return "the text is too long";
-    case "bad_text": return "the text holds a control character";
+    case "too_long": return "keep the reason or note to 300 characters or fewer";
+    case "bad_text": return "remove the control character from the reason or note";
     case "no_token": case "unknown_token": return "the hub doesn't know this token (MORNDO_AGENT_TOKEN)";
     case "revoked": return "this token was revoked";
     case "lane_needed": return "which lane? set MORNDO_LANE, or run in the lane's tmux window with TMUX_PANE set";
@@ -174,11 +186,12 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
     }
     if (cmd === "lint") {
       const path = rest[0];
-      if (!path) throw new Usage("usage: morndo-decide lint <file.md|->");
+      if (!path) throw new Usage("usage: morndo-decide lint <file|-> [--json]");
       const raw = await io.read(path);
       const parsed = flags.json === true ? { draft: filingJson(raw), problems: [] as BriefProblem[] } : parseBriefMarkdown(raw, io.timeZone ?? "UTC");
       const lint = lintRequestForFiling(parsed.draft, (io.now ?? Date.now)());
       const errors = [...parsed.problems.filter(p => p.level === "error"), ...lint.problems.filter(p => p.level === "error")];
+      if (!errors.length) checkRef(parsed.draft);
       const warnings = errors.length ? [] : lint.problems.filter(p => p.level === "warning");
       for (const p of [...errors, ...warnings]) io.err(problemLine(p));
       if (!errors.length && lint.brief) readPictures(lint.brief, path);
@@ -187,7 +200,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
     if (cmd === "card") {
       if (flags.template === true) { io.out(CARD_TEMPLATE.replace(/\n$/, "")); return 0; }
       const path = rest[0];
-      if (!path) throw new Usage("usage: morndo-decide card <file.md|-> | card --template");
+      if (!path) throw new Usage("usage: morndo-decide card <file|-> [--json] | card --template");
       const raw = await io.read(path);
       const parsed = flags.json === true ? { draft: JSON.parse(raw) as unknown, problems: [] as BriefProblem[] } : parseCardMarkdown(raw);
       const lint = lintCard(parsed.draft);
@@ -233,7 +246,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
         throw new Refused("This hub does not support owner tasks yet. Update it before filing.");
       }
       if (problems.length) throw new Refused(problems.map(problemLine).join("\n"));
-      throw new Refused(explain(typeof data.error === "string" ? data.error : "refused"));
+      throw new Refused(explain(typeof data.error === "string" ? data.error : "refused", cmd));
     };
     const idOf = (s: string | undefined) => {
       if (!s || !ID.test(s)) throw new Usage(`which request? give its id, like d-12${s ? ` (got ${JSON.stringify(s)})` : ""}`);
@@ -244,12 +257,14 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
       const raw = await io.read(path);
       if (flags.json === true) {
         const json = filingJson(raw);
+        checkRef(json);
         const pictures = picturesOf(json, path);
         return pictures ? { json, pictures } : { json };
       }
       const parsed = parseBriefMarkdown(raw, io.timeZone ?? "UTC");
       const errors = parsed.problems.filter(p => p.level === "error" && p.where.startsWith("blocks"));
       if (errors.length) throw new Refused(errors.map(problemLine).join("\n"));
+      checkRef(parsed.draft);
       const pictures = picturesOf(parsed.draft, path);
       return pictures ? { markdown: raw, pictures } : { markdown: raw };
     };
@@ -373,7 +388,10 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
     if (e instanceof Usage) { io.err(e.message); return 2; }
     if (e instanceof Refused) { io.err(e.message.startsWith("This hub ") || e.message.startsWith("error ") || e.message.startsWith("warning ") ? e.message : `refused: ${e.message}`); return 1; }
     if (e instanceof Unreachable) { io.err(e.message); return 3; }
-    if (e instanceof SyntaxError) { io.err("the file is not JSON"); return 2; }
+    if (e instanceof SyntaxError) {
+      io.err("--json reads the file as JSON; leave it out for a Markdown " + (cmd === "card" ? "card" : "brief"));
+      return 2;
+    }
     throw e;
   }
 }
