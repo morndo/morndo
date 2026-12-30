@@ -260,3 +260,58 @@ it("retries an unreadable or moving file on the next scan and keeps a stable par
   await h.inventory.refresh();
   expect(calls.open.mock.calls.map(([path]) => path)).toEqual([malformed]);
 });
+
+it("reports recent changes from the same opens and uses every current check", async () => {
+  start();
+  const at = new Date(Date.now() + 5000);
+  const old = new Date(Date.now() - 15 * 86_400_000);
+  const pull = { number: 7, url: "https://github.com/sample-owner/sample-repo/pull/7", at: at.toISOString() };
+  const path = summary("pack-sample", {
+    pull, title: "Pack\nAPI_TOKEN=sample-value", qa: true,
+    checks: [
+      { kind: "check", text: "Sample build", result: "failed", at: at.toISOString() },
+      ...Array.from({ length: 5 }, (_, i) => ({ kind: "check", text: `Sample suite ${i}`, result: "passed", at: at.toISOString() })),
+    ],
+  });
+  utimesSync(path, at, at);
+  const unbound = summary("label-sample", {
+    lane: {}, pull: { ...pull, number: 8, url: "https://sample-user@github.com/sample-owner/sample-repo/pull/8" },
+    updatedAt: at.toISOString(), waiting: 2,
+  });
+  const stale = summary("stale-sample", { lane: {}, pull: { ...pull, number: 9, url: null } });
+  utimesSync(stale, old, old);
+  const broken = put(join(runs, "broken/summary.json"), "{");
+  const legacy = summary("legacy-sample", { lane: {} });
+  const snapshot = await h.inventory.refresh();
+  expect(snapshot).toMatchObject({
+    panes: [{ run: { slug: "pack-sample" } }],
+    changes: expect.arrayContaining([
+      expect.objectContaining({
+        repo: "sample-repo", slug: "pack-sample", number: 7, url: pull.url, openedAt: pull.at,
+        workerId: snapshot.panes[0]?.workerId, tests: "failed", title: "Pack API_TOKEN=[redacted]", qa: true,
+      }),
+      expect.objectContaining({ slug: "label-sample", number: 8, url: null, workerId: null, title: null, waiting: 2 }),
+    ]),
+  });
+  expect(snapshot).toHaveProperty("changes.length", 2);
+  expect(calls.open.mock.calls.map(([p]) => p).sort()).toEqual([path, unbound, broken, legacy].sort());
+});
+
+it("sorts recent changes by update time, limits the list and keeps large text within the wire budget", async () => {
+  start();
+  for (let i = 0; i < 63; i++) {
+    const at = new Date(Date.now() - (63 - i) * 1000).toISOString();
+    summary(`sample-${i}`, {
+      lane: {}, updatedAt: at, title: "🪁".repeat(240), pull: { number: i + 1, at, url: null },
+      finished: { at, head: "abcdef12", text: "🪁".repeat(240) },
+    });
+  }
+  const snapshot = await h.inventory.refresh();
+  expect(snapshot).toHaveProperty("changes.length", 60);
+  expect(snapshot.changes.map(change => change.number)).toEqual(Array.from({ length: 60 }, (_, i) => 63 - i));
+  for (const change of snapshot.changes) {
+    expect(Buffer.byteLength(JSON.stringify(change))).toBeLessThanOrEqual(1024);
+    expect(Array.from(change.finished?.text ?? "")).not.toHaveLength(0);
+    expect(Array.from(change.finished?.text ?? "").length).toBeLessThanOrEqual(160);
+  }
+});
