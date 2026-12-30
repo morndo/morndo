@@ -70,17 +70,24 @@ async function mainCheckout(cwd: string): Promise<string | null> {
   }
 }
 
-async function readSummary(path: string, before: Stats, openFile: Opener): Promise<Candidate | null> {
+function sameFile(current: Stats, before: Stats): boolean {
+  return current.dev === before.dev && current.ino === before.ino && current.size === before.size &&
+    current.mtimeMs === before.mtimeMs && current.ctimeMs === before.ctimeMs;
+}
+
+// undefined leaves an unread or moving file eligible for the next scan. null is a stable, unusable summary.
+async function readSummary(path: string, before: Stats, openFile: Opener): Promise<Candidate | null | undefined> {
   const file = await openFile(path);
-  if (!file.ok) return null;
+  if (!file.ok) return undefined;
   try {
-    if (file.real !== path || file.size !== before.size || file.size > RUN_SUMMARY_BYTES) return null;
-    const st = await file.fh.stat();
-    if (st.dev !== before.dev || st.ino !== before.ino || st.mtimeMs !== before.mtimeMs || st.size !== before.size) return null;
+    if (file.real !== path || file.size !== before.size || file.size > RUN_SUMMARY_BYTES) return undefined;
+    if (!sameFile(await file.fh.stat(), before)) return undefined;
     const bytes = Buffer.alloc(file.size);
     const { bytesRead } = await file.fh.read(bytes, 0, bytes.length, 0);
-    if (bytesRead !== bytes.length) return null;
-    return candidate(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)), before.mtimeMs);
+    if (bytesRead !== bytes.length || !sameFile(await file.fh.stat(), before)) return undefined;
+    try {
+      return candidate(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)), before.mtimeMs);
+    } catch { return null; }
   } finally { await file.fh.close(); }
 }
 
@@ -95,10 +102,10 @@ async function scan(repo: string, previous: Scan | undefined, at: number, oldest
     const st = await lstat(path).catch(() => null);
     if (!st?.isFile() || st.size > RUN_SUMMARY_BYTES || st.mtimeMs < oldest) continue;
     const prior = previous?.files.get(path);
-    const entry = prior?.mtime === st.mtimeMs && prior.size === st.size ? prior :
-      { mtime: st.mtimeMs, size: st.size, candidate: await readSummary(path, st, openFile).catch(() => null) };
-    next.files.set(path, entry);
-    const found = entry.candidate;
+    const found = prior?.mtime === st.mtimeMs && prior.size === st.size ? prior.candidate :
+      await readSummary(path, st, openFile).catch(() => undefined);
+    if (found === undefined) continue;
+    next.files.set(path, { mtime: st.mtimeMs, size: st.size, candidate: found });
     if (!found) continue;
     const index = found.sessionId === null ? next.panes : next.sessions;
     const key = found.sessionId ?? found.pane;

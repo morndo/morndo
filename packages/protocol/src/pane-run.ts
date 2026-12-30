@@ -3,6 +3,8 @@ import * as z from "./z.ts";
 
 const MAX_BYTES = 3 * 1024;
 const MAX_TEXT = 160;
+const REDACTION_WINDOW = 4 * MAX_TEXT;
+const MAX_SOURCE_ROWS = 256;
 const MAX_STEPS = 12;
 const MAX_CHECKS = 4;
 const nonLine = /[\p{Cc}\p{Zl}\p{Zp}]/u;
@@ -15,7 +17,7 @@ function runFields(text: ReturnType<typeof z.string>) {
   return {
     slug: text,
     updatedAt: at,
-    size: text,
+    size: z.nullable(text),
     steps: z.array(z.object({ name: text, state: z.enum(["todo", "running", "done", "failed"]), note: text })),
     checks: z.array(z.object({ kind: z.enum(["check", "qa", "probe"]), text, result: text, at })),
     review: z.nullable(z.object({ head: text, at, p0: count, p1: count, p2: count, p3: count, rounds: count })),
@@ -26,6 +28,15 @@ function runFields(text: ReturnType<typeof z.string>) {
 
 const input = z.object(runFields(z.string()));
 export type PaneRun = z.output<typeof input>;
+
+const failures = /(?:(?<![\w.])(0|zero)\s+(?:(?:checks|tests)\s+)?)?\bfail(?:s|ed|ing|ures?)?\b|\b(?:red|broken|not\s+(?:ok|green|pass(?:es|ed|ing)?))\b/g;
+const passes = /^\s*(?:(?:all\s+(?:(?:checks|tests)\s+)?)?(?:pass(?:es|ed|ing)?|green)|ok|clean|(?:0|zero)\s+(?:(?:checks|tests)\s+)?fail(?:s|ed|ing|ures?)?)\b/;
+
+export function classifyCheckResult(result: string): "passed" | "failed" | null {
+  const words = result.toLowerCase();
+  for (const match of words.matchAll(failures)) if (match[1] === undefined) return "failed";
+  return passes.test(words) ? "passed" : null;
+}
 
 // JSON escapes unpaired surrogates. Percent-encoding the JSON gives one triplet per escaped UTF-8 byte.
 const fits = (run: PaneRun) => encodeURIComponent(JSON.stringify(run)).replace(/%[\dA-F]{2}/g, "_").length <= MAX_BYTES;
@@ -46,9 +57,43 @@ export function parsePaneRun(value: unknown): PaneRun | undefined {
 }
 
 const clip = (value: string, limit: number) => Array.from(value).slice(0, limit).join("");
-const line = (value: string) => clip(redactKeyMaterial(value).replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").trim(), MAX_TEXT);
+function line(value: string): string {
+  const truncated = value.length > REDACTION_WINDOW;
+  // Close a quote cut by the window so a secret assignment can still be redacted as a whole.
+  const window = truncated ? value.slice(0, REDACTION_WINDOW - 2) + "'\"" : value;
+  let cleaned = redactKeyMaterial(window).replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").trim();
+  if (truncated) {
+    cleaned = cleaned.replace(/['"]{1,2}$/, "").trimEnd();
+    // A previous redaction may bring a cut key prefix into view. Omit the uncertain final fragment.
+    if (cleaned.length < MAX_TEXT + 64) cleaned = cleaned.replace(/\s*\S+$/, "");
+  }
+  return clip(cleaned, MAX_TEXT);
+}
+
+function clipResult(result: string, limit: number, outcome = classifyCheckResult(result)): string {
+  const clipped = clip(result, limit);
+  if (outcome === null || classifyCheckResult(clipped) === outcome) return clipped;
+  const label = outcome === "passed" ? "Passed" : "Failed";
+  if (limit <= label.length + 2) return label;
+  const labelled = `${label}: ${clip(result, limit - label.length - 2)}`;
+  return classifyCheckResult(labelled) === outcome ? labelled : label;
+}
+
+function visibleChecks(checks: PaneRun["checks"]): PaneRun["checks"] {
+  const visible: PaneRun["checks"] = [];
+  for (let index = checks.length - 1; index >= 0 && visible.length < MAX_CHECKS; index--) {
+    const check = checks[index];
+    if (!check || check.kind === "probe") continue;
+    const outcome = classifyCheckResult(check.result);
+    if (outcome) visible.push({ ...check, text: line(check.text), result: clipResult(line(check.result), MAX_TEXT, outcome) });
+  }
+  return visible.reverse();
+}
 
 export function projectPaneRun(value: unknown): PaneRun | null {
+  if (value === null || typeof value !== "object" || !("steps" in value) || !("checks" in value) ||
+      !Array.isArray(value.steps) || !Array.isArray(value.checks) ||
+      value.steps.length > MAX_SOURCE_ROWS || value.checks.length > MAX_SOURCE_ROWS) return null;
   const result = z.safeParse(input, value);
   if (!result.success) return null;
   const raw = result.data;
@@ -61,9 +106,9 @@ export function projectPaneRun(value: unknown): PaneRun | null {
   const run: PaneRun = {
     ...raw,
     slug: line(raw.slug),
-    size: line(raw.size),
+    size: raw.size === null ? null : line(raw.size),
     steps: raw.steps.filter((_, index) => keep.has(index)).map(step => ({ ...step, name: line(step.name), note: line(step.note) })),
-    checks: raw.checks.slice(-MAX_CHECKS).map(check => ({ ...check, text: line(check.text), result: line(check.result) })),
+    checks: visibleChecks(raw.checks),
     review: raw.review && { ...raw.review, head: line(raw.review.head) },
     finished: raw.finished && { ...raw.finished, head: line(raw.finished.head), text: line(raw.finished.text) },
   };
@@ -73,9 +118,11 @@ export function projectPaneRun(value: unknown): PaneRun | null {
   for (let limit = MAX_TEXT / 2; limit >= 1; limit = Math.floor(limit / 2)) {
     const shorter: PaneRun = {
       ...run,
-      slug: clip(run.slug, limit), size: clip(run.size, limit),
+      slug: clip(run.slug, limit), size: run.size === null ? null : clip(run.size, limit),
       steps: run.steps.map(step => ({ ...step, name: clip(step.name, limit), note: clip(step.note, limit) })),
-      checks: run.checks.map(check => ({ ...check, text: clip(check.text, limit), result: clip(check.result, limit) })),
+      checks: run.checks.map(check => ({
+        ...check, text: clip(check.text, limit), result: clipResult(check.result, limit),
+      })),
       finished: run.finished && { ...run.finished, text: clip(run.finished.text, limit) },
     };
     if (fits(shorter)) return shorter;

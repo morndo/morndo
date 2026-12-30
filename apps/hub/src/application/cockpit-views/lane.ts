@@ -1,6 +1,6 @@
 import type { LaneSession, LaneView, Step } from "@morndo/cockpit-api";
 import { OWNER_ID, type Person, type RosterEntry } from "@morndo/domain";
-import type { PaneRun } from "@morndo/protocol";
+import { classifyCheckResult, type PaneRun } from "@morndo/protocol";
 import type { LaneLead, LaneRecords } from "../lane-records.ts";
 import type { SessionLaneListing } from "../ports.ts";
 import { leadForEngine, leadOf, managerActor, memberActor, owner } from "./actors.ts";
@@ -28,7 +28,7 @@ function runSteps(run: PaneRun): Step[] {
   const kinds = { todo: "todo", running: "now", done: "ok", failed: "todo" } as const;
   const steps: Step[] = run.steps.map(step => ({
     kind: kinds[step.state],
-    text: step.state === "failed" ? `${step.name} — failed: ${step.note}` : step.name,
+    text: step.state === "failed" ? `${step.name}: failed${step.note ? `. ${step.note}` : ""}` : step.name,
     who: "",
     doneAt: null,
   }));
@@ -40,21 +40,29 @@ function runSteps(run: PaneRun): Step[] {
     steps.push({ kind: serious === 0 ? "ok" : "todo", text: `Fresh review: ${rounds}, ${findings}`, who: "", doneAt: serious === 0 ? stamp(Date.parse(review.at)) : null });
   }
   for (const check of run.checks) {
-    if (check.kind !== "probe") steps.push({ kind: "ok", text: `Checked: ${check.text}`, who: check.result, doneAt: stamp(Date.parse(check.at)) });
+    if (check.kind === "probe") continue;
+    const outcome = classifyCheckResult(check.result);
+    if (outcome === null) continue;
+    const passed = outcome === "passed";
+    steps.push({
+      kind: passed ? "ok" : "todo", text: `${passed ? "Checked" : "Check failed"}: ${check.text}`,
+      who: check.result, doneAt: passed ? stamp(Date.parse(check.at)) : null,
+    });
   }
   return steps;
 }
 
-function runWords(run: PaneRun | undefined, waiting: boolean): Pick<LaneView, "standing" | "doneNote"> {
+function runWords(run: PaneRun | undefined): Pick<LaneView, "standing" | "doneNote"> {
   const finished = run?.finished;
   const running = run?.steps.find(step => step.state === "running");
   const headline = finished ? "Finished" : running?.name ?? "";
   const note = finished ? "" : running?.note ?? "";
-  const wait = waiting && (finished || running) ? "Waiting for the owner." : "";
+  const waiting = run?.waiting ?? 0;
+  const questions = waiting > 0 ? `${waiting} question${waiting === 1 ? "" : "s"} open.` : "";
   const reviewed = finished && run?.review?.head === finished.head && /^[\da-f]{7,64}$/i.test(finished.head)
     ? ` Reviewed at ${finished.head.slice(0, 7)}.` : "";
   return {
-    standing: { headline, detail: [note, wait].filter(Boolean).join(" ") },
+    standing: { headline, detail: [note, questions].filter(Boolean).join(" ") },
     doneNote: finished ? ["Done.", finished.text].filter(Boolean).join(" ") + reviewed : "",
   };
 }
@@ -66,15 +74,12 @@ export function laneView(
 ): LaneView {
   const { record } = placement;
   const run = session === null ? placement.run : undefined;
-  const waiting = run !== undefined && (run.waiting > 0 || lane.needsYou);
-  const state = waiting ? { ...lane, needsYou: true } : lane;
-  const ownerActor = () => owner(ownerName, (placement.viewer ?? OWNER_ID) === OWNER_ID);
   const lead = placement.manager ? managerActor() : laneLead(session, ownerName, record?.lead, placement.people, placement.viewer);
   return {
     id: cockpitLaneId(lane.id),
     title: lane.name,
-    state: laneState(state),
-    stateWord: stateWord(state),
+    state: laneState(lane),
+    stateWord: stateWord(lane),
     lead,
     leadName: lead.shortName,
     session: session === null ? null : laneSession(session),
@@ -85,8 +90,8 @@ export function laneView(
     scheduleId: null,
     attachment: null,
     tries: null,
-    waitsFor: waiting ? ownerActor()
-      : session !== null && (lane.needsYou || session.state === "waiting") ? (lead.kind === "person" ? lead : ownerActor()) : null,
+    waitsFor: session !== null && (lane.needsYou || session.state === "waiting")
+      ? (lead.kind === "person" ? lead : owner(ownerName, (placement.viewer ?? OWNER_ID) === OWNER_ID)) : null,
     handover: null,
     reminder: null,
     after: null,
@@ -110,7 +115,7 @@ export function laneView(
     made: [],
     thumbs: [],
     asked: record?.asked ?? "",
-    ...runWords(run, waiting),
+    ...runWords(run),
     status: "",
     chain: false,
     fresh: false,
