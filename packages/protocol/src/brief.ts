@@ -1,6 +1,6 @@
 // A decision brief on the wire (ADR-0023, design §4.5): the brief a decision item was filed from, as the hub stores
-// it. The domain lints the full brief at filing. These readers check the wire shape, including the limits on
-// comparison figures. A brief this app cannot parse falls back to the card's plain fields. The
+// it. The hub lints a brief when it is filed (the domain's lintBrief), so this reads shape only, at no limits of its
+// own; a brief this app can't parse is null, never a half brief, and the card falls back to the plain fields. The
 // committed JSON Schema of this shape (schema/decision-brief.json) is what an engine files by tool call.
 import { lintBrief, lintExamples, lintFiledBrief, type BriefSide, type DecisionBrief } from "@morndo/domain";
 import { redactKeyMaterial } from "./redact.ts";
@@ -18,13 +18,10 @@ export const lintForFiling = (draft: unknown, now: number) => lintBrief(draft, n
 const picture = z.object({ kind: z.literal("picture"), id: text(), caption: text(), alt: text(), width: z.number(), height: z.number() });
 const example = z.object({ kind: z.literal("example"), title: z.exactOptional(text()), text: text() });
 const copy = z.object({ kind: z.literal("copy"), title: z.exactOptional(text()), text: text() });
-const figure = z.exactOptional(z.strictObject({
-  value: z.string().check(z.minLength(1), z.maxLength(32)),
-  note: z.exactOptional(z.string().check(z.minLength(1), z.maxLength(60))),
-}));
-const words = z.object({ kind: z.literal("text"), text: text(), figure });
+const figure = z.exactOptional(z.object({ value: text(), note: z.exactOptional(text()) }));
+const words = z.object({ kind: z.literal("text"), text: text() });
 const title = z.exactOptional(text());
-const side = z.discriminatedUnion("kind", [words, z.extend(picture, { figure })]);
+const side = z.discriminatedUnion("kind", [z.extend(words, { figure }), z.extend(picture, { figure })]);
 const block = z.discriminatedUnion("kind", [
   example, copy, picture,
   z.object({ kind: z.literal("comparison"), title, today: side, after: side }),
@@ -62,7 +59,13 @@ export const DecisionBriefSchema = z.object({
 
 // A filing names a local file. Only the hub can supply the id and dimensions.
 const file = z.object({ kind: z.literal("picture"), file: text(), caption: text(), alt: text() });
-const inputSide = z.discriminatedUnion("kind", [words, z.extend(file, { figure })]);
+const inputFigure = z.exactOptional(z.strictObject({
+  value: z.string().check(z.minLength(1), z.maxLength(32)),
+  note: z.exactOptional(z.string().check(z.minLength(1), z.maxLength(60))),
+}));
+const inputSide = z.discriminatedUnion("kind", [
+  z.extend(words, { figure: inputFigure }), z.extend(file, { figure: inputFigure }),
+]);
 const inputBlock = z.discriminatedUnion("kind", [
   example, copy, file,
   z.object({ kind: z.literal("comparison"), title, today: inputSide, after: inputSide }),
