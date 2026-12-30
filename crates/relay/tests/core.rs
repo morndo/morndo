@@ -455,7 +455,7 @@ fn lease_ends_after_two_minutes_and_renewal_never_shortens_it() {
     for bad in [
         lease(1, 0, AM, 121),
         lease(1, 0, AM + 31, 120),
-        lease(2, 0, AM, 120),
+        lease(0, 0, AM, 120),
     ] {
         refused(t.relay.lease(&bad), "lease");
     }
@@ -472,29 +472,150 @@ fn lease_ends_after_two_minutes_and_renewal_never_shortens_it() {
 }
 
 #[test]
-fn restored_copy_closes_on_a_higher_seen_and_needs_local_confirmation() {
+fn restored_copy_cannot_hide_behind_refusals_and_recovers_at_the_hub_cursor() {
     let t = Talk::new();
     let path = t.dir.path().join("relay");
     drop(t.relay);
     let backup = fs::read(path.join("relay.sqlite3")).unwrap();
     let core = relay(&path, settings(), &t.time, |_| {});
     core.send(&t.grok, "report", report(), None).unwrap();
+    core.fetch(&t.asker).unwrap();
     let seen = core.read(&read(0, AM)).unwrap()["highest"]
         .as_i64()
         .unwrap();
     drop(core);
     fs::write(path.join("relay.sqlite3"), backup).unwrap();
-    let core = relay(&path, settings(), &t.time, |_| {});
+    let core = relay_with_seed(&path, settings(), &t.time, 80, |_| {});
+    for _ in 0..4 {
+        refused(
+            core.send(&t.grok, "question", question(), None),
+            "direction",
+        );
+    }
     refused(core.lease(&lease(1, seen, AM, 120)), "old_state");
-    refused(core.fetch(&t.asker), "closed");
-    refused(core.start(&start(1, AM), false), "confirmation");
+    let repaired = core.read(&read(seen, AM)).unwrap();
+    assert_eq!(repaired["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(repaired["rows"][0]["row"], seen + 1);
+    assert_eq!(repaired["rows"][0]["reason"], "old_state");
+    assert_eq!(repaired["stop"], 1);
+    refused(core.fetch(&t.asker), "unauthorized");
+    refused(core.fetch(&t.grok), "unauthorized");
     let fresh = start(1, AM).document.replace(&nonce(1), &nonce(5));
-    core.start(&signed(fresh, 2), true).unwrap();
-    core.lease(&lease(1, 0, AM, 120)).unwrap();
+    refused(core.start(&signed(fresh, 2), true), "start");
+    assert_eq!(core.stop(&stop(2, AM)).unwrap()["changed"], true);
+    core.start(&start(2, AM), true).unwrap();
+    let key = core.rotate(morndo_relay::Agent::Grok).unwrap();
+    assert_ne!(key, t.grok);
+    refused(core.fetch(&t.grok), "unauthorized");
+    core.lease(&lease(2, seen, AM, 120)).unwrap();
     assert_eq!(
-        core.send(&t.grok, "report", report(), None).unwrap()["status"],
+        core.send(&key, "report", report(), None).unwrap()["status"],
         "accepted"
     );
+    assert_eq!(
+        core.read(&read(seen, AM)).unwrap()["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn higher_seen_or_stop_detects_an_old_copy_even_while_closed() {
+    for (number, seen) in [(1, 21), (4, 0)] {
+        let t = Talk::with(settings(), false);
+        refused(t.relay.lease(&lease(number, seen, AM + 31, 120)), "lease");
+        refused(t.relay.lease(&lease(number, seen, AM, 120)), "old_state");
+        assert_eq!(t.rows()["stop"], 1);
+        assert_eq!(t.rows()["highest"], seen + 1);
+        refused(t.relay.fetch(&t.grok), "unauthorized");
+        refused(t.relay.fetch(&t.asker), "unauthorized");
+        let floor = number.max(1);
+        let _ = t.relay.stop(&stop(floor, AM)).unwrap();
+        refused(t.relay.start(&start(floor, AM), true), "start");
+        t.relay.stop(&stop(floor + 1, AM)).unwrap();
+        t.relay.start(&start(floor + 1, AM), true).unwrap();
+        t.relay.lease(&lease(floor + 1, seen, AM, 120)).unwrap();
+    }
+}
+
+#[test]
+fn start_requires_exactly_the_current_stop() {
+    let t = Talk::with(settings(), false);
+    t.relay.stop(&stop(3, AM)).unwrap();
+    refused(t.relay.start(&start(2, AM), true), "start");
+    refused(t.relay.start(&start(4, AM), true), "start");
+    assert_eq!(t.rows()["state"], "closed");
+    assert_eq!(t.relay.start(&start(3, AM), true).unwrap()["state"], "open");
+}
+
+#[test]
+fn report_requires_a_dns_top_level_label() {
+    let mut accepted = Vec::new();
+    for url in [
+        "https://0x7f.0x1/",
+        "https://169.254.169.0xfe/x",
+        "https://127.1/",
+        "https://1.2.3.4/",
+        "https://example.com/a",
+        "https://example.xn--p1ai/a",
+    ] {
+        let t = Talk::new();
+        let body = json!({"summary":"A pebble.", "posts":[{"url":url,"words":"Blue."}]});
+        match t.relay.send(&t.grok, "report", body, None) {
+            Ok(_) => accepted.push(url),
+            Err(error) => assert_eq!(error.code(), "invalid_form", "{url}"),
+        }
+    }
+    assert_eq!(
+        accepted,
+        ["https://example.com/a", "https://example.xn--p1ai/a"]
+    );
+}
+
+#[test]
+fn each_signed_number_fits_a_typescript_safe_integer() {
+    const MAX: &str = "9007199254740991";
+    const OVER: &str = "9007199254740992";
+    for (envelope, seed, fields) in [
+        (
+            lease(1, 0, AM, 120),
+            1,
+            &["stop", "seen", "issued", "until"][..],
+        ),
+        (read(0, AM), 1, &["after", "issued"][..]),
+        (stop(2, AM), 2, &["stop", "issued"][..]),
+        (start(1, AM), 2, &["stop", "issued", "until"][..]),
+        (
+            approval(AM, 1, 3),
+            1,
+            &["post", "table", "item", "stop", "issued", "until"][..],
+        ),
+    ] {
+        let kind = envelope.document.lines().next().unwrap();
+        for field in fields {
+            let at = |number| {
+                envelope
+                    .document
+                    .lines()
+                    .map(|line| {
+                        if line.split_once('=').is_some_and(|(key, _)| key == *field) {
+                            format!("{field}={number}\n")
+                        } else {
+                            format!("{line}\n")
+                        }
+                    })
+                    .collect::<String>()
+            };
+            let key = signer(seed).verifying_key();
+            morndo_relay::verify(&signed(at(MAX), seed), &key, kind).unwrap();
+            refused(
+                morndo_relay::verify(&signed(at(OVER), seed), &key, kind),
+                "document",
+            );
+        }
+    }
 }
 
 #[test]
@@ -508,7 +629,7 @@ fn exact_form_boundaries_reach_the_other_side_and_the_hub() {
         let trim = (total - 8000).min(596);
         let mut words = post["words"].as_str().unwrap().to_owned();
         words.truncate(words.len() - (trim + trim % 2));
-        if trim % 2 != 0 {
+        if !trim.is_multiple_of(2) {
             words.push('b');
         }
         post["words"] = json!(words);
@@ -577,14 +698,17 @@ fn counters_are_per_key_and_refusals_are_coalesced() {
     }
     assert_eq!(t.relay.fetch(&t.asker).unwrap()["message"], Value::Null);
     let page = t.rows();
-    let rows: Vec<_> = page["rows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["event"] == "refused")
-        .collect();
+    assert_eq!(
+        page["highest"], 0,
+        "refusals must never advance the event cursor"
+    );
+    assert_eq!(page["rows"], json!([]));
+    let rows = page["refused"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["count"], 10_000);
+    assert_eq!(
+        rows[0],
+        json!({"who":"grok","reason":"rate_limit","hour":AM/3600,"count":10_000})
+    );
     t.advance(60);
     assert_eq!(t.relay.fetch(&t.grok).unwrap()["message"], Value::Null);
 }
@@ -612,4 +736,132 @@ fn loose_directory_and_database_modes_are_refused() {
         fs::set_permissions(&file, fs::Permissions::from_mode(correct)).unwrap();
         drop(relay(&path, settings(), &t.time, |_| {}));
     }
+}
+
+#[test]
+fn loose_wal_and_shared_memory_modes_are_refused() {
+    let t = Talk::new();
+    let path = t.dir.path().join("relay");
+    for name in ["relay.sqlite3-wal", "relay.sqlite3-shm"] {
+        let file = path.join(name);
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        refused(
+            morndo_relay::Relay::open(
+                &path,
+                settings(),
+                signer(1).verifying_key(),
+                signer(2).verifying_key(),
+                morndo_relay::Hooks::default(),
+            ),
+            "permissions",
+        );
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        drop(relay(&path, settings(), &t.time, |_| {}));
+    }
+}
+
+#[test]
+fn every_text_value_round_trips_byte_for_byte() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+    let t = Talk::new();
+    let url = "https://example.com/%c3%A4?q=🟪";
+    let words = "Ä🪶\t\nDecomposed e\u{301}";
+    let report = json!({"summary":"Pebble","posts":[{"url":url,"words":words}]});
+    let canonical = format!(
+        "{{\"summary\":\"Pebble\",\"posts\":[{{\"url\":{},\"words\":{}}}]}}",
+        serde_json::to_string(url).unwrap(),
+        serde_json::to_string(words).unwrap()
+    );
+    t.relay
+        .send(&t.grok, "report", report.clone(), None)
+        .unwrap();
+    assert_eq!(t.relay.fetch(&t.asker).unwrap()["message"]["body"], report);
+    let text = "Is e\u{301} or 🟪 the marker?";
+    let approval = approval(AM, 1, 3).document
+        .replace(&hash(br#"{"summary":"A pebble rolls.","posts":[{"url":"https://example.test/a","words":"Blue."}]}"#), &hash(canonical))
+        .replace(&B64.encode("Is it blue?"), &B64.encode(text))
+        .replace(&hash("Is it blue?"), &hash(text));
+    t.relay
+        .send(
+            &t.asker,
+            "question",
+            json!({"class":"free","post":1,"text":text}),
+            Some(&signed(approval, 1)),
+        )
+        .unwrap();
+    assert_eq!(
+        t.relay.fetch(&t.grok).unwrap()["message"]["body"]["text"],
+        text
+    );
+    let answer = "Both 🟪\tand e\u{301}.\n";
+    t.relay
+        .send(&t.grok, "answer", json!({"text":answer}), None)
+        .unwrap();
+    let rows = t.rows();
+    for (kind, body) in [
+        ("report", report),
+        ("answer", json!({"text":answer})),
+        ("question", json!({"class":"free","post":1,"text":text})),
+    ] {
+        assert_eq!(
+            rows["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["kind"] == kind)
+                .unwrap()["body"],
+            body
+        );
+    }
+}
+
+#[test]
+fn legacy_refusal_rows_migrate_without_marking_false_events() {
+    use rusqlite::{Connection, params};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("relay");
+    fs::create_dir(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    let file = path.join("relay.sqlite3");
+    let db = Connection::open(&file).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    db.execute_batch(
+        "CREATE TABLE state(singleton INTEGER PRIMARY KEY,open,stop,lease_end,key_serial,stopped_at,control_row,control_time,control_data);
+         INSERT INTO state VALUES(1,0,2,0,0,0,NULL,NULL,NULL);
+         CREATE TABLE audit(row INTEGER PRIMARY KEY AUTOINCREMENT,time INTEGER NOT NULL,data TEXT NOT NULL,message TEXT,refusal TEXT UNIQUE);
+         CREATE INDEX audit_time ON audit(time);"
+    ).unwrap();
+    db.execute(
+        "INSERT INTO audit(row,time,data) VALUES(3,?1,?2)",
+        params![AM, json!({"event":"stopped","stop":2}).to_string()],
+    )
+    .unwrap();
+    for (row, old_agent, fingerprint, reason, count) in [
+        (4, "grok", "slot-a", "direction", 2),
+        (5, "grok", "slot-b", "direction", 3),
+        (6, "unauthenticated", "slot-c", "unauthorized", 4),
+    ] {
+        let data = json!({"event":"refused","agent":old_agent,"reason":reason,"hour":AM/3600,"count":count});
+        db.execute(
+            "INSERT INTO audit(row,time,data,refusal) VALUES(?1,?2,?3,?4)",
+            params![row, AM, data.to_string(), fingerprint],
+        )
+        .unwrap();
+    }
+    drop(db);
+    let core = relay(&path, settings(), &Arc::new(AtomicI64::new(AM)), |_| {});
+    let page = core.read(&read(0, AM)).unwrap();
+    assert_eq!(page["highest"], 3);
+    assert_eq!(page["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        page["refused"],
+        json!([
+            {"who":"grok","reason":"direction","count":5,"hour":AM/3600},
+            {"who":"nobody","reason":"unauthorized","count":4,"hour":AM/3600}
+        ])
+    );
 }

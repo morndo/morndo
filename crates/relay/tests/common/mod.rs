@@ -107,8 +107,18 @@ pub fn relay(
     time: &Arc<AtomicI64>,
     hook: impl Fn(&str) + Send + Sync + 'static,
 ) -> Relay {
+    relay_with_seed(path, settings, time, 0, hook)
+}
+
+pub fn relay_with_seed(
+    path: &Path,
+    settings: Settings,
+    time: &Arc<AtomicI64>,
+    seed: u64,
+    hook: impl Fn(&str) + Send + Sync + 'static,
+) -> Relay {
     let time = time.clone();
-    let sequence = AtomicU64::new(0);
+    let sequence = AtomicU64::new(seed);
     Relay::open(
         path,
         settings,
@@ -143,9 +153,17 @@ impl Talk {
     }
 
     pub fn with(settings: Settings, open: bool) -> Self {
+        Self::with_hook(settings, open, |_| {})
+    }
+
+    pub fn with_hook(
+        settings: Settings,
+        open: bool,
+        hook: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let time = Arc::new(AtomicI64::new(AM));
-        let relay = relay(&dir.path().join("relay"), settings, &time, |_| {});
+        let relay = relay(&dir.path().join("relay"), settings, &time, hook);
         let grok = relay.rotate(Agent::Grok).expect("issue Grok key");
         let asker = relay.rotate(Agent::Asker).expect("issue asker key");
         if open {

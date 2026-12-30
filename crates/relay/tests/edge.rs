@@ -57,7 +57,10 @@ impl Edge {
     }
 
     async fn with_settings(settings: morndo_relay::Settings, open: bool) -> Self {
-        let t = Talk::with(settings.clone(), open);
+        Self::with_talk(settings.clone(), Talk::with(settings, open)).await
+    }
+
+    async fn with_talk(settings: morndo_relay::Settings, t: Talk) -> Self {
         let database = t.dir.path().join("relay");
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -551,12 +554,12 @@ async fn silent_and_slow_clients_are_disconnected_at_the_deadline() {
 }
 
 #[tokio::test]
-async fn unauthenticated_limits_do_not_block_an_agent_key() {
+async fn strangers_are_always_unauthorized_even_behind_one_address() {
     let edge = Edge::new(true).await;
     for _ in 0..20 {
         assert_eq!(edge.request("POST", "/mcp", &[], TOOLS).await.status, 401);
     }
-    assert_eq!(edge.request("POST", "/mcp", &[], TOOLS).await.status, 429);
+    assert_eq!(edge.request("POST", "/mcp", &[], TOOLS).await.status, 401);
     let valid = format!("Bearer {}", edge.grok);
     assert_eq!(
         edge.request("POST", "/mcp", &[("Authorization", &valid)], TOOLS)
@@ -783,5 +786,276 @@ async fn a_lease_signed_before_a_stop_cannot_enable_the_new_generation() {
     assert_eq!(current.status, 200);
     let agent = StandIn::connect(&edge, &edge.grok, CURRENT).await;
     agent.send("report", report(), None, None).await;
+    edge.finish().await;
+}
+
+#[tokio::test]
+async fn each_key_has_an_independent_http_limit_including_bad_calls() {
+    let edge = Edge::new(true).await;
+    let grok = StandIn::connect(&edge, &edge.grok, LEGACY).await;
+    let auth = format!("Bearer {}", edge.grok);
+    assert_eq!(
+        edge.request("GET", "/mcp", &[("Authorization", &auth)], b"")
+            .await
+            .status,
+        405
+    );
+    for _ in 0..57 {
+        assert_eq!(grok.rpc("tools/list", json!({})).await.status, 200);
+    }
+    let malformed = grok
+        .rpc(
+            "tools/call",
+            json!({"name":"relay_fetch","arguments":{"extra":0}}),
+        )
+        .await;
+    assert!(malformed.json()["error"].is_object());
+    assert_eq!(grok.rpc("tools/list", json!({})).await.status, 429);
+    let asker = StandIn::connect(&edge, &edge.asker, LEGACY).await;
+    assert_eq!(asker.rpc("tools/list", json!({})).await.status, 200);
+    edge.now.fetch_add(60, SeqCst);
+    assert_eq!(grok.rpc("tools/list", json!({})).await.status, 200);
+    let replaced = edge.core.rotate(Agent::Grok).unwrap();
+    let replacement = StandIn::connect(&edge, &replaced, LEGACY).await;
+    assert_eq!(replacement.rpc("tools/list", json!({})).await.status, 200);
+    edge.finish().await;
+}
+
+#[tokio::test]
+async fn duplicate_authorization_headers_are_unauthorized() {
+    let edge = Edge::new(true).await;
+    let auth = format!("Bearer {}", edge.grok);
+    let valid = ("Authorization", auth.as_str());
+    assert_eq!(
+        edge.request("POST", "/mcp", &[valid, valid], TOOLS)
+            .await
+            .status,
+        401
+    );
+    assert_eq!(
+        edge.request("POST", "/mcp", &[valid], TOOLS).await.status,
+        200
+    );
+    edge.finish().await;
+}
+
+#[tokio::test]
+async fn invalid_hub_documents_and_strangers_only_write_on_maintenance() {
+    let edge = Edge::new(true).await;
+    let db = rusqlite::Connection::open(edge.database.join("relay.sqlite3")).unwrap();
+    let data_version = || {
+        db.pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let baseline = data_version();
+    assert_eq!(edge.request("POST", "/mcp", &[], TOOLS).await.status, 401);
+    assert_eq!(data_version(), baseline, "a stranger wrote to SQLite");
+    for (route, document) in [
+        ("/v1/read", read(0, AM)),
+        ("/v1/lease", lease(1, 0, AM, 120)),
+        ("/v1/stop", stop(2, AM)),
+    ] {
+        assert_eq!(
+            edge.hub(route, signed(document.document, 3)).await.status,
+            400
+        );
+        assert_eq!(
+            data_version(),
+            baseline,
+            "an invalid hub signature wrote to SQLite"
+        );
+    }
+    let snapshot = edge.hub("/v1/read", read(0, AM)).await.json();
+    assert_eq!(snapshot["highest"], 0);
+    assert_eq!(snapshot["rows"], json!([]));
+    let counts = snapshot["refused"].as_array().unwrap();
+    assert!(counts.contains(&json!({"who":"hub","hour":AM/3600,"count":3,"reason":"document"})));
+    assert!(
+        counts.contains(&json!({"who":"nobody","hour":AM/3600,"count":1,"reason":"unauthorized"}))
+    );
+    assert_eq!(data_version(), baseline);
+    let Edge {
+        _dir, stop, task, ..
+    } = edge;
+    stop.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    assert!(
+        data_version() > baseline,
+        "shutdown flushes the pending counts"
+    );
+    for (who, reason, count) in [("hub", "document", 3), ("nobody", "unauthorized", 1)] {
+        let written: i64 = db.query_row(
+            "SELECT CAST(count AS INTEGER) FROM refusals WHERE who=?1 AND reason=?2 AND CAST(hour AS INTEGER)=?3",
+            rusqlite::params![who,reason,AM/3600], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(written, count);
+    }
+    drop(_dir);
+}
+
+#[tokio::test]
+async fn malformed_tool_calls_and_refused_hub_documents_are_counted_by_hour() {
+    let edge = Edge::new(true).await;
+    let agent = StandIn::connect(&edge, &edge.grok, CURRENT).await;
+    for hour in 0..4 {
+        let now = AM + hour * 3600;
+        edge.now.store(now, SeqCst);
+        let reply = agent
+            .rpc(
+                "tools/call",
+                json!({"name":"relay_ack","arguments":{"close":true}}),
+            )
+            .await;
+        assert!(reply.json()["error"].is_object());
+        let reply = edge.hub("/v1/read", read(0, now - 31)).await;
+        assert_eq!(reply.status, 400);
+        edge.core.maintain().unwrap();
+    }
+    let page = edge.hub("/v1/read", read(0, AM + 3 * 3600)).await.json();
+    assert_eq!(page["highest"], 0);
+    let expected: Vec<_> = (1..=3)
+        .flat_map(|hour| {
+            [("grok","invalid_call"),("hub","document")].map(move |(who,reason)| {
+        json!({"who":who,"reason":reason,"hour":AM/3600+hour,"count":1})
+    })
+        })
+        .collect();
+    assert_eq!(page["refused"], json!(expected));
+    edge.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_read_handler_can_send_a_408_before_the_socket_deadline() {
+    use std::time::Duration;
+    let edge = Edge::new(true).await;
+    let mut stalled = TcpStream::connect(edge.address).await.unwrap();
+    stalled.write_all(b"POST /v1/read HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{").await.unwrap();
+    assert_eq!(edge.request("GET", "/healthz", &[], b"").await.status, 200);
+    let reply = tokio::time::timeout(Duration::from_secs(14), receive(stalled))
+        .await
+        .expect("a 408 must arrive while the socket is still open");
+    assert_eq!(reply.status, 408);
+    assert_eq!(reply.json()["error"], "timeout");
+    edge.finish().await;
+}
+
+#[tokio::test]
+async fn http_ack_confirms_with_or_without_closing() {
+    for close in [false, true] {
+        let edge = Edge::new(true).await;
+        let asker = StandIn::connect(&edge, &edge.asker, CURRENT).await;
+        edge.core
+            .send(&edge.grok, "report", report(), None)
+            .unwrap();
+        let fetched = asker.call("relay_fetch", json!({}), None).await;
+        let delivery = &fetched["message"]["delivery"];
+        let args = if close {
+            json!({"delivery":delivery,"close":true})
+        } else {
+            json!({"delivery":delivery})
+        };
+        let confirmation = asker.call("relay_ack", args.clone(), None).await;
+        assert_eq!(confirmation, json!({"status":"confirmed","closed":close}));
+        assert_eq!(asker.call("relay_ack", args, None).await, confirmation);
+        let copied = edge.hub("/v1/read", read(0, AM)).await.json();
+        let rows = copied["rows"].as_array().unwrap();
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row["event"] == "confirmed")
+                .count(),
+            1
+        );
+        assert_eq!(rows.iter().any(|row| row["event"] == "closed"), close);
+        edge.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn read_lease_and_refusals_work_at_the_sqlite_page_limit() {
+    let edge = Edge::with_settings(
+        morndo_relay::Settings {
+            database_bytes: 128 * 1024,
+            ..settings()
+        },
+        true,
+    )
+    .await;
+    let db = rusqlite::Connection::open(edge.database.join("relay.sqlite3")).unwrap();
+    db.execute_batch("PRAGMA max_page_count=32; CREATE TABLE fixture_padding(value BLOB);")
+        .unwrap();
+    while db
+        .execute("INSERT INTO fixture_padding VALUES(zeroblob(3600))", [])
+        .is_ok()
+    {}
+    assert_eq!(
+        db.pragma_query_value(None, "page_count", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        32
+    );
+    assert_eq!(
+        edge.hub("/v1/lease", lease(1, 0, AM + 1, 120)).await.status,
+        200
+    );
+    assert_eq!(edge.request("POST", "/mcp", &[], TOOLS).await.status, 401);
+    let page = edge.hub("/v1/read", read(0, AM)).await.json();
+    assert_eq!(page["highest"], 0);
+    assert_eq!(page["lease_end"], AM + 121);
+    assert_eq!(
+        page["refused"],
+        json!([{"who":"nobody","reason":"unauthorized","count":1,"hour":AM/3600}])
+    );
+    edge.core.maintain().unwrap();
+    assert_eq!(
+        edge.hub("/v1/read", read(0, AM)).await.json()["refused"],
+        page["refused"]
+    );
+    edge.finish().await;
+}
+
+#[tokio::test]
+async fn bad_hub_signatures_are_rejected_while_the_writer_is_locked() {
+    use std::{sync::Condvar, time::Duration};
+
+    let (ready, wait) = oneshot::channel();
+    let ready = Mutex::new(Some(ready));
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let gate = release.clone();
+    let settings = settings();
+    let talk = Talk::with_hook(settings.clone(), true, move |point| {
+        if point == "write_message" {
+            if let Some(ready) = ready.lock().unwrap().take() {
+                let _ = ready.send(());
+            }
+            drop(
+                gate.1
+                    .wait_while(gate.0.lock().unwrap(), |released| !*released)
+                    .unwrap(),
+            );
+        }
+    });
+    let edge = Edge::with_talk(settings, talk).await;
+    let core = edge.core.clone();
+    let key = edge.grok.clone();
+    let in_flight = tokio::task::spawn_blocking(move || core.send(&key, "report", report(), None));
+    wait.await.unwrap();
+    let reply = tokio::time::timeout(Duration::from_secs(2), async {
+        let mut statuses = Vec::new();
+        for (route, document) in [
+            ("/v1/read", read(0, AM)),
+            ("/v1/lease", lease(1, 0, AM, 120)),
+            ("/v1/stop", stop(2, AM)),
+        ] {
+            statuses.push(edge.hub(route, signed(document.document, 3)).await.status);
+        }
+        statuses
+    })
+    .await;
+    *release.0.lock().unwrap() = true;
+    release.1.notify_one();
+    in_flight.await.unwrap().unwrap();
+    assert_eq!(
+        reply.expect("bad signatures must not wait for SQLite"),
+        [400, 400, 400]
+    );
     edge.finish().await;
 }
