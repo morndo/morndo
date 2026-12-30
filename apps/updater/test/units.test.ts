@@ -5,7 +5,7 @@
 // recovery runs only while the applying mark exists, one apply is nobody's child. systemd-analyze, where the
 // machine has it, is the syntax gate over a copy with a real ExecStart binary.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { globSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -94,12 +94,37 @@ describe("the unit templates every Version ships (§5)", () => {
       Type: "oneshot",
       ExecStart: "%h/.local/bin/morndo-update update tick",
     });
-    expect(readIni(readFileSync(join(UNITS, "morndo-update.timer"), "utf8")).entries).toMatchObject({
-      OnBootSec: "5min",
-      OnUnitActiveSec: "15min",
+    const { entries } = readIni(readFileSync(join(UNITS, "morndo-update.timer"), "utf8"));
+    expect(entries).toMatchObject({
+      OnCalendar: "*:0/15",
       RandomizedDelaySec: "5min",
       Persistent: "true",
     });
+    expect(entries).not.toHaveProperty("OnBootSec");
+    expect(entries).not.toHaveProperty("OnUnitActiveSec");
+
+    if (hasAnalyze) {
+      // A manager starting between ticks can still compute the next quarter hour.
+      const out = spawnSync("systemd-analyze", ["calendar", "--base-time=2030-01-01 10:07:00 UTC", entries.OnCalendar!],
+        { encoding: "utf8", env: { ...process.env, TZ: "UTC" } });
+      expect(out.status, out.stderr).toBe(0);
+      expect(out.stdout).toContain("2030-01-01 10:15:00");
+    }
+  });
+
+  it("every shipped timer can fire after a user manager restart before its service has run", () => {
+    const apps = join(UNITS, "../..");
+    const timers = globSync("*/units/*.timer", { cwd: apps });
+    expect(timers.length).toBeGreaterThan(0);
+    for (const name of timers) {
+      const { entries } = readIni(readFileSync(join(apps, name), "utf8"));
+      // A saved last run can consume a past one-shot trigger. Without a stamp, boot,
+      // manager startup or timer activation can start the cycle without service history.
+      const persistent = /^(1|true|yes|on)$/i.test(entries.Persistent ?? "");
+      const freshStart = entries.OnBootSec || entries.OnStartupSec || entries.OnActiveSec;
+      expect(Boolean(entries.OnCalendar || (!persistent && freshStart)),
+        `${name} needs a calendar schedule or a start trigger without a saved last run`).toBe(true);
+    }
   });
 
   it("the boot unit applies before the four services start", () => {
