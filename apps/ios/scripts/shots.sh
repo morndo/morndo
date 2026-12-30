@@ -64,6 +64,7 @@ container=$(xcrun simctl get_app_container "$device" "$bundle_id" data)
 
 capture() {
     screen=$1
+    filename=${2:-0$screen}
     xcrun simctl terminate "$device" "$bundle_id" 2>/dev/null || :
     marker="$container/tmp/phone-capture-$screen"
     rm -f "$marker"
@@ -74,14 +75,18 @@ capture() {
         attempts=$((attempts + 1))
         sleep 1
     done
-    xcrun simctl io "$device" screenshot "$output/0$screen.png"
+    xcrun simctl io "$device" screenshot "$output/$filename.png"
 }
 
 # A new simulator shows a system notice over the first launch.
 for screen in 2 3 4 1; do capture "$screen"; done
+capture 16 06-agents
+capture 18 08-usage
 
 kill "$server_pid"
 wait "$server_pid" || :
 server_pid=
 start_standin --plain
 for screen in 5 6 7; do capture "$screen"; done
+capture 26 06-agents-thin
+capture 28 08-usage-thin

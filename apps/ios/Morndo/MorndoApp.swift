@@ -9,7 +9,7 @@ struct MorndoApp: App {
         WindowGroup {
             Group {
                 if let workspace = session.workspace {
-                    PhoneBrief(workspace: workspace, session: session)
+                    PhoneHome(workspace: workspace, session: session)
                 } else {
                     signIn
                 }

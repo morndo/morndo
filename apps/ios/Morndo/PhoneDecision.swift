@@ -4,6 +4,7 @@ struct PhoneDecision: View {
     let workspace: PhoneWorkspace
     let id: Cockpit.DecisionId
     let captureScreen: Int?
+    var origin = "Brief"
     @State private var model: DecisionModel?
     @Environment(\.dismiss) private var dismiss
     @State private var pendingPictures = 0
@@ -16,7 +17,7 @@ struct PhoneDecision: View {
     var body: some View {
         GeometryReader { geometry in
             VStack(spacing: 0) {
-                PhoneTopLine(title: model?.view?.shortTitle ?? "Decision", back: { dismiss() })
+                PhoneTopLine(title: model?.view?.shortTitle ?? "Decision", back: { dismiss() }, origin: origin)
                 ScrollViewReader { proxy in
                     ScrollView {
                         if let model, let view = model.view {

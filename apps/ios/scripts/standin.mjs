@@ -5,6 +5,8 @@ import { phoneSignupSize } from "../../cockpit-standin/src/pictures.ts";
 import { briefView } from "../../hub/src/application/cockpit-views/brief.ts";
 import { decisionIdOf, watchDecisions } from "../../hub/src/application/cockpit-views/decisions.ts";
 import { filedComparison } from "./markdown-brief.mjs";
+import { sidebarView } from "../../hub/src/application/cockpit-views/sidebar.ts";
+import { accountViews } from "../../hub/src/application/cockpit-views/accounts.ts";
 
 const design = process.argv.includes("--design");
 const plain = process.argv.includes("--plain");
@@ -87,7 +89,7 @@ const overnight = [
 
 function projectBrief(view) {
   const rows = view.decisions.filter(row => decisions.has(row.id) && row.state === "open").map(row => ({
-    ...row, title: decisions.get(row.id).cardTitle,
+    ...row, title: decisions.get(row.id).cardTitle, laneId: row.id === "d1" ? siteId : row.id === "d2" ? offerId : null,
   }));
   const count = ["No", "One", "Two", "Three"][rows.length];
   const waiting = rows.length === 1 ? "decision needs" : "decisions need";
@@ -158,8 +160,67 @@ function plainFixture() {
   };
 }
 
-const fixture = plain ? plainFixture() : design ? { projectBrief, seedDecision } : undefined;
-const { port, close } = await start("gtm", requestedPort, fixture ? () => at : undefined, undefined, fixture);
+function thinPages() {
+  const sidebar = sidebarView(["Paper", "Labels"].map((name, index) => ({
+    id: name.toLowerCase(), node: "desk", name, location: "desk", offline: index === 1,
+    title: null, state: "quiet", needsYou: false, waitingOn: null, changedAt: Date.parse(at), lastMessageAt: null,
+  })));
+  const { usage } = accountViews({
+    now: Date.parse(at), nodes: [{ runtime: "claude", node: "desk", accounts: [
+      { name: "paper", email: null, plan: null, signedIn: "ok", retired: false },
+    ] }],
+    usage: [], statusLineUsage: () => undefined, laneRecords: [], lanes: [],
+  });
+  return { projectSidebar: () => sidebar, projectUsage: () => usage };
+}
+
+// The interactive brief keeps the stand-in's lane ids so its undo and feed still refer to the same decision.
+const siteId = "search-budget";
+const offerId = "sequence-b";
+
+function designSidebar(view) {
+  const agents = [
+    [siteId, "Site builder", "Website", "warn", "Waits for your OK on the price.", "09:18"],
+    [offerId, "Offer writer", "Clients", "warn", "The yearly offer is ready to send.", "08:47"],
+    ["books", "Bookkeeper", "Books", "ok", "Prepares the year-end report.", "09:39"],
+    ["help", "Help desk", "Support", "ok", "Answers three new mails.", "09:35"],
+    ["reads", "Researcher", "Research", "idle", "Read 20 reviews. Back at 18:00.", "06:05"],
+  ];
+  const groups = agents.map(([id, title, name, state, doing, hour]) => {
+    const stateWord = { warn: "needs you", ok: "working", idle: "idle" }[state];
+    const changedAt = "2026-12-30T" + hour + ":00+01:00";
+    const lane = { id, title, state, stateWord, doing, changedAt, leadName: "You", fresh: false };
+    return { id, name, stateWord, icon: "pen", kind: "project", open: true, mark: null, lanes: [lane] };
+  });
+  return { ...view, groups, managerLanes: [] };
+}
+
+function designUsage(view) {
+  const [studio, night, research] = view.subscriptions;
+  const [backup] = view.keys;
+  function reset(account, name, lanes, times) {
+    const meters = account.meters.map((meter, index) => ({ ...meter, resetsAt: times[index] }));
+    return { ...account, name, lanes, meters, note: null, failsOverTo: null };
+  }
+  return {
+    at: "2026-12-30T09:40:00+01:00", missing: [],
+    subscriptions: [
+      reset(studio, "Studio account", 4, ["2026-12-30T14:20:00+01:00", "2027-01-04T17:00:00+01:00"]),
+      reset(night, "Night account", 2, ["2026-12-30T12:05:00+01:00", "2026-12-31T17:00:00+01:00"]),
+      reset(research, "Research account", 1, ["2027-01-01T00:00:00+01:00"]),
+    ],
+    keys: [{ ...backup, name: "Backup key", note: "Takes over when Studio is at its limit.", failsOverTo: null }],
+  };
+}
+
+const fixture = plain ? { ...plainFixture(), ...thinPages() } : {
+  projectSidebar: designSidebar, projectUsage: designUsage,
+  projectWorkspace: view => ({ ...view, workspace: { ...view.workspace, name: "Fernhill" },
+    module: { ...view.module, name: "Studio" } }),
+  ...(design && { projectBrief, seedDecision }),
+};
+const clock = design ? () => "2026-12-30T09:41:00+01:00" : plain ? () => at : undefined;
+const { port, close } = await start("gtm", requestedPort, clock, undefined, fixture);
 process.stdout.write(`http://127.0.0.1:${port}\n`);
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(signal, () => { void close().finally(() => process.exit(0)); });

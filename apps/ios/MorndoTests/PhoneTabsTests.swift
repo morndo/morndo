@@ -29,6 +29,7 @@ import Testing
         var waiting = working
         waiting.id = "check"
         waiting.state = .warn
+        waiting.doing = nil
         var question = try JSONDecoder().decode(Cockpit.BriefView.self, from: PhoneHubFixtures.brief()).decisions[0]
         question.laneId = waiting.id
         view.groups = [.init(kind: .project, id: "ink", icon: "pen", lanes: [working, waiting], mark: nil,
@@ -38,11 +39,14 @@ import Testing
         #expect(groups.map(\.name) == ["Needs you", "Working", "Quiet"])
         #expect(groups.flatMap(\.rows).map(\.lane.id) == ["check", "write", "sort", "away", "paper-382635c9"])
         #expect(groups[0].rows.first?.decision == question.id)
+        #expect(groups[0].rows.first?.words == waiting.stateWord)
         #expect(groups[1].rows.last?.project == "Ink")
         #expect(groups[1].rows.last?.words == "Sorting pages")
         #expect(groups[2].rows.first?.words == "offline")
         #expect(groups[2].rows.last?.words == "idle")
         #expect(groups[2].rows.last?.project == nil)
+        view.managerLanes.append(working)
+        #expect(PhoneAgents.sections(view, decisions: []).flatMap(\.rows).count == 5)
         question.state = .answered
         #expect(PhoneAgents.sections(view, decisions: [question]).flatMap(\.rows).allSatisfy { $0.decision == nil })
     }

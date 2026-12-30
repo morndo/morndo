@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { realpathSync } from "node:fs";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { commandErrors, contractVersion, isCommentCommand, validate, type BriefView, type Command, type DecisionView, type UploadInput } from "@morndo/cockpit-api";
+import { commandErrors, contractVersion, isCommentCommand, validate, type BriefView, type Command, type DecisionView, type SidebarView, type UsageView, type WorkspaceView, type UploadInput } from "@morndo/cockpit-api";
 import { WebSocketServer } from "ws";
 import { pictureBytes } from "./pictures.ts";
 import { image } from "./artwork.ts";
@@ -117,6 +117,9 @@ export async function start(
     managerSession?: string;
     seedDecision?: (decision: DecisionView) => DecisionView;
     projectBrief?: (brief: BriefView) => BriefView;
+    projectSidebar?: (view: SidebarView) => SidebarView;
+    projectUsage?: (view: UsageView) => UsageView;
+    projectWorkspace?: (view: WorkspaceView) => WorkspaceView;
   },
 ): Promise<{ port: number; close: () => Promise<void> }> {
   const started = Date.now();
@@ -312,7 +315,12 @@ export async function start(
         res.end(method === "head" ? undefined : bytes);
       } else if (definition) {
         const view = world.read(definition, route.parameters[0], url.searchParams, viewer);
-        respond(res, 200, definition, definition === "BriefView" && options?.projectBrief ? options.projectBrief(view as BriefView) : view);
+        let page = view;
+        if (definition === "BriefView" && options?.projectBrief) page = options.projectBrief(view as BriefView);
+        if (definition === "SidebarView" && options?.projectSidebar) page = options.projectSidebar(view as SidebarView);
+        if (definition === "UsageView" && options?.projectUsage) page = options.projectUsage(view as UsageView);
+        if (definition === "WorkspaceView" && options?.projectWorkspace) page = options.projectWorkspace(view as WorkspaceView);
+        respond(res, 200, definition, page);
       } else {
         const [index, variant] = route.parameters;
         const bytes = image(Number(index), variant ?? "");

@@ -103,6 +103,7 @@ final class SidebarModel {
         }
     }
 
+    #if os(macOS)
     /// The name over the tree's groups: the hub's word for a group in the plural ("Topic" becomes "Topics", "Project"
     /// "Projects"); where the hub gives another word, the module's own.
     static func sectionTitle(kindWord: String, module: AppModel.Module) -> String {
@@ -112,6 +113,7 @@ final class SidebarModel {
         default: module == .dev ? "Projects" : "Topics"
         }
     }
+    #endif
 
     /// What a lane's row says when it is pointed at: who leads it ("Sender leads", "You lead"). Its state is its mark,
     /// and the mark's words are what VoiceOver reads (docs/design/cockpit/src/shell.html, `kidRow` and `leads`).

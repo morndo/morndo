@@ -1,0 +1,196 @@
+import SwiftUI
+
+struct PhoneTabs {
+    enum Tab: String, CaseIterable {
+        case brief = "Brief", agents = "Agents", usage = "Usage"
+
+        var icon: String {
+            switch self {
+            case .brief: "sun"
+            case .agents: "elbow"
+            case .usage: "usage"
+            }
+        }
+    }
+
+    var selected: Tab = .brief
+    var path: [Cockpit.DecisionId] = []
+    private(set) var topRequest = 0
+    var barVisible: Bool { path.isEmpty }
+
+    mutating func select(_ tab: Tab) {
+        if selected == tab { topRequest += 1 }
+        selected = tab
+    }
+}
+
+struct PhoneHome: View {
+    let workspace: PhoneWorkspace
+    let session: PhoneSession
+    @State private var tabs = PhoneTabs()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        NavigationStack(path: $tabs.path) {
+            ZStack {
+                PhoneBrief(workspace: workspace, session: session, tabs: $tabs).page(.brief, in: tabs)
+                PhonePage(workspace: workspace, tabs: $tabs, page: .agents, capture: session.captureScreen)
+                    .page(.agents, in: tabs)
+                PhonePage(workspace: workspace, tabs: $tabs, page: .usage, capture: session.captureScreen)
+                    .page(.usage, in: tabs)
+            }
+            .background(PhoneColor.background.ignoresSafeArea())
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if tabs.barVisible { bar }
+            }
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: Cockpit.DecisionId.self) { id in
+                PhoneDecision(workspace: workspace, id: id, captureScreen: session.captureScreen,
+                              origin: tabs.selected.rawValue)
+            }
+        }
+        .tint(PhoneColor.white)
+        .transaction { transaction in
+            if reduceMotion { transaction.animation = nil }
+        }
+        .onChange(of: tabs.path) { _, path in
+            if path.isEmpty { workspace.closeDecision() }
+            else if tabs.selected == .brief { workspace.leaveBrief() }
+        }
+        .onChange(of: tabs.selected) { old, _ in
+            if old == .brief { workspace.leaveBrief() }
+        }
+        .onAppear {
+            guard tabs.path.isEmpty else { return }
+            switch session.captureScreen {
+            case 16, 26: tabs.selected = .agents
+            case 18, 28: tabs.selected = .usage
+            default: break
+            }
+        }
+    }
+
+    private var bar: some View {
+        HStack(spacing: 2) {
+            ForEach(PhoneTabs.Tab.allCases, id: \.self) { tab in
+                let selected = tabs.selected == tab
+                Button {
+                    tabs.select(tab)
+                } label: {
+                    VStack(spacing: 2) {
+                        IconView(name: tab.icon, size: 22)
+                        Text(tab.rawValue).phoneSans(12, weight: selected ? 600 : 500, relativeTo: .caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .foregroundStyle(selected ? PhoneColor.white : PhoneColor.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .background(.white.opacity(selected ? 0.14 : 0), in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(5)
+        .background(PhoneColor.field.opacity(0.9), in: Capsule())
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(PhoneColor.rim))
+        .padding(.horizontal, 16)
+        .padding(.bottom, 4)
+        .background {
+            LinearGradient(colors: [.clear, PhoneColor.background], startPoint: .top, endPoint: .bottom)
+                .padding(.top, -44).ignoresSafeArea(edges: .bottom).allowsHitTesting(false)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isTabBar)
+    }
+}
+
+private extension View {
+    // All three scroll views stay mounted, including their scroll anchors and pending jumps.
+    func page(_ tab: PhoneTabs.Tab, in tabs: PhoneTabs) -> some View {
+        opacity(tabs.selected == tab ? 1 : 0)
+            .allowsHitTesting(tabs.selected == tab)
+            .accessibilityHidden(tabs.selected != tab)
+            .scrollDisabled(tabs.selected != tab)
+    }
+}
+
+private struct PhonePage: View {
+    let workspace: PhoneWorkspace
+    @Binding var tabs: PhoneTabs
+    let page: PhoneTabs.Tab
+    let capture: Int?
+    @State private var position = ScrollPosition()
+
+    private var loaded: Bool {
+        page == .agents ? workspace.sidebar.view != nil : workspace.usage.view != nil
+    }
+
+    private var failure: String? {
+        page == .agents ? workspace.sidebar.failure : workspace.usage.failure
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(page.rawValue).phoneSerif(36).foregroundStyle(PhoneColor.white)
+                        .accessibilityAddTraits(.isHeader)
+                    if let failure {
+                        Text(failure).phoneSans(15).phoneWrap()
+                        Button("Try again") { Task { await workspace.refresh() } }.frame(minHeight: 44)
+                    } else if !loaded {
+                        ProgressView().padding()
+                    }
+                    if page == .agents, let roster = workspace.sidebar.view {
+                        PhoneAgents(view: roster, decisions: workspace.decisionRows, zone: zone) { tabs.path.append($0) }
+                    } else if page == .usage, let usage = workspace.usage.view {
+                        PhoneUsage(view: usage)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+                .phoneCaptureReady(loaded && tabs.selected == page && workspace.office != nil ? capture : nil)
+            }
+            .scrollPosition($position)
+            .onChange(of: tabs.topRequest) {
+                if tabs.selected == page { position.scrollTo(edge: .top) }
+            }
+            .refreshable { await workspace.refresh() }
+        }
+        .foregroundStyle(PhoneColor.text)
+    }
+
+    private var zone: TimeZone {
+        TimeZone(identifier: workspace.office?.timezone ?? "") ?? .current
+    }
+
+    private static func stamp(_ date: Date, zone: TimeZone) -> String {
+        var format = Date.FormatStyle(locale: Locale(identifier: "en_GB"), timeZone: zone)
+        format = format.day().month(.abbreviated)
+        let time = Date.FormatStyle(timeZone: zone).hour(.twoDigits(amPM: .omitted)).minute()
+        return "\(date.formatted(format)), \(date.formatted(time))"
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            IconView(name: "mark", size: 20)
+            if let office = workspace.office {
+                Text(office.workspace.name).phoneSans(16, weight: 600).phoneWrap()
+                Text(office.module.name).phoneSans(14).foregroundStyle(PhoneColor.muted).phoneWrap()
+            }
+            Spacer(minLength: 0)
+            TimelineView(.everyMinute) { tick in
+                let date = workspace.brief.hubTime(at: tick.date) ?? tick.date
+                Text(Self.stamp(date, zone: zone))
+                    .phoneSerif(17, weight: 500, italic: true).phoneWrap()
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 46)
+        .overlay(alignment: .bottom) { Rectangle().fill(PhoneColor.line).frame(height: 1) }
+        .background(PhoneColor.background.ignoresSafeArea(edges: .top))
+    }
+}

@@ -17,6 +17,7 @@ enum PhoneColor {
     static let muted = color(Ink.muted)
     static let prose = color(Ink.prose)
     static let sun = color(Ink.sun)
+    static let ok = color(Ink.ok)
     static let warn = color(Ink.warn)
     static let ink = color(Ink.ink)
     static let inkForeground = color(Ink.inkFg)
@@ -114,10 +115,11 @@ struct PhoneSuggestedLabel: View {
 
 struct PhoneBreadcrumb: View {
     let title: String
+    var origin = "Brief"
 
     var body: some View {
         HStack(spacing: 6) {
-            Text("Brief /").foregroundStyle(PhoneColor.muted).phoneWrap()
+            Text("\(origin) /").foregroundStyle(PhoneColor.muted).phoneWrap()
             Text(title).foregroundStyle(PhoneColor.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -129,6 +131,7 @@ struct PhoneBreadcrumb: View {
 struct PhoneTopLine: View {
     let title: String
     var back: (() -> Void)? = nil
+    var origin = "Brief"
 
     var body: some View {
         HStack(spacing: 0) {
@@ -141,10 +144,10 @@ struct PhoneTopLine: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Back to Brief")
+                .accessibilityLabel("Back to \(origin)")
                 .accessibilityIdentifier("decision-back")
             }
-            PhoneBreadcrumb(title: title)
+            PhoneBreadcrumb(title: title, origin: origin)
                 .padding(.leading, back == nil ? 16 : 0)
                 .padding(.trailing, 16)
                 .padding(.vertical, 5)

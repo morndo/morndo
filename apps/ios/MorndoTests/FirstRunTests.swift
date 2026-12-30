@@ -25,6 +25,24 @@ import Testing
         }
     }
 
+    @Test func aFailedUsageReadKeepsThePreviousPagesUntilRecovery() async {
+        let hub = TestHub()
+        let app = PhoneWorkspace(hub: hub)
+        await app.sceneChanged(.active)
+        defer { app.pause() }
+        await hub.setUsageAvailable(false)
+        await app.refresh()
+        #expect(app.usage.failure != nil)
+        #expect(app.usage.view?.subscriptions.first?.meters.isEmpty == true)
+        #expect(app.sidebar.view?.groups.isEmpty == true)
+        #expect(app.brief.view != nil)
+        await app.sceneChanged(.background)
+        await hub.setUsageAvailable(true)
+        await app.sceneChanged(.active)
+        #expect(app.usage.failure == nil)
+        #expect(await hub.usageReads == 3)
+        #expect(await hub.sidebarReads == 3)
+    }
 
     @Test func theAppLinksTheSharedModels() {
         let hub = OfflineHub()
@@ -279,6 +297,7 @@ private actor TestHub: Hub {
     private var started: CheckedContinuation<Void, Never>?
     private var answered = false
     private var undoRight = true
+    private var usageAvailable = true
     private var briefAvailable = true
     private var receipt = "Answer recorded."
     private var refusal: Cockpit.DecisionState?
@@ -293,6 +312,7 @@ private actor TestHub: Hub {
     }
 
     func changeApproveLabel(to label: String) { approveLabel = label }
+    func setUsageAvailable(_ available: Bool) { usageAvailable = available }
     func setBriefAvailable(_ available: Bool) { briefAvailable = available }
     func setUndoRight(_ allowed: Bool) { undoRight = allowed }
     func setReceipt(_ note: String) { receipt = note }
@@ -310,6 +330,7 @@ private actor TestHub: Hub {
             return PhoneHubFixtures.sidebar
         case "/usage":
             usageReads += 1
+            guard usageAvailable else { throw HubFailure.unreachable("fixture") }
             return PhoneHubFixtures.usage
         case "/workspace":
             throw HubFailure.unreachable("fixture")

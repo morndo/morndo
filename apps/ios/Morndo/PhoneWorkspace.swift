@@ -4,6 +4,9 @@ import SwiftUI
 final class PhoneWorkspace {
     let hub: any Hub
     let brief: BriefModel
+    let sidebar: SidebarModel
+    let usage: UsageModel
+    private(set) var office: Cockpit.WorkspaceView?
     private(set) var currentDecision: DecisionModel?
     private(set) var connection: HubConnection = .connected
     private var hasConnected = false
@@ -11,7 +14,15 @@ final class PhoneWorkspace {
     private var feed: (any FeedSubscription)?
     private var feedTask: Task<Void, Never>?
     private var refreshing = false
-    private var refreshAgain = false
+    private var pending: FeedRouter.Views = []
+    private var failedReads: FeedRouter.Views {
+        var views: FeedRouter.Views = []
+        if brief.readFailure != nil { views.insert(.brief) }
+        if sidebar.readFailure != nil { views.insert(.sidebar) }
+        if usage.failure != nil { views.insert(.usage) }
+        if office == nil { views.insert(.workspace) }
+        return views
+    }
     private var quickAnswers: [Cockpit.DecisionId: QuickAnswer] = [:]
     private var briefVisit = 0
 
@@ -60,6 +71,8 @@ final class PhoneWorkspace {
     init(hub: any Hub) {
         self.hub = hub
         brief = BriefModel(hub: hub)
+        sidebar = SidebarModel(hub: hub)
+        usage = UsageModel(hub: hub)
     }
 
     func sceneChanged(_ phase: ScenePhase) async {
@@ -78,8 +91,8 @@ final class PhoneWorkspace {
             }
             await refresh()
             // The first handshake may finish while the initial read is still failing.
-            if !needsForegroundRead, hasConnected, connection == .connected, brief.readFailure != nil {
-                await refresh()
+            if !needsForegroundRead, hasConnected, connection == .connected, !failedReads.isEmpty {
+                await refresh(failedReads)
             }
         default:
             break
@@ -100,54 +113,78 @@ final class PhoneWorkspace {
         switch signal {
         case .frame(let frame):
             let views = FeedRouter.affected(by: frame)
-            if !views.intersection([.brief, .decision]).isEmpty { await refresh() }
+            await refresh(views)
         case .unreadable:
             await refresh()
         case .state(let state):
             // The core reports reconnecting even before its first handshake.
             let regained = state == .connected && hasConnected && connection != .connected
-            let recoveredFirstRead = state == .connected && !hasConnected && brief.readFailure != nil
+            let firstConnection = state == .connected && !hasConnected
             connection = state
             if state == .connected { hasConnected = true }
-            if regained || recoveredFirstRead { await refresh() }
+            if regained {
+                await refresh()
+            } else if firstConnection {
+                await refresh(failedReads)
+            }
         case .signedOut, .identityChanged:
             break
         }
     }
 
-    func refresh() async {
-        if refreshing {
-            refreshAgain = true
-            return
-        }
+    func refresh() async { await refresh(.all) }
+
+    private func refresh(_ views: FeedRouter.Views) async {
+        let affected = views.intersection([.brief, .decision, .sidebar, .usage, .workspace])
+        guard !affected.isEmpty else { return }
+        pending.formUnion(affected)
+        guard !refreshing else { return }
         refreshing = true
         defer { refreshing = false }
         repeat {
-            refreshAgain = false
-            await brief.load()
-            if let currentDecision, !currentDecision.acting { await currentDecision.load() }
-            for answer in Array(quickAnswers.values) where answer.outcome != .takenBack && !answer.model.acting {
-                if case .refused(let state) = answer.outcome, state != nil && state != .open { continue }
-                if answer.model !== currentDecision { await answer.model.load() }
-                if quickAnswers[answer.row.id]?.model === answer.model {
-                    if case .refused = answer.outcome {
-                        quickAnswers[answer.row.id]?.outcome = .refused(refusalState(of: answer.model, row: answer.row))
-                    } else if let note = answer.model.view?.doneNote, !note.isEmpty {
-                        quickAnswers[answer.row.id]?.note = note
-                    }
+            let batch = pending
+            pending = []
+            await withTaskGroup(of: Void.self) { group in
+                if batch.contains(.sidebar) { group.addTask { await self.sidebar.load() } }
+                if batch.contains(.usage) { group.addTask { await self.usage.load() } }
+                if batch.contains(.workspace) { group.addTask { await self.readOffice() } }
+                if !batch.intersection([.brief, .decision]).isEmpty {
+                    await refreshBrief()
                 }
             }
-            if brief.readFailure == nil {
-                let open = Set(brief.view?.decisions.filter { $0.state == .open }.map(\.id) ?? [])
-                quickAnswers = quickAnswers.filter { id, answer in
-                    guard open.contains(id) else { return true }
-                    switch answer.outcome {
-                    case .answered, .refused(.some(.answered)), .refused(.some(.expired)): return true
-                    case .takenBack, .refused: return false
-                    }
+        } while !pending.isEmpty && !needsForegroundRead
+    }
+
+    private func readOffice() async {
+        if let next = try? await hub.read(Cockpit.WorkspaceView.self, "/workspace") {
+            office = next
+        }
+    }
+
+    private func refreshBrief() async {
+        await brief.load()
+        if let currentDecision, !currentDecision.acting { await currentDecision.load() }
+        for answer in Array(quickAnswers.values) where answer.outcome != .takenBack && !answer.model.acting {
+            if case .refused(let state) = answer.outcome, state != nil && state != .open { continue }
+            if answer.model !== currentDecision { await answer.model.load() }
+            if quickAnswers[answer.row.id]?.model === answer.model {
+                if case .refused = answer.outcome {
+                    quickAnswers[answer.row.id]?.outcome = .refused(refusalState(of: answer.model, row: answer.row))
+                } else if let note = answer.model.view?.doneNote, !note.isEmpty {
+                    quickAnswers[answer.row.id]?.note = note
                 }
             }
-        } while refreshAgain && !needsForegroundRead
+        }
+        if brief.readFailure == nil {
+            let open = Set(brief.view?.decisions.filter { $0.state == .open }.map(\.id) ?? [])
+            quickAnswers = quickAnswers.filter { id, answer in
+                guard open.contains(id) else { return true }
+                switch answer.outcome {
+                case .answered, .refused(.some(.answered)), .refused(.some(.expired)): return true
+                case .takenBack, .refused: return false
+                }
+            }
+        }
     }
 
     func decision(_ id: Cockpit.DecisionId) -> DecisionModel {

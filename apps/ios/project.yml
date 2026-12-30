@@ -32,6 +32,9 @@ targets:
           - SignedInHub.swift
       - path: ../mac/Morndo/Model
         includes:
+          - AccountsModel.swift
+          - SidebarModel.swift
+          - UsageModel.swift
           - BriefModel.swift
           - CommentAnchors.swift
           - CommentModel.swift
