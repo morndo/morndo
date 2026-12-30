@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test, afterEach, expect, vi } from "vitest";
 import { parse, zero, report, question, answer, sha, type Envelope } from "@morndo/relay";
 import { Relay } from "../src/application/relay.ts";
-import { openRelay, relayStore, relayKeys, relayUrl, relayRequest } from "../src/adapters/relay.ts";
+import { rotateRelayToken, relayStore, relayKeys, relayUrl, relayRequest } from "../src/adapters/relay.ts";
 import { startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 import { addPerson } from "./helpers/rights.ts";
 
@@ -77,7 +77,7 @@ async function setup(fresh = false) {
   const peer = fake();
   const open = () =>
     new Relay(
-      relayStore(hub.store.db),
+      relayStore(hub.store),
       { work: peer.work.privateKey, stop: peer.stop.privateKey },
       peer.request,
       () => time,
@@ -88,7 +88,7 @@ async function setup(fresh = false) {
     now: () => time * 1000,
     relay: (store) => {
       const service = new Relay(
-        relayStore(store.db),
+        relayStore(store),
         { work: peer.work.privateKey, stop: peer.stop.privateKey },
         peer.request,
         () => time,
@@ -134,25 +134,29 @@ test("a full hostile talk writes only relay tables and emits no payload to logs"
         )
         .all() as { name: string }[]
     ).map(({ name }) => db.prepare('SELECT * FROM "' + name + '"').all());
+  // Register this key in settings before comparing all non-Relay tables.
+  hub.store.seals.seal("example", { table: "relay_questions", row: talk, column: "data" });
   const before = snapshot();
   const logs = vi.spyOn(process.stderr, "write").mockReturnValue(true);
   const out = vi.spyOn(process.stdout, "write").mockReturnValue(true);
   await relay.tick();
-  expect(relay.submit(talk, free)).toEqual({ state: "waiting" });
-  expect((await owner("tap", { ...tap, action: "send" })).status).toBe(200);
+  const request = { ...free, text: "Which words describe the new panel?" };
+  const hash = sha(request.text);
+  expect(relay.submit(talk, request)).toEqual({ state: "waiting" });
+  expect((await owner("tap", { ...tap, hash, action: "send" })).status).toBe(200);
   const approval = relay.status(talk).approval!;
   const signed = parse("relay-approve/1", approval, peer.work.publicKey);
   const asker = relay.rotate();
   const status = await hub.post("/api/agent/relay/status", { talk }, { authorization: "Bearer " + asker });
   expect(((await status.json()) as { approval: Envelope }).approval).toEqual(approval);
   expect(signed).toMatchObject({
-    text_sha256: tap.hash,
+    text_sha256: hash,
     report: row.hash,
     stop: "1",
     until: String(now + 10800),
   });
   peer.page.highest = 4;
-  const q = question(free, 1);
+  const q = question(request, 1);
   const a = answer({ text: "A rare hostile response" });
   peer.page.rows.push(
     {
@@ -191,16 +195,16 @@ test("a full hostile talk writes only relay tables and emits no payload to logs"
   expect((await owner("rate", { talk, useful: true })).status).toBe(200);
   expect(snapshot()).toEqual(before);
   const bytes = Buffer.concat([readFileSync(db.name), readFileSync(db.name + "-wal")]);
-  for (const secret of [hostile, body.posts[0]!.url, a.body.text, approval.document])
+  for (const secret of [hostile, body.posts[0]!.url, request.text, a.body.text, approval.document])
     expect(bytes.includes(Buffer.from(secret)), "cleartext found in database or WAL").toBe(false);
-  for (const secret of [hostile, approval.document, approval.signature, asker])
+  for (const secret of [hostile, request.text, a.body.text, approval.document, approval.signature, asker])
     expect(JSON.stringify([logs.mock.calls, out.mock.calls])).not.toContain(secret);
 });
 test("relay imports only its own application code", () => {
   for (const layer of ["application", "adapters"]) {
     const source = readFileSync(new URL("../src/" + layer + "/relay.ts", import.meta.url), "utf8");
     for (const m of source.matchAll(/(?:from\s*|import\s*\(?\s*)["']([^"']+)/g))
-      expect(m[1]).toMatch(/^(node:(?:crypto|fs|path)$|@morndo\/relay$|better-sqlite3$|\.\.\/application\/relay.ts$)/);
+      expect(m[1]).toMatch(/^(node:(?:crypto|fs|path)$|@morndo\/relay$|\.\/store\.ts$|\.\.\/application\/relay.ts$)/);
   }
 });
 test("keys are exclusive, private and separate, token rotates and has no owner rights", async () => {
@@ -439,6 +443,8 @@ test("bad bodies are unreadable and the next read works", async () => {
 });
 test("a late report remains visible but cannot receive a question", async () => {
   const { peer, relay, advance } = await setup();
+  peer.reply.mockResolvedValueOnce({ ...peer.page, highest: 0, rows: [] });
+  await relay.tick();
   advance(1801);
   peer.page.rows = [{ ...row, time: now + 1801 }];
   await relay.tick();
@@ -491,7 +497,7 @@ test("a question saved by an earlier build is screened again at signature time",
   const { relay, open, owner } = await setup();
   await relay.tick();
   relay.submit(talk, free);
-  const store = relayStore(hub.store.db);
+  const store = relayStore(hub.store);
   store.change(now, (h) => {
     const q = h.talks.get(talk)!.pending!;
     q.form = { ...free, class: "free", text: payment };
@@ -619,17 +625,15 @@ test.each([
   push({ event: "key" });
   push(stale);
   await relay.tick();
-  if (scenario !== "second rollback")
-    expect(relay.view()).toMatchObject({
-      recover: true,
-      cursor: 0,
-      mark: zero,
-    });
+  expect(relay.view()).toMatchObject({
+    recover: true,
+    cursor: 0,
+    mark: zero,
+  });
   const again = open();
   for (let i = 0; i < rows.length; i++) {
     expect(again.may(talk, "fetch")).toBe(false);
     await again.tick();
-    if (i === 0 && scenario === "second rollback" && again.view().cursor === 0) await again.tick();
     expect(again.view().cursor).toBe((rows[i] as typeof row).row);
     if (i === 0 && scenario === "second rollback") {
       peer.reply.mockResolvedValueOnce({
@@ -866,14 +870,24 @@ test("drain sees a pending read and suppresses further work", async () => {
   expect(peer.calls).toEqual(["read"]);
   expect(relay.view().cursor).toBe(0);
 });
+test("Send still works after the shorter Start window", async () => {
+  const { relay, advance, owner } = await setup();
+  await relay.tick();
+  advance(601);
+  await relay.tick();
+  relay.submit(talk, free);
+  expect((await owner("tap", { ...tap, action: "send" })).status).toBe(200);
+});
 test("sending alone requires the owner command window", async () => {
   const { relay, advance, owner } = await setup();
+  await relay.tick();
   advance(3601);
   await relay.tick();
   relay.submit(talk, free);
   const r = await owner("tap", { ...tap, action: "send" });
   expect(r.status).toBe(403);
   expect(await r.json()).toEqual({ error: "step_up" });
+  expect(relay.status(talk)).toEqual({ state: "waiting" });
   expect((await owner("tap", { ...tap, action: "drop" })).status).toBe(200);
   expect((await owner("stop")).status).toBe(200);
   await relay.idle();
@@ -899,7 +913,7 @@ test.each(["invalid URL", "missing keys", "wrong mode"])("bad setup keeps servin
   const config = loadConfig({ MORNDO_RELAY_URL: url });
   const log = vi.spyOn(process.stderr, "write").mockReturnValue(true);
   hub = await startInProcessHub({
-    relayUrl: config.relayUrl,
+    relayUrl: config.relayUrl ?? null,
     seed: (dir) => {
       if (reason === "wrong mode") {
         relayKeys(dir, true);
@@ -910,7 +924,15 @@ test.each(["invalid URL", "missing keys", "wrong mode"])("bad setup keeps servin
   expect((await fetch(hub.base + "/api/health")).ok).toBe(true);
   const messages = log.mock.calls.map((c) => String(c[0])).filter((s) => /relay/i.test(s));
   expect(messages).toHaveLength(1);
+  expect(messages[0]).toContain(
+    { "invalid URL": "invalid URL", "missing keys": "missing keys", "wrong mode": "mode 600" }[
+      reason as "invalid URL" | "missing keys" | "wrong mode"
+    ],
+  );
   expect(messages[0]).not.toMatch(/private.example|\//);
+  const view = await fetch(hub.base + "/api/relay", { headers: { cookie: "__Host-morndo=" + (await hub.cookie()) } });
+  expect(view.status).toBe(503);
+  expect(await view.json()).toEqual({ error: "relay_setup" });
   for (const path of ["/api/relay/stop", "/api/agent/relay/stop"]) {
     const r = await hub.post(path, {});
     expect(r.status).toBe(503);
@@ -1020,7 +1042,7 @@ test("console token rotation leaves the running lease and read intact", async ()
   const { relay } = await setup();
   await relay.tick();
   relayKeys(hub.dir, true);
-  const token = openRelay(hub.store.db, hub.dir, "https://relay.example").rotate();
+  const token = rotateRelayToken(hub.store, () => randomBytes(16).toString("base64url"));
   expect(relay.accepts(token)).toBe(true);
   expect(relay.may(talk, "fetch")).toBe(true);
   expect(relay.view().renew).toBe(now + 60);

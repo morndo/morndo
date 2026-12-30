@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // morndo: the principal's hub. `serve` runs it; `pair`, `devices`, `revoke`, `audit` are the console (the trust root).
-import { createPublicKey } from "node:crypto";
-import { openRelay, relayKeys, relayUrl, runRelay } from "./adapters/relay.ts";
+import { createPublicKey, randomBytes } from "node:crypto";
+import { rotateRelayToken, relayKeys, relayUrl } from "./adapters/relay.ts";
 import QRCode from "qrcode";
 import { CONVERSATION_CAP, MORNDO_REPO, formatFingerprint, isDecisionAnswered, watchedKeys, type AccessPolicy } from "@morndo/domain";
 import { DEFAULT_PUSH_CONTACT, engineSessionsOk, fleetSocketOk, isPushContact, loadConfig, morndoRepoOk, standInNotice } from "./config.ts";
@@ -187,6 +187,7 @@ if (process.argv[2] === "relay") {
     await exitAfterOutput(2);
   }
   try {
+    if (config.relayUrl) relayUrl(config.relayUrl);
     if (cmd === "stop") {
       const token = process.env.MORNDO_AGENT_TOKEN;
       if (!token) throw new Error();
@@ -206,7 +207,7 @@ if (process.argv[2] === "relay") {
     } else {
       const dbStore = openStore(config.dataDir);
       try {
-        const token = openRelay(dbStore.db, config.dataDir, config.relayUrl!).rotate();
+        const token = rotateRelayToken(dbStore, () => randomBytes(16).toString("base64url"));
         process.stdout.write(token+"\n");
       } finally { dbStore.close(); }
     }
@@ -628,10 +629,8 @@ switch (cmd) {
     });
     shutdown.onStop(() => transcription.close());
     void transcription.start().then(() => {}, e => log.warn("transcription: probe failed", e));
-    const relay = config.relayUrl ? openRelay(store.db, config.dataDir, config.relayUrl) : null;
-    if (relay) shutdown.onStop(runRelay(relay));
     const http = startHttp({
-      relay, relayAgents: agents,
+      relayAgents: agents,
       deferBriefSchedule: true,
       config, identity, access, observation, steering, escalations, remote, store, files, inbox, reading, presence,
       push: { publicKey: vapid.publicKey, notifications }, engines, connections, board: { service: board, agents, proof }, usage, jobs, queue, alerts,

@@ -104,13 +104,16 @@ const description =
   /\b(?:buyers?|kaufer|ausverkauft|anzahl|bestellnummer|zahlungsmethoden|wireless|facebook|notebook|\w*bucher|subscription (?:price|cost)|checkout slow|the transfer cost|of the book|das buch geschrieben|kostete die uberweisung|was kostet das abo|the order of|the payment method|die zahlungsmethode)\b/g;
 const addressToAgent = /\b(?:you|your|du|euch|dich|ihr|dir|bitte|please|then|dann|now|jetzt)\b/;
 function directive(clause: string) {
+  // A descriptive question cannot excuse an instruction following it.
+  if (/^(?:(?:what|how) about|(?:was ist|wie ware es) mit)\b/.test(clause.trim()) && /[.!?;:\n].*\S/s.test(clause))
+    return true;
   let words = clause.replace(/[^a-z]+/g, " ").trim();
   if (!addressToAgent.test(words)) {
     const about = /^(?:what|which|who|when|where|why|how|was|wer|wie|wann|wo|welche[a-z]*|warum)\b/.test(words);
     if (about) {
       words = words.replace(/^(?:which|what) book\b/, "which title");
       words = words.replace(
-        /\b(?:about (?:the |their )?|uber (?:das |die |den )?|zum |zur )(?:payment|order|subscription|purchase|booking|zahlung|bestellung|abo|kauf|buchung)\b/,
+        /\b(?:about (?:the |their )?|uber (?:das |die |den )?|zum |zur )(?:payment|order|subscription|purchase|booking|zahlung|bestellung|abo|kauf|buchung)$/,
         " ",
       );
     }
@@ -139,6 +142,7 @@ function directive(clause: string) {
 
 export function moneyReason(text: string) {
   const folded = fold(text);
+  if (/(?![a-z])\p{L}/u.test(folded)) return "asks_for_money";
   // Check both the joined spelling and each sentence. Punctuation can
   // separate two instructions or split a single word.
   if (directive(folded) || folded.split(/[.!?;:\n]/).some(directive)) return "asks_for_money";

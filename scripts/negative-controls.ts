@@ -63,7 +63,7 @@ export const CONTROLS: Control[] = [
   { id: "relay-money-sign", task: "relay", file: "apps/hub/src/application/relay.ts",
     find: "moneyReason(text)", replace: "undefined", run: ["apps/hub/test/relay.test.ts"] },
   { id: "relay-shorter-history", task: "relay", file: "apps/hub/src/application/relay.ts",
-    find: "c.recover && natural(data.highest)", replace: "false && natural(data.highest)", run: ["apps/hub/test/relay.test.ts"] },
+    find: "c.mark = zero;", replace: "c.mark = saved.mark;", run: ["apps/hub/test/relay.test.ts"] },
 
   // ---- Task 1: the protocol (01-foundation.md, Steps 7 and 10)
   { id: "t1-worker-id-leading-zeros", task: "1", file: "packages/protocol/src/worker-id.ts",

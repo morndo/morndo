@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import ChevronLeft from "@lucide/svelte/icons/chevron-left";
   import { api, ApiError } from "$lib/api.ts";
-  import { stepUp } from "$lib/stepup.ts";
+  import { stepUp, withStepUp } from "$lib/stepup.ts";
 
   type Entry<T> = { time: number; body?: T; fetched?: number; unreadable?: boolean };
   type Pending = {
@@ -22,6 +22,7 @@
 
   let data = $state.raw<View | null>(null);
   let failed = $state(false);
+  let setupError = $state(false);
   let busy = $state(false);
   let stopping = $state(false);
   let notice = $state("");
@@ -39,8 +40,8 @@
   const result = (t: Talk) => {
     if (t.answer?.unreadable || t.report?.unreadable || t.question?.unreadable) return "Unreadable";
     if (t.answer) return t.useful === undefined ? "Answered" : t.useful ? "Useful" : "Not useful";
-    if (t.pending?.state === "dropped") return "Dropped";
     if (t.question) return t.question.fetched ? "Fetched" : "Sent";
+    if (t.pending?.state === "dropped") return "Dropped";
     return t.closed ? "Closed" : "Report only";
   };
   function sentence(v: View) {
@@ -59,10 +60,12 @@
       if (next.running || next.stop !== data?.stop || !next.confirmed) clearFile();
       data = next;
       failed = false;
+      setupError = false;
     } catch (e) {
       if (id !== generation) return;
       failed = true;
-      if (e instanceof ApiError && [401,403,404].includes(e.status)) {
+      setupError = e instanceof ApiError && e.code === "relay_setup";
+      if (setupError || (e instanceof ApiError && [401,403,404].includes(e.status))) {
         data = null;
         clearFile();
       }
@@ -102,7 +105,13 @@
         clearFile();
         file = URL.createObjectURL(new Blob([JSON.stringify(envelope)], {type:"application/json"}));
       } else {
-        await api.post("/api/relay/"+op,body);
+        const post = () => {
+          if (id !== generation) throw new Error("Page changed");
+          return api.post("/api/relay/"+op,body);
+        };
+        if (op === "tap" && "action" in body && body.action === "send") {
+          await withStepUp(post, () => {});
+        } else await post();
       }
       if (id === generation) notice = message;
     } catch (e) {
@@ -210,7 +219,7 @@
     {#if notice}<p role="status">{notice}</p>{/if}
     {#if !v.running && (v.ready || v.since)}
       <div class="instructions">
-        {#if v.since}<p>Stopped {time(v.since)} by {v.by === "owner" ? "the owner" : v.by === "manager" ? "the manager" : "Relay"}.</p>{/if}
+        {#if v.since}<p>Stopped {time(v.since)} by {v.by === "owner" ? "the owner" : v.by === "manager" ? "the manager" : v.by === "Morndo" ? "Morndo" : "Relay"}.</p>{/if}
         {#if v.confirmed}<p>Confirmed by Relay · stop {v.stop}</p>
         {:else}
           <p>Waiting for Relay to confirm stop {v.stop}.</p>
@@ -220,7 +229,7 @@
         {#if v.old}<p>Stop everything to secure the restored copy. Replace both agent keys before resuming the schedules.</p>{/if}
         <p>Pause both schedules in Grok, for the report and the answer. In Grok settings, open Connectors and remove Relay.</p>
         <p>Grok can keep any question it already fetched.</p>
-        {#each v.talks.filter(t => t.question?.fetched) as seen}
+        {#each v.talks.filter(t => t.question?.fetched && !t.answer) as seen}
           <p>{seen.talk} · Fetched {time(seen.question!.fetched!)}</p>
           <section aria-label="Question fetched by Grok">
             <h3>From Asker</h3>
@@ -262,6 +271,8 @@
         {/each}
       </div>
     {/if}
+  {:else if setupError}
+    <p role="alert">Relay is not set up.</p>
   {:else if failed}
     <p role="alert">Relay is unavailable. Sign in as the owner and check the connection.</p>
     <button class="btn quiet" onclick={refresh}>Try again</button>

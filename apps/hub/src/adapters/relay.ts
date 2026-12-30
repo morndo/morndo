@@ -1,9 +1,10 @@
 import { createPrivateKey, generateKeyPairSync, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdirSync, existsSync, readFileSync, writeFileSync, lstatSync } from "node:fs";
 import { join } from "node:path";
-import type Database from "better-sqlite3";
+import type { Store } from "./store.ts";
 import {
   Relay,
+  rotateToken,
   initial,
   type Talk,
   type Control,
@@ -83,22 +84,54 @@ export function relayRequest(base: string, send = fetch): Request {
   };
 }
 
-export function relayStore(db: Database.Database): RelayStore {
+type RelayDatabase = Pick<Store, "db" | "seals">;
+export function relayStore({ db, seals }: RelayDatabase): RelayStore {
+  const context = (talk: string) => ({ table: "relay_questions", row: talk, column: "data" });
+  function loadControl() {
+    const saved = db.prepare("SELECT data FROM relay_control").pluck().get() as string | undefined;
+    const control: Control = saved ? { ...initial(), ...JSON.parse(saved) } : initial();
+    return { saved, control };
+  }
+  function saveControl(saved: string | undefined, control: Control) {
+    const next = JSON.stringify(control);
+    if (next !== saved) db.prepare("INSERT OR REPLACE INTO relay_control VALUES(1,?)").run(next);
+  }
+  // An update hold permits a stop receipt without touching history or counters.
+  const update = db.transaction((fn: (c: Control) => void) => {
+    const { saved, control } = loadControl();
+    fn(control);
+    saveControl(saved, control);
+  });
   const put = db.prepare("INSERT OR REPLACE INTO relay_questions VALUES(?,?)");
   const charge = db.prepare(
     "INSERT OR IGNORE INTO relay_calls SELECT ?,? WHERE (SELECT count(*) FROM relay_calls WHERE day=?)<2",
   );
   // Each decision and each read page sees the latest stop, including writes by the console.
   const change = db.transaction(<T>(now: number, fn: (h: Home) => T) => {
-    const saved = db.prepare("SELECT data FROM relay_control").pluck().get() as string | undefined;
-    const control: Control = saved ? JSON.parse(saved) : initial();
+    const { saved, control } = loadControl();
     const talks = new Map<string, Talk>();
-    const all = db.prepare("SELECT data FROM relay_questions ORDER BY talk").pluck().all() as string[];
-    for (const data of all) {
-      const t: Talk = JSON.parse(data);
+    const previous = new Map<string, string>();
+    const damaged = new Set<string>();
+    const all = db.prepare("SELECT talk,data FROM relay_questions ORDER BY talk").all() as {
+      talk: string;
+      data: string;
+    }[];
+    for (const { talk, data } of all) {
+      let t: Talk;
+      try {
+        const plain = seals.open(data, context(talk));
+        t = JSON.parse(plain);
+        if (t.talk !== talk) throw new Error("Wrong talk");
+        previous.set(talk, plain);
+      } catch {
+        // Preserve the damaged envelope for a key restore. Never sign from it.
+        damaged.add(talk);
+        talks.set(talk, { talk, closed: true, report: { time: 0, unreadable: true } });
+        continue;
+      }
       const newest = Math.max(t.report?.time ?? 0, t.question?.time ?? 0, t.answer?.time ?? 0);
-      if (newest < now - 90 * 86400) db.prepare("DELETE FROM relay_questions WHERE talk=?").run(t.talk);
-      else talks.set(t.talk, t);
+      if (newest < now - 90 * 86400) db.prepare("DELETE FROM relay_questions WHERE talk=?").run(talk);
+      else talks.set(talk, t);
     }
     const result = fn({
       control,
@@ -108,16 +141,16 @@ export function relayStore(db: Database.Database): RelayStore {
     db.prepare("DELETE FROM relay_calls WHERE day < ?").run(
       new Date((now - 90 * 86400) * 1000).toISOString().slice(0, 10),
     );
-    const next = JSON.stringify(control);
-    if (next !== saved) db.prepare("INSERT OR REPLACE INTO relay_control VALUES(1,?)").run(next);
-    const previous = new Set(all);
+    saveControl(saved, control);
     for (const t of talks.values()) {
       const data = JSON.stringify(t);
-      if (!previous.has(data)) put.run(t.talk, data);
+      if (!damaged.has(t.talk) && previous.get(t.talk) !== data) put.run(t.talk, seals.seal(data, context(t.talk)));
     }
     return result;
   });
   return {
+    control: () => loadControl().control,
+    update: (fn) => update.immediate(fn),
     change: <T>(now: number, fn: (h: Home) => T) => change.immediate(now, fn) as T,
     rotate: (hash) => {
       db.prepare("INSERT OR REPLACE INTO relay_token VALUES(1,?)").run(hash);
@@ -128,9 +161,32 @@ export function relayStore(db: Database.Database): RelayStore {
     },
   };
 }
-export function openRelay(db: Database.Database, dir: string, url: string) {
+export function rotateRelayToken(store: RelayDatabase, nonce: () => string) {
+  return rotateToken(relayStore(store), nonce);
+}
+
+export function configuredRelay(store: RelayDatabase, dir: string, input: string, warn: (message: string) => void) {
+  let url: string;
+  try {
+    url = relayUrl(input);
+  } catch {
+    warn("Relay setup failed: invalid URL");
+    return null;
+  }
+  try {
+    return openRelay(store, dir, url);
+  } catch (error) {
+    // All diagnoses are static because filesystem errors can echo paths and values.
+    let reason = "invalid keys";
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") reason = "missing keys";
+    if (error instanceof Error && error.message === "Relay needs mode 600") reason = "key permissions require mode 600";
+    warn("Relay setup failed: " + reason);
+    return null;
+  }
+}
+function openRelay(store: RelayDatabase, dir: string, url: string) {
   return new Relay(
-    relayStore(db),
+    relayStore(store),
     relayKeys(dir),
     relayRequest(url),
     () => Math.floor(Date.now() / 1000),

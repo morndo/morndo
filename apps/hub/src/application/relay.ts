@@ -29,6 +29,8 @@ export type Control = {
   last: number;
   lease: number;
   renew: number;
+  granted: number;
+  probe: boolean;
   ready: boolean;
   starting: number;
 };
@@ -47,6 +49,8 @@ export function initial(): Control {
     last: 0,
     lease: 0,
     renew: 0,
+    granted: 0,
+    probe: false,
     ready: false,
     starting: 0,
   };
@@ -61,6 +65,7 @@ type Pending = {
   state: "waiting" | "approved" | "dropped";
   reason?: string;
   approval?: Envelope;
+  signed?: boolean;
 };
 type Entry<T> = { time: number; body?: T; hash?: string; fetched?: number; unreadable?: boolean };
 export type Talk = {
@@ -79,6 +84,8 @@ export type Home = {
   charge: (talk: string) => boolean;
 };
 export interface RelayStore {
+  control(): Control;
+  update(fn: (control: Control) => void): void;
   change<T>(now: number, fn: (h: Home) => T): T;
   rotate(hash: string): void;
   accepts(hash: string): boolean;
@@ -101,6 +108,9 @@ function slot(talk: string) {
   return { opens, report: opens + 3600, question: opens + 12600, end: opens + 14400 };
 }
 function live(c: Control, now: number) {
+  return fresh(c, now) && c.granted > now;
+}
+function fresh(c: Control, now: number) {
   return c.running && !c.old && !c.recover && c.last > 0 && now >= c.last && now - c.last < 30;
 }
 function drop(h: Home, reason: string) {
@@ -116,7 +126,8 @@ function drop(h: Home, reason: string) {
 function record(v: unknown): asserts v is Record<string, unknown> {
   check(v && typeof v === "object" && !Array.isArray(v));
 }
-function decodeRow(h: Home, r: Row) {
+function decodeRow(h: Home, r: Row, now: number) {
+  if (r.time > now + 30 && r.event !== "message") return;
   if (r.event === "closed" && r.reason === "asker" && typeof r.talk === "string" && talkId(r.talk)) {
     const t = h.talks.get(r.talk);
     if (t) t.closed = true;
@@ -138,7 +149,8 @@ function decodeRow(h: Home, r: Row) {
     return;
   }
   h.talks.set(talk, t);
-  t[kind] = { time: r.time, unreadable: true };
+  t[kind] = { time: Math.min(now, r.time), unreadable: true };
+  check(r.time <= now + 30);
   check(r.kind === kind && r.from === (kind === "question" ? "asker" : "grok"));
   const window = slot(talk);
   check(r.time >= window.opens && r.time < window.end);
@@ -154,7 +166,9 @@ function decodeRow(h: Home, r: Row) {
     const { text, ...form } = b;
     const m = question(b.class === "list" ? form : b, t.report.body.posts.length);
     check(m.body.text === text && m.hash === r.hash);
-    if (t.pending) check(t.pending.state === "approved" && JSON.stringify(t.pending.form) === JSON.stringify(m.body));
+    // Revoking delivery cannot undo a signature already used by the asker.
+    const q = t.pending;
+    check(q?.signed && q.report === t.report.hash && JSON.stringify(q.form) === JSON.stringify(m.body));
     t.question = { time: r.time, body: m.body, hash: m.hash };
   } else {
     const m = answer(r.body);
@@ -183,11 +197,10 @@ function page(h: Home, data: Record<string, unknown>, now: number, quarantine: b
         raw.row > cursor &&
         raw.row <= data.highest &&
         natural(raw.time) &&
-        raw.time <= now + 30 &&
         typeof raw.mark === "string",
     );
     encoded(raw.mark, 16);
-    if (raw.event === "stopped" && natural(raw.stop)) check(raw.stop <= data.stop);
+    if (raw.time <= now + 30 && raw.event === "stopped" && natural(raw.stop)) check(raw.stop <= data.stop);
     rows.push({ ...raw, row: raw.row, time: raw.time, mark: raw.mark });
     cursor = raw.row;
   }
@@ -197,7 +210,7 @@ function page(h: Home, data: Record<string, unknown>, now: number, quarantine: b
       if (r.time < now - 90 * 86400) continue;
       // A bad body consumes its row, never its successor.
       try {
-        decodeRow(h, r);
+        decodeRow(h, r, now);
       } catch {
         /* retain the unreadable entry */
       }
@@ -210,7 +223,39 @@ function page(h: Home, data: Record<string, unknown>, now: number, quarantine: b
   return { stop: data.stop, open: data.state === "open", more: cursor < data.highest };
 }
 
+export function rotateToken(store: RelayStore, nonce: () => string) {
+  const token = nonce() + nonce();
+  store.rotate(sha(token));
+  return token;
+}
+
+function fence(h: Home, by: string, now: number) {
+  const c = h.control;
+  check(c.stop < Number.MAX_SAFE_INTEGER);
+  c.stop++;
+  c.probe = false;
+  c.granted = 0;
+  c.running = false;
+  c.since = now;
+  c.by = by;
+  c.confirmed = false;
+  c.pendingStop = true;
+  c.old ||= c.recover;
+  c.recover = false;
+  c.starting = 0;
+  c.last = 0;
+  drop(h, "stopped");
+}
+
 export class Relay {
+  private held = () => false;
+  private begin: () => () => void = () => () => {};
+  private first = true;
+  attach(held: () => boolean, begin: () => () => void) {
+    this.held = held;
+    this.begin = begin;
+  }
+
   private store: RelayStore;
   private keys: { work: KeyObject; stop: KeyObject };
   private request: Request;
@@ -229,10 +274,6 @@ export class Relay {
     this.request = request;
     this.now = now;
     this.nonce = nonce;
-    this.change((h) => {
-      h.control.last = 0;
-      h.control.renew = 0;
-    });
   }
   private change<T>(fn: (h: Home, now: number) => T) {
     const now = this.now();
@@ -249,9 +290,7 @@ export class Relay {
     });
   }
   rotate() {
-    const token = this.nonce() + this.nonce();
-    this.store.rotate(sha(token));
-    return token;
+    return rotateToken(this.store, this.nonce);
   }
   accepts(token: string) {
     return !!token && this.store.accepts(sha(token));
@@ -271,7 +310,7 @@ export class Relay {
           const { pending, ...rest } = t;
           return {
             ...rest,
-            ...(pending
+            ...(pending && !t.question
               ? {
                   pending: {
                     state: pending.state,
@@ -292,7 +331,8 @@ export class Relay {
   may(talk: string, step: string) {
     return this.change((h, now) => {
       const w = slot(talk);
-      if (!live(h.control, now) || now < w.opens || now >= w.end || h.talks.get(talk)?.closed) return false;
+      if (this.first || !live(h.control, now) || now < w.opens || now >= w.end || h.talks.get(talk)?.closed)
+        return false;
       if (step === "call") {
         const t = h.talks.get(talk);
         return (
@@ -393,6 +433,7 @@ export class Relay {
         },
         this.keys.work,
       );
+      q.signed = true;
       q.state = "approved";
     });
   }
@@ -405,18 +446,7 @@ export class Relay {
   }
   stop(by: string) {
     this.change((h, now) => {
-      const c = h.control;
-      check(c.stop < Number.MAX_SAFE_INTEGER);
-      c.stop++;
-      c.running = false;
-      c.since = now;
-      c.by = by;
-      c.confirmed = false;
-      c.pendingStop = true;
-      c.recover = false;
-      c.starting = 0;
-      c.last = 0;
-      drop(h, "stopped");
+      fence(h, by, now);
     });
   }
   start(stop: unknown) {
@@ -432,14 +462,18 @@ export class Relay {
     return this.active ?? Promise.resolve();
   }
   tick() {
-    this.active ??= this.poll()
+    if (this.active) return this.active;
+    const finish = this.begin();
+    this.active = this.poll()
       .catch(() => {
-        this.change((h) => {
-          h.control.last = 0;
-        });
+        if (!this.held())
+          this.store.update((c) => {
+            c.last = 0;
+          });
       })
       .finally(() => {
         this.active = null;
+        finish();
       });
     return this.active;
   }
@@ -449,31 +483,44 @@ export class Relay {
     record(result);
     return result;
   }
+  private async deliverStop(saved: Control) {
+    const r = await this.post("stop", { stop: saved.stop, issued: this.now() });
+    const number = r.stop;
+    check(typeof r.changed === "boolean" && natural(number) && number < Number.MAX_SAFE_INTEGER);
+    this.store.update((c) => {
+      if (!c.pendingStop || c.stop !== saved.stop) return;
+      if (r.changed === true && number === saved.stop) {
+        c.confirmed = true;
+        c.pendingStop = false;
+        c.last = 0;
+      } else {
+        // Equal numbers can refer to an open machine, including after a lost reply.
+        c.stop = Math.max(c.stop, number) + 1;
+      }
+    });
+  }
   private async poll() {
-    const saved = this.change((h) => h.control);
-    if (saved.pendingStop) {
-      const r = await this.post("stop", { stop: saved.stop, issued: this.now() });
-      check(
-        typeof r.changed === "boolean" && natural(r.stop) && r.stop >= saved.stop && r.stop < Number.MAX_SAFE_INTEGER,
-      );
-      this.change(({ control: c }) => {
-        if (c.stop !== saved.stop) return;
-        if (r.stop === saved.stop) {
-          c.confirmed = true;
-          c.pendingStop = false;
-          c.last = 0;
-        } else if (natural(r.stop) && r.stop < Number.MAX_SAFE_INTEGER) c.stop = r.stop + 1;
+    const saved = this.store.control();
+    if (saved.pendingStop) return this.deliverStop(saved);
+    if (this.held()) return;
+    if (this.first) {
+      this.store.update((c) => {
+        c.last = 0;
+        c.renew = 0;
+        c.granted = 0;
       });
-      return;
+      this.first = false;
     }
+    if (saved.probe) return this.lease(saved);
     const data = await this.post("read", { after: saved.cursor, issued: this.now(), nonce: this.nonce() });
+    if (this.held()) return;
     check(Object.hasOwn(data, "after_mark"));
     if (data.after_mark !== null) {
       check(typeof data.after_mark === "string");
       encoded(data.after_mark, 16);
     }
     const mismatch = data.after_mark !== saved.mark;
-    if (saved.old && !saved.recover) {
+    if (saved.old) {
       // Only the number is needed to fence off the restored database.
       check(natural(data.stop) && data.stop > 0 && (data.state === "open" || data.state === "closed"));
       this.change(({ control: c }, now) => {
@@ -485,7 +532,10 @@ export class Relay {
         }
         c.ready = true;
         c.last = now;
-        if (c.confirmed && c.starting && data.state === "open" && data.stop === saved.stop) {
+        if (c.confirmed && c.starting && c.starting >= now && data.state === "open" && data.stop === saved.stop) {
+          // A replacement may have an unrelated row at our old number.
+          c.cursor = 0;
+          c.mark = zero;
           c.recover = true;
           c.old = false;
           c.running = true;
@@ -497,8 +547,8 @@ export class Relay {
       });
       return;
     }
-    if (mismatch && !saved.recover) {
-      // A single saved-cursor lease is the protocol's rollback probe.
+    if (mismatch) {
+      // Persist the rollback probe before sending it.
       // No response field from this page can authorize a step or advance history.
       this.change((h) => {
         const c = h.control;
@@ -506,44 +556,34 @@ export class Relay {
         drop(h, "old_state");
         c.last = 0;
         c.old = true;
+        c.probe = saved.running && !saved.recover;
+        c.recover = false;
+        c.granted = 0;
         c.since = this.now();
         c.by = "Relay";
         c.running = false;
         c.confirmed = false;
         c.starting = 0;
       });
-      if (saved.running) await this.lease(saved);
+      if (saved.running && !saved.recover) await this.lease(saved);
       return;
     }
     const renew = this.change((h, now) => {
       const c = h.control;
       if (c.stop !== saved.stop || c.pendingStop) return;
-      // Do not commit any rows from a replay with a stale stop, even if its mark matches.
-      if (!c.old && natural(data.stop) && data.stop < c.stop) {
-        c.last = 0;
+      if (
+        natural(data.stop) &&
+        data.state === "open" &&
+        (data.stop !== c.stop || (!c.running && (!c.starting || c.starting < now)))
+      ) {
+        check(data.stop < Number.MAX_SAFE_INTEGER);
+        c.ready = true;
+        c.stop = Math.max(c.stop, data.stop);
+        if (natural(data.lease_end)) c.lease = Math.max(c.lease, Math.min(now + 150, data.lease_end));
+        fence(h, "Morndo", now);
         return;
       }
-      if (!c.old && natural(data.stop) && c.ready && data.stop !== c.stop && data.state === "open") {
-        // Remember the high-water mark but never grant access to an unexpected start.
-        if (data.stop > c.stop) {
-          c.stop = data.stop;
-          c.running = false;
-          c.by = "Relay";
-          c.since = now;
-          c.confirmed = false;
-          c.starting = 0;
-          drop(h, "stopped");
-        }
-        c.last = 0;
-        return;
-      }
-      // Only after the signed stop and local restart can a replacement
-      // prove shorter than our saved history. Discard this reply and
-      // keep quarantine across the rewind, restarts and every catch-up page.
-      if (c.recover && natural(data.highest) && data.highest < c.cursor) {
-        check(data.state === "open" && data.stop === c.stop && data.after_mark === null);
-        c.cursor = 0;
-        c.mark = zero;
+      if (natural(data.stop) && data.stop < c.stop) {
         c.last = 0;
         return;
       }
@@ -553,7 +593,7 @@ export class Relay {
       if (!c.ready) {
         c.ready = true;
         c.stop = stop;
-        c.running = open;
+        c.running = false;
         c.confirmed = !open;
       }
 
@@ -565,6 +605,7 @@ export class Relay {
           c.starting = 0;
         }
         c.running = false;
+        c.granted = 0;
         c.stop = stop;
         c.confirmed = !open;
       } else if (c.starting && stop === c.stop) {
@@ -578,37 +619,43 @@ export class Relay {
         c.renew = 0;
       }
       c.last = more ? 0 : now;
-      if (live(c, now) && now >= c.renew) return c;
+      if (fresh(c, now) && now >= c.renew) return c;
     });
-    if (renew) await this.lease(renew);
+    if (renew && !this.held()) await this.lease(renew);
   }
   private async lease(saved: Control) {
     const issued = this.now(),
       until = issued + 120;
+    if (this.held()) return;
     const send = this.change(({ control: c }) => {
-      if ((!c.running && !(c.old && saved.running)) || c.stop !== saved.stop || c.pendingStop) return false;
+      if (c.stop !== saved.stop || c.pendingStop || !(c.probe || fresh(c, issued))) return false;
       c.lease = Math.max(c.lease, until);
-      c.renew = issued + 60;
+      // A timeout may still have extended the peer's deadline. It cannot
+      // postpone our retry or extend a permission at home.
+      c.renew = 0;
       return true;
     });
     if (!send) return;
     const r = await this.post("lease", { stop: saved.stop, seen: saved.cursor, mark: saved.mark, issued, until });
-    if (r.error === "old_state") {
-      this.change((h) => {
-        if (h.control.stop !== saved.stop) return;
-        h.control.since = issued;
-        h.control.by = "Relay";
-        h.control.confirmed = false;
-        h.control.old = true;
-        h.control.running = false;
-        h.control.last = 0;
+    if (this.held()) return;
+    this.change((h) => {
+      const c = h.control;
+      if (c.stop !== saved.stop || c.pendingStop) return;
+      check(r.error === "old_state" || r.lease_end === until);
+      c.probe = false;
+      if (r.error === "old_state") {
+        c.since = issued;
+        c.by = "Relay";
+        c.confirmed = false;
+        c.old = true;
+        c.running = false;
+        c.last = 0;
+        c.granted = 0;
         drop(h, "old_state");
-      });
-    } else if (r.lease_end !== until) {
-      this.change((h) => {
-        h.control.renew = 0;
-      });
-      check(false);
-    }
+      } else if (c.running) {
+        c.renew = issued + 60;
+        c.granted = until;
+      }
+    });
   }
 }

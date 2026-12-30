@@ -2,7 +2,6 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { MORNDO_REPO, REPO_NAME, DECISION_SETTLE_MS, WORKER_ASK_GRACE_MS, type ProofMode } from "@morndo/domain";
 
-import { relayUrl } from "./adapters/relay.ts";
 export type Config = {
   relayUrl?: string | null;
   dataDir: string;
@@ -198,7 +197,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): LoadedConfig {
     proofRepos: proofReposOf(env),
     blockGate: blockGateOf(env),
     githubTokenFile: tokenFileOf(env),
-    relayUrl: env.MORNDO_RELAY_URL ? relayUrl(env.MORNDO_RELAY_URL) : null,
+    relayUrl: env.MORNDO_RELAY_URL || null,
     forgeUrl: forgeUrlChecked(env),
   };
 }

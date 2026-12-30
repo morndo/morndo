@@ -87,6 +87,7 @@ import {
   decode, isSessionLaneId, isWorkerOrLegacyId, parseBody, parseSessionLaneId, type CommandKind, type FrameOf, type Output, type Schema,
 } from "@morndo/protocol";
 import { log } from "./log.ts";
+import { configuredRelay, runRelay } from "./relay.ts";
 import { SCHEMA_VERSION } from "./migrations.ts";
 import { redactFeed, redactResponse } from "./view-redact.ts";
 import { RateLimiter, takeAll, type BucketConfig, type Taken } from "./rate-limit.ts";
@@ -379,10 +380,17 @@ export function startHttp(p: {
   watch.start();
   let draining = false;
   const heldNow = () => watch.held || draining;
+  const configured = !!config.relayUrl || !!p.relay;
+  const relay = p.relay ?? (config.relayUrl
+    ? configuredRelay(p.store, config.dataDir, config.relayUrl, message => log.warn(message))
+    : null);
+  relay?.attach(heldNow, () => flight.begin({ kind: "relay", id: "poll" }));
+  const stopRelay = relay && !p.relay ? runRelay(relay) : null;
   const schemaVersion = p.updates?.schema ?? SCHEMA_VERSION;
   // A write, other than a revocation, a narrowing or a sign-in, is refused while hold.json names the hub (RL9).
   const refusesWhenHeld = (method: string, path: string) => {
     if (method === "GET" || method === "HEAD" || method === "OPTIONS") return false;
+    if (path === "/api/relay/stop" || path === "/api/agent/relay/stop") return false;
     if (path.endsWith("/revoke") || path.endsWith("/narrow")) return false;
     if (path.startsWith("/api/cockpit/auth/link/") && path.endsWith("/cancel")) return false;
     // Every cockpit write is held: a command acts on nodes now, and an upload and a sign-in (the sheet's registration,
@@ -1036,7 +1044,6 @@ export function startHttp(p: {
     const method = req.method ?? "GET";
     if (path.startsWith("/api/agent/relay/")) {
 
-      const relay = p.relay;
       if (!relay || method !== "POST") return json(res, 404, { error: "not_found" });
       if (path === "/api/agent/relay/stop" && p.relayAgents) {
         const who = agentCaller(req, res, p.relayAgents, true);
@@ -1222,25 +1229,27 @@ export function startHttp(p: {
     }
 
     if (!a) return json(res, 401, { error: "signed_out" }, { "Set-Cookie": clearCookie });
-    if (p.relay && (path === "/api/relay" || path.startsWith("/api/relay/"))) {
+    if (relay && (path === "/api/relay" || path.startsWith("/api/relay/"))) {
       if (a.person !== OWNER_ID || req.headers.authorization) return json(res, 403, {error:"forbidden"});
-      if (method === "GET" && path === "/api/relay") return json(res, 200, p.relay.view(), {}, path);
+      if (method === "GET" && path === "/api/relay") return json(res, 200, relay.view(), {}, path);
       if (method !== "POST") return json(res, 404, {error:"not_found"});
       if (path !== "/api/relay/stop") limited(buckets.commands.take(a.endpoint.id));
       const body = await readJson(req, 2048);
       try {
         if (path === "/api/relay/stop") {
-          p.relay.stop("owner");
-          void p.relay.tick();
+          relay.stop("owner");
+          void relay.tick();
         } else if (path === "/api/relay/start") {
           if (!mayCommand(a.session, clock(), access.policy()) || clock() < a.session.verifiedAt ||
               clock() - a.session.verifiedAt >= CONTROL_FRESHNESS_MS)
             return json(res,403,{error:"step_up"});
-          return json(res, 200, p.relay.start(body.stop));
+          return json(res, 200, relay.start(body.stop));
         } else if (path === "/api/relay/tap") {
-          const error = p.relay.tap(body);
+          if (body.action === "send" && !mayCommand(a.session, clock(), access.policy()))
+            return json(res,403,{error:"step_up"});
+          const error = relay.tap(body);
           if (error) return json(res, 409, { error });
-        } else if (path === "/api/relay/rate" && typeof body.talk === "string") p.relay.rate(body.talk,body.useful);
+        } else if (path === "/api/relay/rate" && typeof body.talk === "string") relay.rate(body.talk,body.useful);
         else return json(res,404,{error:"not_found"});
         return json(res,200,{ok:true});
       } catch {
@@ -1264,7 +1273,7 @@ export function startHttp(p: {
         desktop: remote.desktop() !== null,
         // The links follow the probe, not merely whether MORNDO_ENGINES is set: a missing or too-old CLI hides them.
         engines: p.engines ? (await p.engines.ready().then(why => why === null, () => false)) : false,
-        relay: !!p.relay,
+        relay: configured,
         connections: p.connections != null,
         transcription: p.transcription ? p.transcription.me() : false,
         // The Updates screen (updates §8.2): this hub has it when it runs with a fleet. Said here so no page probes
@@ -1655,7 +1664,10 @@ export function startHttp(p: {
     let path = "";
     try {
       path = new URL(req.url ?? "/", "http://hub").pathname;
-      if (!p.relay && /^(?:\/relay|\/api\/(?:agent\/)?relay)(?:\/|$)/.test(path)) return json(res,404,{error:"not_found"});
+      if (!relay && /^(?:\/relay|\/api\/(?:agent\/)?relay)(?:\/|$)/.test(path)) {
+        if (!configured) return json(res, 404, { error: "not_found" });
+        if (path.startsWith("/api/")) return json(res, 503, { error: "relay_setup" });
+      }
       if (path === "/api/health" && (req.method === "GET" || req.method === "HEAD")) return health(req, res);
       // The agents' routes carry their own identity (a bearer token), and a lane on another node reaches the hub through
       // the proxy as a tagged device, with no identity header (ADR-0012 decision 4).
@@ -1676,8 +1688,10 @@ export function startHttp(p: {
         finally { end?.(); }
       }
       if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "method not allowed");
-      if (/^\/relay\/?$/.test(path) && (!p.relay || auth(req)?.person !== OWNER_ID))
-        return json(res, 403, { error: "forbidden" });
+      if (/^\/relay\/?$/.test(path)) {
+        const session = auth(req);
+        if (session && session.person !== OWNER_ID) return json(res, 403, { error: "forbidden" });
+      }
       await staticFile(req, res, path);
     } catch (e) {
       const status = e instanceof HttpError ? e.status : 500;
@@ -2638,6 +2652,8 @@ export function startHttp(p: {
     startBriefSchedule: () => { briefClockStarted = true; void tickBriefs(); },
     idle: (timeoutMs = 10_000) => { draining = true; return flight.idle(timeoutMs); },
     close: () => new Promise<void>(resolve => {
+      draining = true;
+      const stopped = stopRelay?.();
       watch.stop();
       stopCockpitRoster();
       stopManagerQueue?.();
@@ -2662,7 +2678,7 @@ export function startHttp(p: {
       relayConns.clear();
       for (const c of remoteConns) c.ws.terminate();
       sessionLanes?.stop();
-      wss.close(); relayWss.close(); remoteWss.close(); server.close(() => { void comments.close().then(resolve); });
+      wss.close(); relayWss.close(); remoteWss.close(); server.close(() => { void Promise.all([comments.close(), stopped]).then(() => resolve()); });
       // close() alone waits for a connection that hasn't sent its request yet (a browser's preconnect) until Node's
       // 60 s header timeout, so stopping the service hung a minute; at shutdown every connection goes
       // (https://nodejs.org/api/http.html#servercloseallconnections, Node 18.2+).
