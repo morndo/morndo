@@ -78,6 +78,7 @@ const CAPS = {
 
 // A control character (C0 or DEL, minus tab and newline): refused everywhere a string is read (§4.3). A newline is
 // prose and allowed in the multi-line fields; the one-line fields refuse it as one.
+const CONTROL_MESSAGE = "control characters, or a line break in a one-line field";
 const CONTROL = /[\u0000-\u0008\u000B\u000C\u000D-\u001F\u007F]/;
 // A block that opens where a list item's own content starts (up to three leading spaces still leave it one): an ATX
 // heading, a block quote, a code fence, a thematic break as the whole item, or a list marker — bullet or ordered —
@@ -133,7 +134,7 @@ class Lint {
     if (!isText(v)) { this.error("missing_section", where, `the section is missing; every section of the template is required`); return null; }
     if (blank(v)) { this.error("empty_section", where, `the section is empty; write it or drop it from the brief`); return null; }
     if (v.length > cap) { this.error("too_long", where, `${v.length} characters; the cap is ${cap}`); return null; }
-    if (CONTROL.test(v) || (!multiline && v.includes("\n"))) { this.error("control_char", where, "control characters, or a line break in a one-line field"); return null; }
+    if (CONTROL.test(v) || (!multiline && v.includes("\n"))) { this.error("control_char", where, CONTROL_MESSAGE); return null; }
     return v;
   }
 
@@ -237,6 +238,13 @@ function readBlocks(raw: unknown, lint: Lint, redact?: (words: string) => string
     if (!isObj(raw) || Object.keys(raw).some(k => k !== "value" && k !== "note")) {
       lint.error("bad_block", path, "give only a value and an optional note");
       return null;
+    }
+    for (const field of ["value", "note"]) {
+      const text = raw[field];
+      if (isText(text) && /[\u0085\u2028\u2029]/.test(text)) {
+        lint.error("control_char", path + "." + field, CONTROL_MESSAGE);
+        return null;
+      }
     }
     const value = lint.string(path + ".value", raw.value, 32);
     const note = raw.note === undefined ? undefined : lint.string(path + ".note", raw.note, 60);

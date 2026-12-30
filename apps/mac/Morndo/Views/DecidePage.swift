@@ -555,6 +555,7 @@ struct ComparisonFigure: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: figure.label(for: side)))
+        .accessibilityIdentifier("decision.figure.\(side.lowercased())")
     }
 }
 
