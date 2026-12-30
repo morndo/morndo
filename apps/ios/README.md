@@ -32,9 +32,11 @@ simulator. Set `MORNDO_IOS_DEVICE` to reuse a dedicated, shut-down
 device. Set `MORNDO_CALM_GATE` to run a host-specific load check before
 the scripts boot a simulator or invoke Xcode. The test script starts
 the interactive stand-in on loopback port 44271 and the plain hub
-projection on 44272. The capture script writes eleven
+projection on 44272. The capture script writes fourteen
 images to the external directory in `$shots` and fixes both clocks.
 Images 05 through 07 use the plain hub brief, a written-answer decision,
 and a filed comparison at Options compared.
+The 05-manager pair shows the design and plain threads. The third
+Manager capture focuses the field for the software keyboard.
 The 06-agents and 08-usage pairs use the design sample and the actual
 hub projections for a thin office (the files ending in -thin).

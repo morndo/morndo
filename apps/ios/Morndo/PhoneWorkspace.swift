@@ -5,6 +5,7 @@ final class PhoneWorkspace {
     let hub: any Hub
     let brief: BriefModel
     let sidebar: SidebarModel
+    let manager: PhoneManager
     let usage: UsageModel
     private(set) var office: Cockpit.WorkspaceView?
     var officeZone: TimeZone {
@@ -23,6 +24,8 @@ final class PhoneWorkspace {
         if brief.readFailure != nil { views.insert(.brief) }
         if sidebar.readFailure != nil { views.insert(.sidebar) }
         if usage.failure != nil { views.insert(.usage) }
+        if manager.failure != nil { views.insert(.manager) }
+        if manager.chat.readFailure != nil { views.insert(.thread) }
         if office == nil { views.insert(.workspace) }
         return views
     }
@@ -75,6 +78,7 @@ final class PhoneWorkspace {
         self.hub = hub
         brief = BriefModel(hub: hub)
         sidebar = SidebarModel(hub: hub)
+        manager = PhoneManager(hub: hub)
         usage = UsageModel(hub: hub)
     }
 
@@ -115,7 +119,10 @@ final class PhoneWorkspace {
     private func handle(_ signal: FeedSignal) async {
         switch signal {
         case .frame(let frame):
-            let views = FeedRouter.affected(by: frame)
+            var views = FeedRouter.affected(by: frame)
+            if case .event(let event) = frame, !PhoneManager.readsChat(event.body) {
+                views.remove(.thread)
+            }
             await refresh(views)
         case .unreadable:
             await refresh()
@@ -138,7 +145,7 @@ final class PhoneWorkspace {
     func refresh() async { await refresh(.all) }
 
     private func refresh(_ views: FeedRouter.Views) async {
-        let affected = views.intersection([.brief, .decision, .sidebar, .usage, .workspace])
+        let affected = views.intersection([.brief, .decision, .sidebar, .usage, .workspace, .manager, .thread])
         guard !affected.isEmpty else { return }
         pending.formUnion(affected)
         guard !refreshing else { return }
@@ -148,7 +155,9 @@ final class PhoneWorkspace {
             let batch = pending
             pending = []
             await withTaskGroup(of: Void.self) { group in
-                if batch.contains(.sidebar) { group.addTask { await self.sidebar.load() } }
+                if !batch.intersection([.sidebar, .manager, .thread]).isEmpty {
+                    group.addTask { await self.refreshManager(batch) }
+                }
                 if batch.contains(.usage) { group.addTask { await self.usage.load() } }
                 if batch.contains(.workspace) { group.addTask { await self.readOffice() } }
                 if !batch.intersection([.brief, .decision]).isEmpty {
@@ -156,6 +165,19 @@ final class PhoneWorkspace {
                 }
             }
         } while !pending.isEmpty && !needsForegroundRead
+    }
+
+    private func refreshManager(_ batch: FeedRouter.Views) async {
+        var reads = batch
+        if batch.contains(.sidebar) {
+            await sidebar.load()
+            if let sidebar = sidebar.view {
+                let wasWindow = manager.canWrite
+                manager.adopt(sidebar.manager)
+                if !wasWindow && manager.canWrite { reads.formUnion([.manager, .thread]) }
+            }
+        }
+        await manager.refresh(reads)
     }
 
     private func readOffice() async {

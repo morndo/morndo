@@ -80,6 +80,8 @@ capture() {
 
 # A new simulator shows a system notice over the first launch.
 for screen in 2 3 4 1; do capture "$screen"; done
+capture 15 05-manager
+capture 35 05-manager-keyboard
 capture 16 06-agents
 capture 18 08-usage
 
@@ -88,5 +90,6 @@ wait "$server_pid" || :
 server_pid=
 start_standin --plain
 for screen in 5 6 7; do capture "$screen"; done
+capture 25 05-manager-thin
 capture 26 06-agents-thin
 capture 28 08-usage-thin

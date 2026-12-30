@@ -6,6 +6,7 @@ import { briefView } from "../../hub/src/application/cockpit-views/brief.ts";
 import { decisionIdOf, watchDecisions } from "../../hub/src/application/cockpit-views/decisions.ts";
 import { filedComparison } from "./markdown-brief.mjs";
 import { cockpitLaneId } from "../../hub/src/application/cockpit-views/common.ts";
+import { managerView } from "../../hub/src/application/cockpit-views/manager.ts";
 import { sidebarView } from "../../hub/src/application/cockpit-views/sidebar.ts";
 import { accountViews } from "../../hub/src/application/cockpit-views/accounts.ts";
 
@@ -163,6 +164,7 @@ function plainFixture() {
 
 function thinPages() {
   const sidebar = sidebarView([
+    ["manager", "active", at],
     ["Labels", "active", at],
     ["Paper", "quiet", at],
     ["Envelopes", "quiet", "2026-12-29T21:15:00+01:00"],
@@ -206,7 +208,7 @@ function designSidebar(view) {
     const lane = { id, title, state, stateWord, doing, changedAt, leadName: "You", fresh: false };
     return { id, name, stateWord, icon: "pen", kind: "project", open: true, mark: null, lanes: [lane] };
   });
-  return { ...view, groups, managerLanes: [] };
+  return { ...view, groups, manager: { kind: "window", laneId: "paper" }, managerLanes: [] };
 }
 
 // The world's meters have already rolled over by capture day. Keep each
@@ -245,6 +247,29 @@ function designUsage() {
   };
 }
 
+function projectManager() {
+  const view = managerView([]);
+  if (!plain) view.since = [
+    "Website: the price page is ready.",
+    "Books: all December invoices match.",
+    "Nothing is stuck.",
+  ];
+  return view;
+}
+
+function seedManager(thread) {
+  const [question, answer, notes] = thread.messages;
+  const base = { label: null, attachment: null, threadCard: null, readBack: null, audience: { kind: "owner" } };
+  const sent = { ...question, ...base, at: "2026-12-30T09:38:00+01:00", text: "What is still open on the price page?" };
+  const reply = { ...answer, ...base, at: "2026-12-30T09:39:00+01:00",
+    text: "One thing: your OK. The test is finished and the brief is written.\n\nSite builder leads it. Without your answer by 18:00 nothing changes." };
+  const messages = plain ? [
+    { ...notes, ...base, at },
+    { ...sent, at, text: "Check the labels.", delivery: { state: "uncertain", at: null, reason: null, echoId: null } },
+  ] : [sent, reply];
+  return { ...thread, messages, scope: "manager", since: null, suggestions: [] };
+}
+
 const fixture = plain ? { ...plainFixture(), ...thinPages() } : {
   projectSidebar: designSidebar, projectUsage: designUsage,
   projectWorkspace: view => ({ ...view, workspace: { ...view.workspace, name: "Fernhill" },
@@ -252,7 +277,7 @@ const fixture = plain ? { ...plainFixture(), ...thinPages() } : {
   ...(design && { projectBrief, seedDecision }),
 };
 const clock = design ? () => "2026-12-30T09:41:00+01:00" : plain ? () => at : undefined;
-const { port, close } = await start("gtm", requestedPort, clock, undefined, fixture);
+const { port, close } = await start("gtm", requestedPort, clock, undefined, { ...fixture, projectManager, seedManager });
 process.stdout.write(`http://127.0.0.1:${port}\n`);
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(signal, () => { void close().finally(() => process.exit(0)); });

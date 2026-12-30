@@ -42,6 +42,7 @@ targets:
           - DecisionQuestionsModel.swift
           - FeedRouter.swift
           - LaneMarkdownParser.swift
+          - ChatModel.swift
           - Page.swift
           - SignInModel.swift
       - path: ../mac/Morndo/Design/Format.swift

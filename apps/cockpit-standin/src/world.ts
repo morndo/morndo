@@ -300,6 +300,7 @@ export class World {
 
   constructor(module: Module, origin = () => "https://status.example.test", newLaneId?: () => string,
     initialAt = DEMO_AT, seedDecision?: (decision: DecisionView) => DecisionView,
+    seedManager?: (view: ThreadView) => ThreadView,
   ) {
     this.now = initialAt;
     this.origin = origin;
@@ -374,6 +375,7 @@ export class World {
       manager.messages.push(first, gate, second, checklist, tools);
       general.messages = manager.messages;
     }
+    if (manager && seedManager) this.threads.set("manager", seedManager(manager));
     this.seedOwnerAsks();
     for (const thread of this.threads.values()) {
       if (!thread.id.startsWith("topic:")) continue;

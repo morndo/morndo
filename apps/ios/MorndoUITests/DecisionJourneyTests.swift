@@ -7,18 +7,19 @@ final class DecisionJourneyTests: XCTestCase {
         let address = ProcessInfo.processInfo.environment["MORNDO_IOS_STANDIN"] ?? "http://127.0.0.1:44271"
         app.launchArguments = ["--hub-url", address]
         app.launch()
-        let field = app.textViews["manager-draft"]
+        let field = app.descendants(matching: .any)["manager-draft"]
         XCTAssertTrue(field.waitForExistence(timeout: 20))
         field.tap()
         field.typeText("Check the fold")
         app.buttons["manager-send"].tap()
         let tab = app.buttons["Manager"]
         XCTAssertTrue(tab.waitForExistence(timeout: 10))
-        XCTAssertTrue(tab.isSelected)
         XCTAssertTrue(app.staticTexts["Check the fold"].waitForExistence(timeout: 10))
+        XCTAssertTrue(tab.isSelected)
         field.tap()
         field.typeText("Next page")
-        app.swipeDown()
+        app.staticTexts["Check the fold"].tap()
+        XCTAssertTrue(app.buttons["Brief"].waitForExistence(timeout: 5))
         app.buttons["Brief"].tap()
         XCTAssertTrue(field.value as? String == "Next page")
         tab.tap()

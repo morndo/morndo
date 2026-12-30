@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 import Observation
 
@@ -58,7 +57,10 @@ final class ChatModel {
     /// Bumped when the composer should take the keyboard (Change something opened it).
     private(set) var focusRequest = 0
 
-    init(hub: any Hub) {
+    private let offersEngines: Bool
+
+    init(hub: any Hub, offersEngines: Bool = true) {
+        self.offersEngines = offersEngines
         self.hub = hub
     }
 
@@ -132,7 +134,7 @@ final class ChatModel {
     func load(allowMissingDecisionThread: Bool = false) async {
         guard let place else { return }
         let isAnswering = changing != nil || allowMissingDecisionThread
-        await loadEngines()
+        if offersEngines { await loadEngines() }
         do {
             let loaded = try await hub.read(Cockpit.ThreadView.self, "/threads/\(place.threadId)")
             // The answer may arrive after the person moved on.
@@ -303,20 +305,27 @@ final class ChatModel {
     }
 
     func retry(_ message: Cockpit.Message, managerSession: String? = nil) async {
-        guard let place, message.delivery?.state == "failed", !sending else { return }
+        _ = await retryReporting(message, managerSession: managerSession)
+    }
+
+    func retryReporting(_ message: Cockpit.Message, managerSession: String? = nil) async -> Bool {
+        guard let place, message.delivery?.state == "failed", !sending else { return false }
         sending = true
         defer { sending = false }
         actionFailure = nil
         let key = retryKeys[message.id] ?? hub.actionKeys.fresh()
         retryKeys[message.id] = key
+        var accepted = false
         do {
             let result = try await hub.send(.messageSend(.init(page: place.page, retryMessageId: message.id, text: message.text, threadId: place.threadId)), key: key)
             if self.place == place { rememberSessionSend(result?.message, session: managerSession) }
             retryKeys[message.id] = nil
+            accepted = result?.message?.delivery?.state != "failed"
         } catch {
             if self.place == place { actionFailure = (error as? HubFailure)?.words() ?? "The hub cannot be reached." }
         }
         if self.place == place { await load() }
+        return accepted
     }
 
     /// Rebuild once per history change, including the indexes a row needs when it draws.
@@ -360,15 +369,18 @@ final class ChatModel {
 
     var pointsToManager: Bool { place?.threadId.rawValue == "general" && thread?.sub == "The Manager answers on its page." }
 
-    func openFile(_ file: Cockpit.Attachment) async {
-        guard let url = URL(string: file.url), url.path.hasPrefix("/api/files/") else { return }
+    static func fileId(_ file: Cockpit.Attachment) -> String? {
+        guard let url = URL(string: file.url), url.path.hasPrefix("/api/files/") else { return nil }
         let id = url.lastPathComponent
-        guard id.count == 32, id.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return }
+        guard id.count == 32, id.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+        return id
+    }
+
+    func openFile(_ file: Cockpit.Attachment, present: (Data, String) throws -> Bool) async {
+        guard let id = Self.fileId(file) else { return }
         do {
             let data = try await hub.get("/files/\(id)")
-            let used = try HubChatFiles.shared.present(data, named: file.name,
-                open: { NSWorkspace.shared.open($0) },
-                reveal: { NSWorkspace.shared.activateFileViewerSelecting([$0]) })
+            let used = try present(data, file.name)
             if !used { actionFailure = "The file could not be opened." }
         } catch {
             actionFailure = "The file could not be opened."
@@ -389,7 +401,7 @@ final class ChatModel {
     func send(managerSession: String? = nil) async { _ = await sendReporting(managerSession: managerSession) }
 
     /// `send`, saying whether the words went out (the Manager's session thread then shows them as waiting).
-    func sendReporting(managerSession: String? = nil) async -> Bool {
+    func sendReporting(managerSession: String? = nil, keepFailedDraft: Bool = false) async -> Bool {
         guard canSend, !sending, let place else { return false }
         sending = true
         defer { sending = false }
@@ -411,6 +423,13 @@ final class ChatModel {
                     rememberSessionSend(result?.message, session: managerSession)
                 }
                 sendAttempts[place.threadId] = nil
+                // A failed receipt is still a successful HTTP response. The phone
+                // keeps its single draft available for a retry from either tab.
+                if keepFailedDraft, result?.message?.delivery?.state == "failed" {
+                    actionFailure = "The message could not be sent."
+                    if self.place == place { await load() }
+                    return false
+                }
             }
         } catch {
             if self.place == place {

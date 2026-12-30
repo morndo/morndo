@@ -141,6 +141,7 @@ struct PhoneBrief: View {
 
     private var captureScreenReady: Int? {
         guard tabs.path.isEmpty, let screen = session.captureScreen else { return nil }
+        guard ![1, 2].contains(screen) || workspace.manager.canWrite else { return nil }
         return [1, 5].contains(screen) || (screen == 2 && scrolled && !jumpToDecisions) ? screen : nil
     }
 
