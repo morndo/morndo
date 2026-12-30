@@ -1,5 +1,9 @@
 import { parseResponse } from "@morndo/cockpit-api";
 import { afterEach, expect, it, vi } from "vitest";
+import { cockpitLaneId } from "../src/application/cockpit-views/common.ts";
+import { pullsView } from "../src/application/cockpit-views/pulls.ts";
+import { ObservationService } from "../src/application/observation-service.ts";
+import { addPerson } from "./helpers/rights.ts";
 import { openFeed, readCockpit, signedCookie, waitUntil } from "./helpers/cockpit.ts";
 import { startInProcessHub } from "./inprocess-hub.ts";
 
@@ -70,4 +74,51 @@ it("serves the latest change per pull, shows honest gates and emits only changed
     await read();
     expect(events()).toHaveLength(1);
   } finally { feed.ws.close(); }
+});
+
+it.each([
+  { finished: false, p1: 0, details: ["1 round", "2 rounds"] },
+  { finished: false, p1: 1, details: ["1 serious point found", "2 serious points found"] },
+  { finished: true, p1: 1, details: [
+    "1 serious point in the last review, finished after it",
+    "2 serious points in the last review, finished after it",
+  ] },
+])("uses the review count in the gate detail ($details)", ({ finished, p1, details }) => {
+  const changes = [1, 2].map(count => ({
+    ...row, number: count, review: { p0: 0, p1: p1 * count, p2: 0, rounds: count },
+    finished: finished ? { at, text: "Sample shipped" } : null,
+  }));
+  expect(pullsView(changes, []).items.map(item => item.gates.find(gate => gate.name === "Fresh review")?.detail)).toEqual(details);
+});
+
+it("returns an empty pulls view to a member while the owner has changes", async () => {
+  const hub = await startInProcessHub({ changes: { list: () => [row], subscribe: () => () => {} } });
+  close = () => hub.close();
+  const owner = await signedCookie(hub);
+  const member = await addPerson(hub, {
+    id: "p-777777777777", name: "Sample Reader", email: "reader@example.test", state: "active", grants: {},
+  });
+  const path = "/api/cockpit/pulls";
+  expect(await readCockpit(hub, path, owner)).toMatchObject({ status: 200, body: { items: [{ number: row.number }] } });
+  expect(await readCockpit(hub, path, member)).toEqual({ status: 200, body: { intro: "", summary: null, items: [] } });
+});
+
+it("attributes a known worker to its lane and an unknown worker to an agent", async () => {
+  const worker = { id: "sample-node.0123abcd.1", name: "Sample builder", location: "sample-repo", node: "sample-node", offline: false };
+  const observation = new ObservationService({
+    listWorkers: async () => [worker], captureMany: async () => new Map(),
+  }, 1000);
+  await observation.poll();
+  const changes = [{
+    ...row, workerId: worker.id,
+  }, {
+    ...row, number: 8, workerId: "sample-node.0123abcd.2",
+  }];
+  const hub = await startInProcessHub({ observation, changes: { list: () => changes, subscribe: () => () => {} } });
+  close = () => hub.close();
+  const cookie = await signedCookie(hub);
+  expect(await readCockpit(hub, "/api/cockpit/pulls", cookie)).toMatchObject({ status: 200, body: { items: [
+    { number: 7, author: "Sample builder", laneId: cockpitLaneId(worker.id) },
+    { number: 8, author: "an agent", laneId: null },
+  ] } });
 });

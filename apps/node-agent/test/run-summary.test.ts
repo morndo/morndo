@@ -315,3 +315,55 @@ it("sorts recent changes by update time, limits the list and keeps large text wi
     expect(Array.from(change.finished?.text ?? "").length).toBeLessThanOrEqual(160);
   }
 });
+
+it("attributes every change of the exact session and keeps its newest pane run", async () => {
+  start();
+  const pid = Number(tmux.tmux("display-message", "-p", "-t", "%0", "#{pane_pid}"));
+  put(join(home.home, ".claude/sessions", `${pid}.json`), JSON.stringify({ tmux: "main:@0.%0", pid, sessionId: sid }));
+
+  const before = Date.now() - 60_000;
+  for (const number of [1, 2, 3, 4]) {
+    const at = new Date(number === 4 ? Date.now() + 4000 : before + number * 1000);
+    const lane = number === 4 ? { sessionId: otherSid, pane: "%0" } : { sessionId: sid, pane: "%7" };
+    const path = summary(`sample-change-${number}`, { lane, updatedAt: at.toISOString(), pull: { number, at: at.toISOString(), url: null } });
+    utimesSync(path, at, at);
+  }
+
+  const fresh = new Date(Date.now() + 5000);
+  const at = fresh.toISOString();
+  const fallback = summary("sample-pane-only", { updatedAt: at, pull: { number: 5, at, url: null } });
+  utimesSync(fallback, fresh, fresh);
+
+  const otherRepo = join(dirname(repo), "sample-reports");
+  mkdirSync(join(otherRepo, ".git"), { recursive: true });
+  tmux.tmux("new-window", "-d", "-t", "=main:", "-n", "sample-reports", "-c", otherRepo, shell);
+  const earlier = new Date(before).toISOString();
+  summary("sample-earlier-checkout", {
+    repo: "sample-reports", lane: { sessionId: sid, pane: "%7" }, updatedAt: earlier,
+    pull: { number: 6, at: earlier, url: null },
+  }, join(otherRepo, ".keryx/runs"));
+
+  const { panes, changes } = await h.inventory.refresh();
+  expect(panes).toMatchObject([{ sessionId: sid, run: { slug: "sample-change-3" } }, { window: "sample-reports" }]);
+  expect(panes[1]).not.toHaveProperty("run");
+  const workerId = panes[0]!.workerId;
+  expect(changes.map(change => [change.number, change.workerId])).toEqual([[5, workerId], [4, null], [3, workerId], [2, workerId], [1, workerId], [6, workerId]]);
+});
+
+it("checks file and update times for each pane-only change and shows the newest eligible run", async () => {
+  start();
+  const old = Date.now() - 60_000;
+  const fresh = Date.now() + 5000;
+  for (const [number, mtime, updated] of [
+    [1, fresh, fresh], [2, fresh, fresh + 1000], [3, fresh, old], [4, old, fresh + 2000],
+  ] as const) {
+    const at = new Date(updated).toISOString();
+    const path = summary(`sample-fallback-${number}`, { updatedAt: at, pull: { number, at, url: null } });
+    utimesSync(path, new Date(mtime), new Date(mtime));
+  }
+
+  const { panes, changes } = await h.inventory.refresh();
+  expect(panes).toMatchObject([{ run: { slug: "sample-fallback-2" } }]);
+  const workerId = panes[0]!.workerId;
+  expect(changes.map(change => [change.number, change.workerId])).toEqual([[4, null], [2, workerId], [1, workerId], [3, null]]);
+});
