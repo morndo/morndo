@@ -419,7 +419,10 @@ export async function rig(t: TestContext, start = true, initialTime = day) {
       assert.equal(original.origin, "https://api.anthropic.com");
       return fetch(new URL(original.pathname, model.url), init);
     });
-    const result = await runPass({ ...connections(config), model: ask, now: () => time * 1000 });
+    const result = await runPass({
+      ...connections(config), model: ask, now: () => time * 1000,
+      sleep: (ms, signal) => sleep(ms, undefined, { signal }),
+    });
     assert.deepEqual(gate.errors, []);
     assert.deepEqual(model.errors, []);
     return result;

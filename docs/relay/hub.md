@@ -82,7 +82,9 @@ Every request names a `talk`, for example `2027-02-01/am`.
   hub derives list text from the table and checks the local report.
   After a lost reply or a conflict, the asker checks `status` before
   retrying. A saved money refusal allows the original pass to submit
-  its list choice. A saved question needs no repeat submission.
+  its list choice. A saved question needs no repeat submission. An
+  unanswered status or a `none` state lets the asker retry. The hub
+  checks permission again when it receives the hand-in.
 - `status` returns the state, a reason for a dropped question or an
   approval envelope for an approved one when the hub can grant send
   permission. Ask for send permission too. The `next` field is `send`

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { setTimeout as sleep } from "node:timers/promises";
 import { connections } from "./http.ts";
 import { makeModel } from "./model.ts";
 import { currentTalk, runPass } from "./pass.ts";
@@ -22,7 +23,12 @@ async function main() {
       log({ talk, step: "settings", code: "checked" });
       return 0;
     }
-    ports = { ...connections(config), model: makeModel(config.modelKey), now };
+    ports = {
+      ...connections(config),
+      model: makeModel(config.modelKey),
+      now,
+      sleep: (ms: number, signal: AbortSignal) => sleep(ms, undefined, { signal }),
+    };
   } catch {
     log({ talk, step: "settings", code: "invalid" });
     return 1;

@@ -14,12 +14,15 @@ first pass.
 Claude Opus 5.6 sees the report as data and may suggest one short question.
 A free question may come with a list question as a second choice. If the
 hub refuses the free question for asking to spend money, it shows the
-owner a notice. The asker submits the list question once if Claude
+owner a notice. The current pass can submit the list question if Claude
 included one. A later pass confirms the report if needed and leaves the
 notice in place. If a submission loses its reply or gets a conflict
 response, the current pass asks the hub what it saved before it tries
 again. A saved question ends submission. A saved money refusal lets the
-current pass use the list choice it already has.
+current pass use the list choice it already has. If status gives no
+answer or says the hub has saved nothing, the pass tries again. It waits
+five seconds between attempts, with up to four attempts per form and
+one 50-second limit for the hand-in.
 The asker counts the input first and uses at most 4,000 input tokens by
 that count and at most 4,000 output tokens. A failed call or invalid
 reply gives no question. The model has no tools. The asker cannot send
