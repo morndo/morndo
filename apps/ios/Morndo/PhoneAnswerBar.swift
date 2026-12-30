@@ -125,12 +125,12 @@ struct PhoneAnswerBar: View {
         let answers = answers
         VStack(alignment: .leading, spacing: 9) {
             if let failure = model.actionFailure {
-                Text(failure).phoneSans(14).foregroundStyle(PhoneColor.secondary)
+                Text(failure).phoneSans(14).foregroundStyle(PhoneColor.secondary).phoneWrap()
                     .padding(.horizontal, 10)
                     .accessibilityAddTraits(.updatesFrequently)
             }
             if !sentence.isEmpty {
-                Text(sentence).phoneSans(14).foregroundStyle(PhoneColor.muted)
+                Text(sentence).phoneSans(14).foregroundStyle(PhoneColor.muted).phoneWrap()
                     .padding(.horizontal, 10)
             }
             if !answers.isEmpty {

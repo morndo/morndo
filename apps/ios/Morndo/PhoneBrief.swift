@@ -60,13 +60,7 @@ struct PhoneBrief: View {
                     }
                     .overlay(alignment: .top) {
                         if scrolled, let brief = workspace.brief.view {
-                            PhoneBreadcrumb(title: Clock.longDay(brief.at) ?? brief.at.rawValue)
-                                .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-                                .padding(.horizontal, 16)
-                                .background(PhoneColor.background.ignoresSafeArea(edges: .top))
-                                .overlay(alignment: .bottom) {
-                                    Rectangle().fill(PhoneColor.line).frame(height: 1)
-                                }
+                            PhoneTopLine(title: Clock.longDay(brief.at) ?? brief.at.rawValue)
                                 .accessibilitySortPriority(1)
                         }
                     }
@@ -123,10 +117,12 @@ struct PhoneBrief: View {
             .padding(.top, 13)
 
             VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 17) {
+                VStack(alignment: .leading, spacing: PhoneSpacing.firstDecision) {
                     sectionTitle("Yours to decide", caption: workspace.brief.headline, icon: "decide", count: brief.openCount)
-                    ForEach(rows.decisions, id: \.id) { row in
-                        decisionRow(row, at: brief.at)
+                    VStack(alignment: .leading, spacing: PhoneSpacing.betweenDecisions) {
+                        ForEach(rows.decisions, id: \.id) { row in
+                            decisionRow(row, at: brief.at)
+                        }
                     }
                 }
                 .padding(20)
@@ -135,19 +131,21 @@ struct PhoneBrief: View {
                 .padding(.top, 22)
 
                 if !rows.overnight.isEmpty {
-                    VStack(alignment: .leading, spacing: 9) {
+                    VStack(alignment: .leading, spacing: PhoneSpacing.firstOvernight) {
                         sectionTitle("What got done",
                                      caption: overnightCaption(brief),
                                      icon: "moon", count: Int64(rows.overnight.count))
-                        ForEach(rows.overnight, id: \.id) { row in
-                            overnightRow(row)
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(rows.overnight, id: \.id) { row in
+                                overnightRow(row)
+                            }
                         }
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 30)
                 }
             }
-            .padding(.top, session.captureScreen == 2 ? 46 : 0)
+            .padding(.top, session.captureScreen == 2 ? PhoneSpacing.topLine : 0)
             .frame(minHeight: max(0, height - top - 48), alignment: .top)
             .id("yours")
         }
@@ -156,7 +154,7 @@ struct PhoneBrief: View {
 
     private func sectionTitle(_ title: String, caption: String, icon: String, count: Int64) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: PhoneSpacing.briefSubtitle) {
                 Text(title).phoneSerif(28, italic: true)
                     .accessibilityAddTraits(.isHeader)
                 if !caption.isEmpty {
@@ -248,8 +246,10 @@ struct PhoneBrief: View {
     }
 
     private func overnightRow(_ row: PhoneBriefRows.Overnight) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: PhoneSpacing.overnightGap) {
             Text(row.number).phoneMono(12).foregroundStyle(PhoneColor.muted)
+                .fixedSize()
+                .frame(minWidth: PhoneSpacing.overnightNumber, alignment: .leading)
                 .accessibilityHidden(true)
             if typeSize >= .xxLarge {
                 VStack(alignment: .leading, spacing: 3) { overnightWords(row); overnightTime(row) }
@@ -259,7 +259,8 @@ struct PhoneBrief: View {
                 overnightTime(row)
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 5)
+        .frame(minHeight: PhoneSpacing.overnightRow)
         .accessibilityElement(children: .combine)
     }
 
@@ -346,9 +347,11 @@ private struct PhoneBriefHero: View {
                 ZStack(alignment: .trailing) {
                     PhoneColor.artWait
                     if let image {
+                        let crop = PhoneArtworkCrop.frame(image: image.size, viewport: size.size)
                         Image(uiImage: image)
-                            .resizable().scaledToFill()
-                            .frame(width: size.size.width, height: size.size.height, alignment: .trailing)
+                            .resizable()
+                            .frame(width: crop.width, height: crop.height)
+                            .position(x: crop.midX, y: crop.midY)
                             .accessibilityHidden(true)
                     }
                     LinearGradient(stops: [
@@ -392,5 +395,16 @@ private struct PhoneBriefHero: View {
     private var title: String {
         let words = brief.title.hasPrefix("The ") ? String(brief.title.dropFirst(4)) : brief.title
         return words
+    }
+}
+
+enum PhoneArtworkCrop {
+    static func frame(image: CGSize, viewport: CGSize) -> CGRect {
+        guard image.width > 0, image.height > 0 else { return .zero }
+        // The reference draws a 410-point image across a 396-point hero, 4 points
+        // above it and 14 points past its right edge.
+        let scale = max((viewport.width + 14) / image.width, (viewport.height + 14) / image.height)
+        let width = image.width * scale
+        return CGRect(x: viewport.width + 14 - width, y: -4, width: width, height: image.height * scale)
     }
 }

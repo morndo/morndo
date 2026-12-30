@@ -298,7 +298,9 @@ export class World {
   private readonly origin: () => string;
   private readonly newLaneId: () => string;
 
-  constructor(module: Module, origin = () => "https://status.example.test", newLaneId?: () => string, initialAt = DEMO_AT) {
+  constructor(module: Module, origin = () => "https://status.example.test", newLaneId?: () => string,
+    initialAt = DEMO_AT, seedDecision?: (decision: DecisionView) => DecisionView,
+  ) {
     this.now = initialAt;
     this.origin = origin;
     this.newLaneId = newLaneId ?? (() => `new-${++this.serial}`);
@@ -338,7 +340,7 @@ export class World {
         }
         case "DecisionView": {
           const decision = value as DecisionView;
-          this.decisions.set(decision.id, decision);
+          this.decisions.set(decision.id, seedDecision ? seedDecision(decision) : decision);
           break;
         }
         case "ThreadView": {

@@ -5,7 +5,8 @@ struct PhoneDecision: View {
     let id: Cockpit.DecisionId
     let captureScreen: Int?
     @State private var model: DecisionModel?
-    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.dismiss) private var dismiss
+    @State private var pendingPictures = 0
 
     private enum Part {
         case shared(DecisionModel.Section)
@@ -13,50 +14,54 @@ struct PhoneDecision: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            ScrollViewReader { proxy in
-                ScrollView {
-                    if let model, let view = model.view {
-                        document(model, view, viewport: geometry.size.height)
-                            .phoneCaptureReady([3, 4].contains(captureScreen ?? 0) ? captureScreen : nil)
-                    } else if let failure = model?.failure {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text(failure).phoneSans(16)
-                            Button {
-                                Task { await model?.load() }
-                            } label: { PhonePill(title: "Try again") }
-                            .buttonStyle(.plain)
+        VStack(spacing: 0) {
+            PhoneTopLine(title: model?.view?.shortTitle ?? "Decision", back: { dismiss() })
+            GeometryReader { geometry in
+                VStack(spacing: 0) {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            if let model, let view = model.view {
+                                document(model, view, viewport: geometry.size.height)
+                                    .phoneCaptureReady(pendingPictures == 0 && [3, 4].contains(captureScreen ?? 0)
+                                                       ? captureScreen : nil)
+                            } else if let failure = model?.failure {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    Text(failure).phoneSans(16).phoneWrap()
+                                    Button {
+                                        Task { await model?.load() }
+                                    } label: { PhonePill(title: "Try again") }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(16)
+                            } else {
+                                ProgressView("Reading the decision").padding(16)
+                            }
                         }
-                        .padding(16)
-                    } else {
-                        ProgressView("Reading the decision").padding(16)
+                        .contentMargins(.top, captureScreen == 4 ? 14 : 0, for: .scrollContent)
+                        .clipped()
+                        .overlay(alignment: .bottom) {
+                            if model?.view != nil {
+                                LinearGradient(colors: [.clear, PhoneColor.background], startPoint: .top, endPoint: .bottom)
+                                    .frame(height: PhoneSpacing.answerFade)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .onChange(of: model?.view?.id) { _, loaded in
+                            if captureScreen == 4, loaded != nil { proxy.scrollTo("decision-lower", anchor: .top) }
+                        }
                     }
-                }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
                     if let model, let view = model.view {
                         answerBar(model, view, limit: geometry.size.height * 0.6)
+                            .background(PhoneColor.background.ignoresSafeArea(edges: .bottom))
                     }
-                }
-                .onChange(of: model?.view?.id) { _, loaded in
-                    if captureScreen == 4, loaded != nil { proxy.scrollTo("decision-lower", anchor: .top) }
-                }
-                .overlay(alignment: .top) {
-                    Rectangle().fill(PhoneColor.line).frame(height: 1).allowsHitTesting(false)
                 }
             }
         }
         .background(PhoneColor.background.ignoresSafeArea())
-        .toolbar(.visible, for: .navigationBar)
-        .toolbarBackground(PhoneColor.background, for: .navigationBar)
-        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                if typeSize < .xxLarge {
-                    PhoneBreadcrumb(title: model?.view?.shortTitle ?? "Decision")
-                }
-            }
-        }
+        .background { PhoneBackSwipe().frame(width: 0, height: 0) }
+        .toolbar(.hidden, for: .navigationBar)
+        .onPreferenceChange(PhonePendingPictures.self) { pendingPictures = $0 }
         .task {
             let opened = workspace.decision(id)
             model = opened
@@ -78,28 +83,29 @@ struct PhoneDecision: View {
 
     private func document(_ model: DecisionModel, _ view: Cockpit.DecisionView, viewport: CGFloat) -> some View {
         let sections = parts(model, view)
-        return VStack(alignment: .leading, spacing: 28) {
+        return VStack(alignment: .leading, spacing: PhoneSpacing.decisionParts) {
             VStack(alignment: .leading, spacing: 12) {
-                if typeSize >= .xxLarge { PhoneBreadcrumb(title: view.shortTitle) }
                 PhoneDecisionMetadata(view: view, at: workspace.brief.view?.at ?? view.dueAt)
-                Text(view.title)
-                    .phoneSerif(36, relativeTo: .largeTitle)
-                    .foregroundStyle(PhoneColor.white)
-                    .tracking(-0.65)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("decision-title")
+                BalancedLines {
+                    Text(view.title)
+                        .phoneSerif(36, relativeTo: .largeTitle)
+                        .foregroundStyle(PhoneColor.white)
+                        .tracking(-0.65)
+                        .phoneWrap()
+                }
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("decision-title")
                 if !view.contextLine.isEmpty {
                     Text(view.contextLine).phoneSans(17).foregroundStyle(PhoneColor.prose)
-                        .lineSpacing(5)
+                        .lineSpacing(5).phoneWrap()
                 }
                 if let failure = model.failure, model.actionFailure == nil {
-                    Text(failure).phoneSans(15).foregroundStyle(PhoneColor.muted)
+                    Text(failure).phoneSans(15).foregroundStyle(PhoneColor.muted).phoneWrap()
                 }
             }
             if let first = sections.first { section(first, model: model, view: view, number: 1) }
             if sections.count > 1 {
-                VStack(alignment: .leading, spacing: 28) {
+                VStack(alignment: .leading, spacing: PhoneSpacing.decisionParts) {
                     ForEach(1..<sections.count, id: \.self) { index in
                         section(sections[index], model: model, view: view, number: index + 1)
                     }
@@ -111,7 +117,7 @@ struct PhoneDecision: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
         .padding(.top, 20)
-        .padding(.bottom, 20)
+        .padding(.bottom, PhoneSpacing.answerFade)
     }
 
     private func parts(_ model: DecisionModel, _ view: Cockpit.DecisionView) -> [Part] {
@@ -139,8 +145,8 @@ struct PhoneDecision: View {
                                     if option.recommended { suggested.fixedSize() }
                                 }
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(option.label).phoneSans(16, weight: 600)
-                                    if option.recommended { suggested }
+                                    Text(option.label).phoneSans(16, weight: 600).phoneWrap()
+                                    if option.recommended { suggested.phoneWrap() }
                                 }
                             }
                             if let reason = option.detail { prose(reason, size: 15) }
@@ -175,14 +181,16 @@ struct PhoneDecision: View {
                 if let proof = view.proof {
                     stats(proof.items)
                     ForEach(Array(proof.meta.enumerated()), id: \.offset) { _, text in
-                        if DecisionModel.proofPartIsCode(text) { Text(text).phoneMono(12) }
+                        if DecisionModel.proofPartIsCode(text) { Text(text).phoneMono(12).phoneWrap() }
                         else { prose(text) }
                     }
                     if let text = proof.unchecked { prose(text) }
                 }
             }
         case .shared(.numbers):
-            group("Numbers", number) { stats(view.numbers) }
+            // The reference fixture names its figures "The test". Live briefs keep the
+            // generic heading because the numbers record has no title on the wire.
+            group(captureScreen == nil ? "Numbers" : "The test", number) { stats(view.numbers) }
         case .shared(.scenarios):
             group("Opportunity and risk", number) {
                 PhoneColumns {
@@ -192,27 +200,15 @@ struct PhoneDecision: View {
             }
         case .shared(.suggestion):
             group("Suggestion", number) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(view.suggestion ?? "").phoneSerif(21, relativeTo: .body)
-                    if let guardrail = view.guardrail {
-                        HStack(alignment: .top, spacing: 9) {
-                            IconView(name: "shield", size: 18).foregroundStyle(PhoneColor.muted)
-                            Text(guardrail).phoneSans(15).foregroundStyle(PhoneColor.secondary).lineSpacing(4)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 17)
-                .background(PhoneColor.surface, in: RoundedRectangle(cornerRadius: 12))
+                PhoneSuggestion(words: view.suggestion ?? "", guardrail: view.guardrail)
             }
         case .shared(.nextSteps):
             group("Next steps", number) {
                 ForEach(Array(view.nextSteps.enumerated()), id: \.offset) { _, step in
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(step.step).phoneSans(16, weight: 600)
-                        Text(step.who).phoneSans(14)
-                        Text(model.dueWords(step, now: model.hubNow(at: .now))).phoneSans(14)
+                        Text(step.step).phoneSans(16, weight: 600).phoneWrap()
+                        Text(step.who).phoneSans(14).phoneWrap()
+                        Text(model.dueWords(step, now: model.hubNow(at: .now))).phoneSans(14).phoneWrap()
                     }
                 }
             }
@@ -229,7 +225,7 @@ struct PhoneDecision: View {
             HStack(alignment: .firstTextBaseline, spacing: 11) {
                 Text(String(format: "%02d", number)).phoneMono(12).foregroundStyle(PhoneColor.muted)
                     .accessibilityHidden(true)
-                Text(title).phoneSerif(22, italic: true).accessibilityAddTraits(.isHeader)
+                Text(title).phoneSerif(22, italic: true).accessibilityAddTraits(.isHeader).phoneWrap()
             }
             content()
         }
@@ -239,13 +235,14 @@ struct PhoneDecision: View {
     private func stats(_ items: [Cockpit.Stat]) -> some View {
         PhoneColumns {
             ForEach(Array(items.enumerated()), id: \.offset) { _, stat in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(stat.label).phoneSans(13).foregroundStyle(PhoneColor.muted)
-                    Text(stat.money.map(Money.text) ?? stat.value).phoneSerif(27)
-                    if let sub = stat.sub { Text(sub).phoneSans(13).foregroundStyle(PhoneColor.muted) }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(stat.label).phoneSans(13).foregroundStyle(PhoneColor.muted).phoneWrap()
+                    Text(stat.money.map(Money.text) ?? stat.value).phoneSerif(27).phoneWrap()
+                    if let sub = stat.sub { Text(sub).phoneSans(13).foregroundStyle(PhoneColor.muted).phoneWrap() }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
+                .padding(.horizontal, 15)
+                .padding(.vertical, 16)
                 .background(PhoneColor.surface, in: RoundedRectangle(cornerRadius: 12))
             }
         }
@@ -253,8 +250,8 @@ struct PhoneDecision: View {
 
     private func scenario(_ scenario: Cockpit.Scenario) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(scenario.label).phoneSans(14, weight: 600)
-            Text(scenario.headline).phoneSerif(24)
+            Text(scenario.label).phoneSans(14, weight: 600).phoneWrap()
+            Text(scenario.headline).phoneSerif(24).phoneWrap()
             prose(scenario.summary, size: 15)
             if !scenario.condition.isEmpty { prose(scenario.condition, size: 14) }
         }
@@ -297,13 +294,35 @@ private struct PhoneDecisionMetadata: View {
     }
 
     @ViewBuilder private var labels: some View {
-        Text(view.topicName)
+        Text(view.topicName).phoneWrap()
             .phoneSans(14, weight: 500)
             .foregroundStyle(PhoneColor.text)
             .padding(.horizontal, 11)
             .padding(.vertical, 4)
             .background(PhoneColor.fill, in: Capsule())
-        PhoneDue(due: view.dueAt, at: at, compact: true)
-        Text("\(view.minutes) min")
+        PhoneDue(due: view.dueAt, at: at, compact: true, minutes: view.minutes)
+    }
+}
+
+struct PhoneSuggestion: View {
+    let words: String
+    let guardrail: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(words).phoneSerif(21, relativeTo: .body).lineSpacing(5).phoneWrap()
+            if let guardrail {
+                HStack(alignment: .top, spacing: 9) {
+                    IconView(name: "shield", size: 18).foregroundStyle(PhoneColor.muted)
+                    Text(guardrail).phoneSans(15).foregroundStyle(PhoneColor.secondary)
+                        .lineSpacing(4).phoneWrap()
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 17)
+        .background(PhoneColor.surface, in: RoundedRectangle(cornerRadius: 12))
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

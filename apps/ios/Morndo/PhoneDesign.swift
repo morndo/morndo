@@ -53,7 +53,24 @@ private struct PhoneType: ViewModifier {
     }
 }
 
+enum PhoneSpacing {
+    static let topLine: CGFloat = 46
+    static let briefSubtitle: CGFloat = 6
+    static let firstDecision: CGFloat = 20
+    static let betweenDecisions: CGFloat = 25
+    static let firstOvernight: CGFloat = 15
+    static let overnightNumber: CGFloat = 62 / 3
+    static let overnightGap: CGFloat = 32 - overnightNumber
+    static let overnightRow: CGFloat = 34
+    static let decisionParts: CGFloat = 31
+    static let answerFade: CGFloat = 44
+}
+
 extension View {
+    func phoneWrap() -> some View {
+        lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+    }
+
     func phoneSerif(_ size: CGFloat, weight: CGFloat = 400, italic: Bool = false,
                     relativeTo: Font.TextStyle = .title) -> some View {
         modifier(PhoneType(italic ? .italic : .serif, size: size, weight: weight, relativeTo: relativeTo))
@@ -94,7 +111,7 @@ struct PhoneBreadcrumb: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Text("Brief /").foregroundStyle(PhoneColor.muted)
+            Text("Brief /").foregroundStyle(PhoneColor.muted).phoneWrap()
             Text(title).foregroundStyle(PhoneColor.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -103,10 +120,42 @@ struct PhoneBreadcrumb: View {
     }
 }
 
+struct PhoneTopLine: View {
+    let title: String
+    var back: (() -> Void)? = nil
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if let back {
+                Button(action: back) {
+                    IconView(name: "left", size: 22)
+                        .offset(x: 2)
+                        .foregroundStyle(PhoneColor.text)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Back to Brief")
+                .accessibilityIdentifier("decision-back")
+            }
+            PhoneBreadcrumb(title: title)
+                .padding(.leading, back == nil ? 16 : 0)
+                .padding(.trailing, 16)
+                .padding(.vertical, 5)
+        }
+        .frame(maxWidth: .infinity, minHeight: PhoneSpacing.topLine, alignment: .leading)
+        .background(PhoneColor.background.ignoresSafeArea(edges: .top))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(PhoneColor.line).frame(height: 1).allowsHitTesting(false)
+        }
+    }
+}
+
 struct PhoneDue: View {
     let due: Cockpit.Timestamp
     let at: Cockpit.Timestamp
     var compact = false
+    var minutes: Int64? = nil
 
     var body: some View {
         let words = Clock.due(due, now: at)
@@ -114,7 +163,12 @@ struct PhoneDue: View {
             if words.hasPrefix("Due today") || words == "Overdue" {
                 Circle().fill(PhoneColor.warn).frame(width: 7, height: 7).accessibilityHidden(true)
             }
-            Text(compact && words.hasPrefix("Due today") ? "Today" : words)
+            Text(Self.line(words, compact: compact, minutes: minutes)).phoneWrap()
         }
+    }
+
+    static func line(_ due: String, compact: Bool, minutes: Int64?) -> String {
+        let when = compact && due.hasPrefix("Due today") ? "Today" : due
+        return minutes.map { when.isEmpty ? "\($0) min" : "\(when) · \($0) min" } ?? when
     }
 }

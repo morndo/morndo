@@ -55,7 +55,7 @@ enum PhoneDecisionBlock {
             }
         case .comparison(let block):
             VStack(alignment: .leading, spacing: 10) {
-                if includeTitle, let title = block.title { Text(title).phoneSans(16, weight: 600) }
+                if includeTitle, let title = block.title { Text(title).phoneSans(16, weight: 600).phoneWrap() }
                 PhoneColumns {
                     side(block.today, title: "Today", hub: hub, decision: decision)
                     side(block.after, title: "After", hub: hub, decision: decision)
@@ -71,24 +71,26 @@ enum PhoneDecisionBlock {
     @MainActor @ViewBuilder private func side(_ value: Cockpit.DecisionSide, title: String, hub: any Hub,
                                    decision: Cockpit.DecisionId) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).phoneSans(13).foregroundStyle(PhoneColor.muted)
             switch value {
             case .text(let block):
-                Text(block.text).phoneSerif(21, relativeTo: .body).textSelection(.enabled)
+                Text(title).phoneSans(13).foregroundStyle(PhoneColor.muted).phoneWrap()
+                Text(block.text).phoneSerif(21, relativeTo: .body).textSelection(.enabled).phoneWrap()
             case .picture(let item):
-                PhonePicture(item: item, hub: hub, decision: decision)
+                PhonePicture(item: item, hub: hub, decision: decision, side: title)
             case .unknown(let tag, let text):
-                Text(Self.fallback(tag, text: text)).phoneSans(15).textSelection(.enabled)
+                Text(title).phoneSans(13).foregroundStyle(PhoneColor.muted).phoneWrap()
+                Text(Self.fallback(tag, text: text)).phoneSans(15).textSelection(.enabled).phoneWrap()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
+        .padding(.bottom, 3)
         .background(PhoneColor.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 
     @MainActor private func passage(_ words: String, title: String?) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            if let title { Text(title).phoneSans(16, weight: 600) }
+            if let title { Text(title).phoneSans(16, weight: 600).phoneWrap() }
             Text(words).phoneSans(16).foregroundStyle(PhoneColor.prose)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -109,34 +111,63 @@ struct PhoneColumns<Content: View>: View {
     }
 }
 
+struct PhonePendingPictures: PreferenceKey {
+    static let defaultValue = 0
+    static func reduce(value: inout Int, nextValue: () -> Int) { value += nextValue() }
+}
+
 private struct PhonePicture: View {
     let item: any Illustrated
     let hub: any Hub
     let decision: Cockpit.DecisionId
+    var side: String? = nil
     @State private var loader = DecisionPictureLoad()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let image = loader.image {
-                Image(decorative: image, scale: 1)
-                    .resizable().scaledToFit()
-                    .accessibilityLabel(item.alt)
+        VStack(alignment: .leading, spacing: 12) {
+            if loader.failed {
+                Text(item.alt).phoneSans(16).foregroundStyle(PhoneColor.secondary).phoneWrap()
+                Text("Picture not available").phoneSans(14).foregroundStyle(PhoneColor.muted).phoneWrap()
             } else {
-                Text(item.alt).phoneSans(16).foregroundStyle(PhoneColor.secondary)
-                if loader.failed {
-                    Text("Picture not available").phoneSans(14).foregroundStyle(PhoneColor.muted)
-                } else {
-                    ProgressView().accessibilityLabel("Loading picture")
+                GeometryReader { geometry in
+                    Group {
+                        if let image = loader.image {
+                            Image(image, scale: 1, label: Text(item.alt))
+                                .resizable().scaledToFit()
+                        } else {
+                            ProgressView().accessibilityLabel("Loading picture")
+                        }
+                    }
+                    .frame(width: geometry.size.width, height: geometry.size.height)
                 }
+                .aspectRatio(CGFloat(max(1, item.width)) / CGFloat(max(1, item.height)), contentMode: .fit)
+                .frame(maxHeight: 420)
+                .background(PhoneColor.field)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
             }
-            if !item.caption.isEmpty {
-                Text(item.caption).phoneSans(14).foregroundStyle(PhoneColor.prose)
-            }
+            caption
         }
+        .preference(key: PhonePendingPictures.self, value: loader.image == nil && !loader.failed ? 1 : 0)
         .task(id: item.id) {
             loader.reset()
             await loader.load(hub: hub, path: "/decisions/\(decision)/pictures/\(item.id)",
                               width: Int(item.width), height: Int(item.height), pixels: 1250)
+        }
+    }
+
+    @ViewBuilder private var caption: some View {
+        if let side {
+            let lines = item.caption.split(separator: "\n", maxSplits: 1).map(String.init)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(side).phoneSans(13).foregroundStyle(PhoneColor.muted).phoneWrap()
+                if let title = lines.first { Text(title).phoneSerif(21, weight: 500, relativeTo: .body).phoneWrap() }
+                if lines.count > 1 {
+                    Text(lines[1]).phoneSans(13).foregroundStyle(PhoneColor.muted).phoneWrap()
+                }
+            }
+            .padding(.horizontal, 3)
+        } else if !item.caption.isEmpty {
+            Text(item.caption).phoneSans(14).foregroundStyle(PhoneColor.prose).phoneWrap()
         }
     }
 }

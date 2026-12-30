@@ -22,6 +22,40 @@ start_standin --design
 simulator
 calm
 boot_simulator
+# SpringBoard reads the region at launch. Set a US region and a 12-hour
+# clock before taking any pictures, then restart this device to apply them.
+locale_before=$(xcrun simctl spawn "$device" defaults read -g AppleLocale 2>/dev/null || :)
+clock12_before=$(xcrun simctl spawn "$device" defaults read -g AppleICUForce12HourTime 2>/dev/null || :)
+clock24_before=$(xcrun simctl spawn "$device" defaults read -g AppleICUForce24HourTime 2>/dev/null || :)
+
+restore_default() {
+    value=$3
+    case "$2:$value" in
+        -bool:0) value=false ;;
+        -bool:1) value=true ;;
+    esac
+    if [ -n "$value" ]; then
+        xcrun simctl spawn "$device" defaults write -g "$1" "$2" "$value" 2>/dev/null || :
+    else
+        xcrun simctl spawn "$device" defaults delete -g "$1" 2>/dev/null || :
+    fi
+}
+
+cleanup_shots() {
+    if [ -z "$owns_device" ]; then
+        restore_default AppleLocale -string "$locale_before"
+        restore_default AppleICUForce12HourTime -bool "$clock12_before"
+        restore_default AppleICUForce24HourTime -bool "$clock24_before"
+    fi
+    cleanup
+}
+trap cleanup_shots EXIT
+xcrun simctl spawn "$device" defaults write -g AppleLocale -string en_US
+xcrun simctl spawn "$device" defaults write -g AppleICUForce12HourTime -bool true
+xcrun simctl spawn "$device" defaults write -g AppleICUForce24HourTime -bool false
+xcrun simctl shutdown "$device"
+calm
+boot_simulator
 xcrun simctl status_bar "$device" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 \
     --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
 xcrun simctl ui "$device" appearance dark

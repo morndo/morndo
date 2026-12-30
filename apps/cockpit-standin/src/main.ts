@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { realpathSync } from "node:fs";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { commandErrors, contractVersion, isCommentCommand, validate, type Command, type DecisionView, type UploadInput } from "@morndo/cockpit-api";
+import { commandErrors, contractVersion, isCommentCommand, validate, type BriefView, type Command, type DecisionView, type UploadInput } from "@morndo/cockpit-api";
 import { WebSocketServer } from "ws";
 import { pictureBytes } from "./pictures.ts";
 import { image } from "./artwork.ts";
@@ -115,7 +115,8 @@ export async function start(
   module: Module, port: number, clock?: () => string, host?: SessionHost, options?: {
     auth?: boolean;
     managerSession?: string;
-    projectView?: (definition: string, value: unknown) => unknown;
+    seedDecision?: (decision: DecisionView) => DecisionView;
+    projectBrief?: (brief: BriefView) => BriefView;
   },
 ): Promise<{ port: number; close: () => Promise<void> }> {
   const started = Date.now();
@@ -134,7 +135,7 @@ export async function start(
     if (!world) {
       const at = now();
       const initialAt = Date.parse(at) < Date.parse(DEMO_AT) ? at : DEMO_AT;
-      world = new World(active, origin, host ? () => `new-${randomUUID()}` : undefined, initialAt);
+      world = new World(active, origin, host ? () => `new-${randomUUID()}` : undefined, initialAt, options?.seedDecision);
       worlds.set(active, world);
     }
     world.setMacTrusted(macTrusted);
@@ -311,7 +312,7 @@ export async function start(
         res.end(method === "head" ? undefined : bytes);
       } else if (definition) {
         const view = world.read(definition, route.parameters[0], url.searchParams, viewer);
-        respond(res, 200, definition, options?.projectView ? options.projectView(definition, view) : view);
+        respond(res, 200, definition, definition === "BriefView" && options?.projectBrief ? options.projectBrief(view as BriefView) : view);
       } else {
         const [index, variant] = route.parameters;
         const bytes = image(Number(index), variant ?? "");

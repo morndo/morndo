@@ -5,7 +5,7 @@ extension View {
         #if DEBUG
         task(id: screen) {
             guard let screen else { return }
-            // Let the scroll position and the native navigation bar settle before capture.
+            // Let the scroll position and the top line settle before capture.
             try? await Task.sleep(for: .milliseconds(650))
             guard !Task.isCancelled else { return }
             let marker = FileManager.default.temporaryDirectory.appendingPathComponent("phone-capture-\(screen)")

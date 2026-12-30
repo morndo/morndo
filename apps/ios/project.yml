@@ -43,6 +43,7 @@ targets:
       - path: ../mac/Morndo/Design/Format.swift
       - path: ../mac/Morndo/Design/Fonts.swift
       - path: ../mac/Morndo/Design/Icon.swift
+      - path: ../mac/Morndo/Views/BalancedLines.swift
       - path: ../mac/Morndo/Views/DecisionPicture.swift
       - path: ../mac/Morndo/Resources/Fonts
         buildPhase: resources

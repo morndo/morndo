@@ -1,5 +1,7 @@
+import { cardOf } from "@morndo/domain";
 import { start } from "../../cockpit-standin/src/main.ts";
 import { artwork } from "../../cockpit-standin/src/artwork.ts";
+import { phoneSignupSize } from "../../cockpit-standin/src/pictures.ts";
 
 const design = process.argv.includes("--design");
 const portFlag = process.argv.indexOf("--port");
@@ -21,8 +23,16 @@ const price = {
   ],
   blocks: [{
     kind: "comparison", title: "Today and after",
-    today: { kind: "text", text: "Create your account\n\nSign up\n\n52 of 100 leave\nLast 14 days" },
-    after: { kind: "text", text: "One plan for all\n\n€29 a month\n\nStart now" },
+    today: {
+      kind: "picture", id: "phone-signup-today", ...phoneSignupSize,
+      alt: "The sign-up form asks for account details before showing a price.",
+      caption: "52 of 100 leave\nLast 14 days",
+    },
+    after: {
+      kind: "picture", id: "phone-signup-after", ...phoneSignupSize,
+      alt: "The new page shows a plan for €29 a month before sign-up.",
+      caption: "About 38 leave\nEstimate, small test",
+    },
   }],
   numbers: [
     { label: "Without the price", value: "48 of 100", sub: "signed up", money: null },
@@ -45,7 +55,19 @@ const offer = {
   options: [{ key: "offer", label: "Send the offer", recommended: true }],
 };
 
-const decisions = new Map([["d1", price], ["d2", offer]]);
+const draft = {
+  title: "Send the workshop note",
+  cardTitle: "Send the workshop note",
+  shortTitle: "Workshop note",
+  topicName: "Workshop",
+  cardContext: "The agenda is ready for the group.",
+  contextLine: "The agenda is ready for the group.",
+  dueAt: "2026-12-31T12:00:00+01:00",
+  minutes: 1,
+  options: [{ key: "draft", label: "Send the draft", recommended: true }],
+};
+
+const decisions = new Map([["d1", price], ["d2", offer], ["d3", draft]]);
 const at = "2026-12-30T07:15:00+01:00";
 const overnight = [
   ["Books", "Books matched 38 invoices.", "2026-12-29T23:12:00+01:00"],
@@ -57,38 +79,41 @@ const overnight = [
   rule: null, topicId: null, undoUntilAt: null, undoable: false, undone: false,
 }));
 
-function projectView(definition, view) {
-  if (definition === "BriefView") {
-    return {
-      ...view, title: "The Wednesday Brief", at, artwork: artwork(13),
-      lede: "Two decisions need you. Everything else moved on its own while you slept.",
-      nextBriefAt: "2026-12-30T13:00:00+01:00", cadence: "", minutes: 5, openCount: 2,
-      overnight, overnightSinceAt: "2026-12-29T18:00:00+01:00",
-      decisions: view.decisions.filter(row => decisions.has(row.id)).map(row => {
-        const sample = decisions.get(row.id);
-        return {
-          ...row, state: "open", canDecide: true, rule: null,
-          title: sample.cardTitle, context: sample.cardContext, topicName: sample.topicName,
-          dueAt: sample.dueAt, minutes: sample.minutes,
-        };
-      }),
-    };
-  }
-  if (definition === "DecisionView" && decisions.has(view.id)) {
-    const { cardTitle: _cardTitle, ...words } = decisions.get(view.id);
-    return {
-      ...view, state: "open", canDecide: true, canUndo: false, context: null, sections: [],
-      blocks: [], numbers: [], opportunity: null, risk: null, proof: null, rule: null,
-      goalChange: null, release: null, laterUntil: null, nextSteps: [],
-      approveLabel: words.options.find(option => option.recommended)?.label ?? "",
-      ...words,
-    };
-  }
-  return view;
+function projectBrief(view) {
+  const rows = view.decisions.filter(row => decisions.has(row.id)).map(row => ({
+    ...row, title: decisions.get(row.id).cardTitle,
+  }));
+  const open = rows.filter(row => row.state === "open");
+  const count = ["No", "One", "Two", "Three"][open.length];
+  const waiting = open.length === 1 ? "decision needs" : "decisions need";
+  return {
+    ...view, title: "The Wednesday Brief", at, artwork: artwork(13),
+    lede: `${count} ${waiting} you. Everything else moved on its own while you slept.`,
+    nextBriefAt: "2026-12-30T13:00:00+01:00", cadence: "",
+    openCount: open.length, minutes: open.reduce((total, row) => total + row.minutes, 0),
+    overnight, overnightSinceAt: "2026-12-29T18:00:00+01:00", decisions: rows,
+  };
+}
+
+function seedDecision(view) {
+  const sample = decisions.get(view.id);
+  if (!sample) return view;
+  const { cardTitle: _cardTitle, ...words } = sample;
+  const { quickAnswers } = cardOf({
+    ...words, answerBy: "tap", brief: null, summary: words.cardContext,
+    context: words.contextLine, details: null, deadline: Date.parse(words.dueAt),
+  });
+  return {
+    ...view, state: "open", canDecide: true, canUndo: false, context: null, sections: [],
+    blocks: [], numbers: [], opportunity: null, risk: null, proof: null, rule: null,
+    goalChange: null, release: null, laterUntil: null, nextSteps: [], doneNote: "",
+    approveLabel: words.blocks?.length ? "" : quickAnswers[0]?.label ?? "",
+    ...words,
+  };
 }
 
 const { port, close } = await start("gtm", requestedPort,
-  design ? () => at : undefined, undefined, design ? { projectView } : undefined);
+  design ? () => at : undefined, undefined, design ? { projectBrief, seedDecision } : undefined);
 process.stdout.write(`http://127.0.0.1:${port}\n`);
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(signal, () => { void close().finally(() => process.exit(0)); });
