@@ -23,9 +23,23 @@ final class PullsModel {
 }
 
 enum PullWords {
-    // Compile-time stubs for the tests-first commit.
-    static func internalLink(_ pull: Cockpit.PullRequest) -> (title: String, page: Page)? { nil }
-    static func githubLink(_ address: String) -> (title: String, url: URL)? { nil }
+    static func internalLink(_ pull: Cockpit.PullRequest) -> (title: String, page: Page)? {
+        if let target = pull.target, target.id != nil {
+            switch target.kind {
+            case .decision: return ("Open brief", Page(target: target))
+            case .topic: return ("Go to \(pull.projectName)", Page(target: target))
+            case .lane: return ("Open lane", Page(target: target))
+            default: break
+            }
+        }
+        return pull.laneId.map { ("Open lane", .lane($0)) }
+    }
+
+    static func githubLink(_ address: String) -> (title: String, url: URL)? {
+        guard let url = URL(string: address), url.scheme?.lowercased() == "https",
+              let host = url.host(), !host.isEmpty else { return nil }
+        return ("Open on GitHub", url)
+    }
 
     static func crumb(_ view: Cockpit.PullsView) -> String {
         "\(view.items.count { $0.state != .released }) open"

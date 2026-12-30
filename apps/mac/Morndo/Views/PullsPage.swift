@@ -10,6 +10,9 @@ struct PullsPage: View {
         PageColumn(width: DecisionLayout.column, spacing: 26, id: "pulls.page", label: title) {
             PageHead(title: title, intro: pulls.view?.intro ?? pulls.failure, titleID: "pulls.title")
             if let view = pulls.view {
+                if let failure = pulls.failure {
+                    Prose(text: failure)
+                }
                 if let summary = view.summary, !summary.isEmpty {
                     Prose(text: summary)
                 }
@@ -43,7 +46,7 @@ private struct PullCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             metadata
-            if internalLink != nil || githubURL != nil {
+            if internalLink != nil || githubLink != nil {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: Tokens.Space.sp5) {
                         words.frame(minWidth: 150, idealWidth: 150)
@@ -97,30 +100,22 @@ private struct PullCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var internalLink: (title: String, page: Page, style: PillButtonStyle.Kind)? {
-        if let target = pull.target {
-            switch target.kind {
-            case .decision where target.id != nil: return ("Open brief", Page(target: target), .ink)
-            case .topic where target.id != nil: return ("Go to \(pull.projectName)", Page(target: target), .quiet)
-            default: return nil
-            }
-        }
-        return pull.laneId.map { ("Open lane", .lane($0), .quiet) }
+    private var internalLink: (title: String, page: Page)? {
+        PullWords.internalLink(pull)
     }
 
-    private var githubURL: URL? {
-        guard let url = URL(string: pull.url), url.scheme?.lowercased() == "https",
-              let host = url.host(), !host.isEmpty else { return nil }
-        return url
+    private var githubLink: (title: String, url: URL)? {
+        PullWords.githubLink(pull.url)
     }
 
     @ViewBuilder private var actions: some View {
         if let link = internalLink {
+            let style: PillButtonStyle.Kind = if case .decision = link.page { .ink } else { .quiet }
             Button(link.title) { navigate(link.page) }
-                .buttonStyle(PillButtonStyle(kind: link.style, small: true))
+                .buttonStyle(PillButtonStyle(kind: style, small: true))
         }
-        if let githubURL {
-            Button("Open on GitHub") { openURL(githubURL) }
+        if let link = githubLink {
+            Button(link.title) { openURL(link.url) }
                 .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
         }
     }
