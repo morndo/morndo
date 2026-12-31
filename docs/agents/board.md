@@ -76,9 +76,14 @@ morndo-board tell --key "cistern-$scheduled_run" "The cistern check finished."
 
 Use `--now` only when production is harmed, somebody is in danger or a break-in, a person waits for an answer today,
 a deadline within the hour.
-The hub checks the queue every five seconds. A `--now` goes on the next pass and carries the waiting messages with it.
-Otherwise the digest goes after the oldest message has waited 20 minutes. After six urgent messages from the same
-token in an hour, the hub puts further ones in the regular digest.
+The hub checks every five seconds. A waiting `--now` makes a digest due and carries the other messages with it.
+A regular digest is due when the oldest message has waited 20 minutes or there is a count of unconfirmed messages.
+During trouble, regular digests wait 20 minutes from the last handoff. A fleet receipt clears that brake.
+After six urgent messages from the same token in an hour, further ones follow the regular rules.
+
+The hub gives a bound digest a final try under the same id after two minutes. If that try goes unconfirmed,
+the hub retires it and the next digest carries the count. Once the seven-day replay window expires, the hub retires
+the digest without a try.
 
 From the Manager's lane, `morndo-board outside --json` lists the last seven days, newest first. Messages in a
 retired digest also stay visible for seven days after retirement, up to 30 days from arrival.

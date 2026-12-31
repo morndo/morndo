@@ -23,8 +23,10 @@ accepts further submissions as regular messages and says why. A token with
 100 messages waiting gets a refusal and a retry interval. Without a fleet,
 submissions are refused before storage.
 
-The hub checks every five seconds. An urgent message triggers a digest on
-the next pass. Otherwise the oldest message triggers it after 20 minutes.
+The hub checks every five seconds. A waiting urgent message makes a digest
+due. The oldest regular message makes it due after 20 minutes, as does a
+count of unconfirmed messages. During trouble, both regular triggers wait
+until 20 minutes after the last handoff. A fleet receipt clears that brake.
 The digest puts urgent items first and preserves arrival order within each
 group. It shows at most ten entries and 6000 characters, with a count for
 the overflow. Previews stop at 600 characters and tell the Manager how to
@@ -39,15 +41,16 @@ History keeps the original characters.
 
 Migration 52 adds sealed message and digest tables. The hub commits the
 digest before asking the fleet to deliver it. It keeps the id, text, lane
-and transport binding for a retry across a process restart. A plain fleet
-refusal leaves the digest waiting under its id. The hub retires a digest
-that has been bound without confirmation for two minutes, or whose seal
-cannot be opened. It logs the count and moves the messages to history.
-The next digest carries the count. With no new mail, the hub waits at
-least 20 minutes from the last digest it handed to the fleet. A new
-message can carry the count sooner. The handoff time and count survive a
-restart, and the count clears when the fleet takes a digest carrying it.
-The hub suspends passes during an update hold.
+and transport binding for a retry across a process restart. A refusal that
+confirms nothing was sent leaves an unbound digest waiting under its id.
+A bound digest gets a final try under that id on the first pass at least
+two minutes after binding.
+The hub retires it if the final try goes unconfirmed. Once the fleet's
+seven-day replay window expires, or if the seal cannot be opened, it
+retires the digest without a try. It logs the count and moves the messages
+to history. The handoff time and count survive a restart, and the count
+clears when the fleet takes a digest carrying it. The hub suspends passes
+during an update hold.
 
 Only the Manager's token can list or read full text through
 `GET /api/agent/outside`. The command shows seven days of history,
