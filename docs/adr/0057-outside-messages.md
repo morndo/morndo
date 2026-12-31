@@ -10,11 +10,13 @@ role and other scopes. Its credentials use a prefix that older hubs reject,
 so a rollback through migration 52 preserves the scope restriction.
 
 Manager and worker tokens can submit too. The hub validates the text,
-sender, urgency and optional retry key. The `from` field is only the
-sender's own word. The hub seals it with the text and the authenticated
+sender, urgency and optional retry key. An omitted `from` uses the
+authenticated token's name. A supplied `from` is only the sender's own
+word. The hub seals it with the text and the authenticated
 token's name before returning the id and effective urgency. Digests and
 history show the token behind a sender claim, and JSON history calls it
-`via`. The key belongs to one token for seven days.
+`via`. The key belongs to one token for seven days. The record sealer
+keys its hash before storage.
 The same text returns the first receipt. Different text under that key
 gets a conflict. After six urgent messages in the preceding hour, the hub
 accepts further submissions as regular messages and says why. A token with
@@ -29,18 +31,25 @@ the overflow. Previews stop at 600 characters and tell the Manager how to
 read the whole message. Times in the digest use the workspace time zone.
 The tag folds the digest as a notice. A fixed sentence tells the Manager
 who decides what to do. Each line of the sender's words is indented and
-control characters are removed before delivery.
+control characters are removed before delivery. The digest replaces
+ASCII and small at-signs with the full-width form in the text, sender
+and token name. Claude Code expands at-sign file references even inside
+indented text, so the digest uses characters that leave files unopened.
+History keeps the original characters.
 
 Migration 52 adds sealed message and digest tables. The hub commits the
 digest before asking the fleet to deliver it. It keeps the id, text, lane
-and transport binding for a retry across a process restart. A receipt lost
-after the fleet takes the digest is recovered using the same id within the
-fleet's replay window. Once that window closes, the hub retires an
-unconfirmed digest to avoid replaying a message the Manager may have seen.
-The hub logs how many messages were in it and carries the count into the
-next digest. The count survives a restart and clears when the fleet takes
-a digest carrying it.
+and transport binding for a retry across a process restart. A plain fleet
+refusal leaves the digest waiting under its id. The hub retires a digest
+that has been bound without confirmation for two minutes, or whose seal
+cannot be opened. It logs the count and moves the messages to history.
+The next digest is due at once and carries the count, even when there is
+no new mail. That count survives a restart and clears when the fleet takes
+a digest carrying it. The hub suspends passes during an update hold.
 
 Only the Manager's token can list or read full text through
 `GET /api/agent/outside`. The command shows seven days of history,
-including overflow. The hub removes stored records after 30 days.
+including overflow. A retired digest's messages also stay visible for
+seven days after retirement, within the 30-day retention limit from
+arrival. An unreadable message is shown as “This text can't be read any
+more.” while other messages remain available.

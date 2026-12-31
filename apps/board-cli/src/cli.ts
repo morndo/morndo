@@ -122,12 +122,14 @@ function explain(error: string, other: string | undefined, from: string | undefi
 }
 
 const OUTSIDE_PATH = "/api/agent/outside";
+const OUTSIDE_UPDATING = "the hub is updating; try again in a minute";
 
 function outsideRefusal(error: unknown, status: number): string {
   switch (error) {
     case "bad_request": return "check the text (1 to 2000 characters), sender (one line, 1 to 40 characters) and key (1 to 120 characters)";
     case "key_conflict": return "that key was already used for different text";
     case "too_many_waiting": return "too many messages are waiting for the Manager; try again later";
+    case "updating": return OUTSIDE_UPDATING;
     case "no_manager_queue": return "the Manager's delivery queue is unavailable";
     case "not_allowed": return "this token isn't allowed to make that request";
     case "outside_unknown": return "no such outside message in the last seven days";
@@ -318,7 +320,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
     const hub = (env.MORNDO_HUB ?? "").replace(/\/+$/, "");
     const token = env.MORNDO_AGENT_TOKEN ?? "";
     if (!hub || !token) throw new Usage("set MORNDO_HUB (the hub's address) and MORNDO_AGENT_TOKEN (from `morndo agent-token new`)");
-    const lane = env.MORNDO_LANE?.trim() || (await io.lane()) || (cmd === "tell" ? "outside" : null);
+    const lane = outside ? null : env.MORNDO_LANE?.trim() || (await io.lane());
     const call = async (method: "GET" | "POST", path: string, body?: unknown, markdown?: string): Promise<Record<string, unknown>> => {
       let res: Response;
       try {
@@ -463,14 +465,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
           catch { throw new Usage("couldn't read the text from stdin"); }
         }
         if (!message.trim()) throw new Usage("give the message text as an argument or on stdin");
-        let from = text("from");
-        if (from === undefined) {
-          const who = await call("GET", "/api/agent/whoami");
-          const name = (who.token as { name?: unknown } | undefined)?.name;
-          if (typeof name !== "string" || !name) throw new Unreachable("the hub didn't give the token's name");
-          from = name;
-        }
-        const d = await call("POST", OUTSIDE_PATH, { text: message, from, level: flags.now === true ? "now" : "later", key: text("key") });
+        const d = await call("POST", OUTSIDE_PATH, { text: message, from: text("from"), level: flags.now === true ? "now" : "later", key: text("key") });
         if (typeof d.id !== "string" || (d.level !== "now" && d.level !== "later"))
           throw new Unreachable("the hub didn't give a receipt for the message");
         const timing = d.level === "now" ? "for the next check" : "for the next digest";
@@ -833,7 +828,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
     }
   } catch (e) {
     if (e instanceof Usage) { io.err(redact(e.message)); return 2; }
-    if (e instanceof Refused) { io.err(redact(scheduled ? e.message : `refused: ${e.message}`)); return 1; }
+    if (e instanceof Refused) { io.err(redact((scheduled || (outside && e.message === OUTSIDE_UPDATING)) ? e.message : `refused: ${e.message}`)); return 1; }
     if (e instanceof Unreachable) { io.err(redact(e.message)); return 3; }
     throw e;
   }

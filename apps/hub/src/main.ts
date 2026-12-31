@@ -62,7 +62,7 @@ import { EnginesService } from "./application/engines-service.ts";
 import { ConnectionsPageService } from "./application/connections-page.ts";
 import { BoardService } from "./application/board-service.ts";
 import { BoardInbox, MergedSweep, StaleSweep, fleetDeliverText } from "./application/board-inbox.ts";
-import { OUTSIDE_PASS_MS, OutsideInbox } from "./application/outside-inbox.ts";
+import { OutsideInbox } from "./application/outside-inbox.ts";
 import { ProofService } from "./application/proof-service.ts";
 import { BoardProjector } from "./application/board-projector.ts";
 import { fleetRuns } from "./adapters/fleet-runs.ts";
@@ -646,13 +646,8 @@ switch (cmd) {
     const outside = new OutsideInbox({
       store, lane: config.managerWindow, deliver: fleet ? fleetDeliverText(fleetDeliveries(fleet.client)) : null,
     });
-    const outsidePass = () => { void outside.tick().catch((e: unknown) => log.error("outside: the pass failed", e)); };
-    const outsideTimer = setInterval(outsidePass, OUTSIDE_PASS_MS);
-    outsideTimer.unref();
-    outsidePass();
-    shutdown.onStop(async () => { clearInterval(outsideTimer); await outside.idle(); });
     const http = startHttp({
-      relayAgents: agents, outside: fleet !== null,
+      relayAgents: agents, outside: fleet !== null, outsideInbox: outside,
       deferBriefSchedule: true,
       config, identity, access, observation, steering, escalations, remote, store, files, inbox, reading, presence,
       push: { publicKey: vapid.publicKey, notifications }, engines, connections, board: { service: board, agents, proof }, usage, jobs, queue, alerts, ...(fleet ? { changes: fleet.ports.changes } : {}),

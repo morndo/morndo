@@ -27,7 +27,7 @@ import { eveningCut } from "../application/cockpit-views/brief.ts";
 import { laterEvents } from "@morndo/cockpit-api";
 import { ScheduledBriefs } from "../application/scheduled-briefs.ts";
 import { scheduledFacts } from "../application/scheduled-brief-facts.ts";
-import { outsideBody } from "../application/outside-inbox.ts";
+import { OUTSIDE_PASS_MS, outsideBody, type OutsideInbox } from "../application/outside-inbox.ts";
 import { OutsideStore } from "./outside-store.ts";
 import type { DeliverText } from "../application/board-inbox.ts";
 import { fleetDeliveries } from "./fleet-deliveries.ts";
@@ -298,6 +298,7 @@ export function startHttp(p: {
   engines?: EnginesService | null;                                          // ADR-0013: the Engines page; null: not connected
   updatesService?: UpdatesService | null;                                   // updates §8.1 (PR 6c): every machine's Version; null: no fleet and no CLI
   connections?: ConnectionsPageService | null;                              // ADR-0018: LLM connections; null: no home set
+  outsideInbox?: OutsideInbox;
   outside?: boolean;                                              // the hub has a fleet to take outside messages
   board?: { service: BoardService; agents: AgentAccess; proof?: ProofService } | null;   // ADR-0015: the board (proof: ADR-0035, B13; absent: briefs are not seeded); null: off
   usage?: UsageService | null;                                              // ADR-0016: the accounts' usage; null: off
@@ -2864,6 +2865,15 @@ export function startHttp(p: {
     for (const c of remoteConns) holds(c, false);           // AC4: its terminal and desktop connections end too
   });
 
+  const outsidePass = () => {
+    void p.outsideInbox?.tick(() => {
+      if (draining || watch.refresh().kind === "held") return null;
+      return flight.begin({ kind: "outside", id: "outside digest" });
+    }).catch((e: unknown) => log.error("outside: the pass failed", e));
+  };
+  const outsideTimer = p.outsideInbox ? setInterval(outsidePass, OUTSIDE_PASS_MS).unref() : undefined;
+  outsidePass();
+
   const listening = new Promise<void>((resolve, reject) => {
     server.once("listening", () => resolve());
     server.once("error", reject);
@@ -2881,6 +2891,7 @@ export function startHttp(p: {
       draining = true;
       const stopped = stopRelay?.();
       watch.stop();
+      clearInterval(outsideTimer);
       stopCockpitRoster();
       stopPulls?.();
       stopManagerQueue?.();
@@ -2906,7 +2917,7 @@ export function startHttp(p: {
       relayConns.clear();
       for (const c of remoteConns) c.ws.terminate();
       sessionLanes?.stop();
-      wss.close(); relayWss.close(); remoteWss.close(); server.close(() => { void Promise.all([comments.close(), stopped]).then(() => resolve()); });
+      wss.close(); relayWss.close(); remoteWss.close(); server.close(() => { void Promise.all([comments.close(), stopped, p.outsideInbox?.idle()]).then(() => resolve()); });
       // close() alone waits for a connection that hasn't sent its request yet (a browser's preconnect) until Node's
       // 60 s header timeout, so stopping the service hung a minute; at shutdown every connection goes
       // (https://nodejs.org/api/http.html#servercloseallconnections, Node 18.2+).
