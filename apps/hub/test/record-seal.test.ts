@@ -57,3 +57,46 @@ describe("sealing", () => {
     expect(performance.now() - started).toBeLessThan(2000);
   });
 });
+
+describe("the stored envelope", () => {
+  const words = "ok";
+  const sealed = sealer.seal(words, ctx);
+  const parts = sealed.split(".");
+  const join = (at: number, part: string) => parts.map((value, i) => i === at ? part : value).join(".");
+
+  it.each([sealed, sealed + "A", sealer.seal("", ctx)])("opens the previously accepted forms", value => {
+    expect(isSealed(value)).toBe(true);
+    expect(sealer.open(value, ctx)).toBe(value === sealed || value === sealed + "A" ? words : "");
+  });
+
+  it.each([
+    ["missing part", parts.slice(0, -1).join(".")],
+    ["extra part", sealed + ".extra"],
+    ["wrong prefix", join(0, "s2")],
+    ["short nonce", join(2, parts[2]!.slice(0, -1))],
+    ["long nonce", join(2, parts[2]! + "A")],
+    ["short body", join(3, parts[3]!.slice(0, 21))],
+    ["trailing newline", sealed + "\n"],
+    ...parts.flatMap((part, at) => [
+      [`empty part ${at}`, join(at, "")],
+      ...[0, Math.floor(part.length / 2), part.length - 1].map((pos, i) =>
+        [`foreign character ${i} in part ${at}`, join(at, part.slice(0, pos) + "é" + part.slice(pos + 1))]),
+    ]),
+  ] as [string, string][])("refuses %s as unsealed", (_label, value) => {
+    expect(isSealed(value)).toBe(false);
+    expect(() => sealer.open(value, ctx)).toThrow(expect.objectContaining({ name: "SealError", reason: "changed", message: "not a sealed value" }));
+  });
+
+  it("still distinguishes an unknown id from a well-formed seal that fails authentication", () => {
+    expect(() => sealer.open(join(1, "sample-missing"), ctx)).toThrow(expect.objectContaining({ name: "SealError", reason: "no-key" }));
+    expect(() => sealer.open(join(3, "A".repeat(24)), ctx)).toThrow(expect.objectContaining({
+      name: "SealError", reason: "changed", message: "a sealed value did not open: it was changed or moved",
+    }));
+  });
+
+  it("opens a full-size sealed value", () => {
+    const full = Buffer.alloc(4 * 1024 * 1024, 97);
+    const value = sealer.sealBytes(full, ctx);
+    expect(sealer.openBytes(value, ctx).equals(full)).toBe(true);
+  });
+});

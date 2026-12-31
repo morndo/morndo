@@ -1,6 +1,9 @@
+import { execFile } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
+import { promisify } from "node:util";
+import { SEALED_NOTICE } from "../src/adapters/record-seal.ts";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { expectApiError, openFeed, signedCookie } from "./helpers/cockpit.ts";
 import { addPerson } from "./helpers/rights.ts";
@@ -61,6 +64,75 @@ it("puts, replaces, lists newest first and removes a page", async () => {
   expect(await (await list()).json()).toEqual({ items: [expect.objectContaining({ slug: "sample-notes" })] });
 });
 
+it.each([
+  '<code id="c">API_KEY=example</code><button data-copy-from="c">Copy</button>',
+  '<style>:root{--access-key:#333}</style><p>Four boards</p>',
+])("reads the exact HTML that was put", async html => {
+  const title = "API_KEY=example";
+  const posted = await put({ slug, title, html });
+  expect(posted.status).toBe(201);
+  expect(await posted.json()).toMatchObject({ title: "API_KEY=[redacted]" });
+  const cookie = await signedCookie(hub);
+  const detail = await read(cookie, `/${slug}`);
+  expect(detail.status).toBe(200);
+  expect(await detail.json()).toMatchObject({ title, html });
+  for (const res of [await list(), await read(cookie)]) {
+    expect(await res.json()).toMatchObject({ items: [{ slug, title: "API_KEY=[redacted]" }] });
+  }
+});
+
+const fakeKeyShape = ["sk", "ant", "sample".repeat(4)].join("-");
+
+it.each([
+  { title, html: `<p>${fakeKeyShape}</p>` },
+  { title, html: `<p data-sample="${fakeKeyShape}">Sample inventory</p>` },
+  { title: fakeKeyShape, html },
+  { title, html: `<p>metadata:${fakeKeyShape}</p>` },
+])("refuses a key shape before storage and does not echo it", async fields => {
+  const res = await put({ slug, ...fields });
+  expect(res.status).toBe(400);
+  expect(await res.json()).toEqual({ error: "page_key_shape" });
+  expect(await (await list()).json()).toEqual({ items: [] });
+});
+
+it("keeps key-shaped letters in a data picture but checks the rest of the page", async () => {
+  const picture = `<img src="data:image/png;base64,${fakeKeyShape}">`;
+  expect((await put({ slug, title, html: picture })).status).toBe(201);
+  const cookie = await signedCookie(hub);
+  expect(await (await read(cookie, `/${slug}`)).json()).toHaveProperty("html", picture);
+  await refusal(await put({ slug, title, html: picture + `<p>${fakeKeyShape}</p>` }), 400, "page_key_shape");
+});
+
+it("puts and reads 4 MiB of repeated a- in under two seconds", async () => {
+  // A subprocess lets this test finish if a regression traps a hub request in synchronous work.
+  await promisify(execFile)(process.execPath, [join(import.meta.dirname, "page-size-probe.ts")], { timeout: 6000 });
+}, 8000);
+
+it("uses the sealed notice for an unreadable title and keeps the good pages in both lists", async () => {
+  expect((await put()).status).toBe(201);
+  expect((await put({ slug: "sample-notes", title: "Sample notes", html })).status).toBe(201);
+  hub.store.db.prepare("UPDATE own_pages SET title = ? WHERE slug = ?").run("damaged seal", slug);
+  const cookie = await signedCookie(hub);
+  for (const response of [await list(), await read(cookie)]) {
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ items: expect.arrayContaining([
+      expect.objectContaining({ slug, title: SEALED_NOTICE }),
+      expect.objectContaining({ slug: "sample-notes", title: "Sample notes" }),
+    ]) });
+  }
+});
+
+it("answers with a readable problem if the stored HTML cannot be opened", async () => {
+  expect((await put()).status).toBe(201);
+  hub.store.db.prepare("UPDATE own_pages SET html = ? WHERE slug = ?").run("damaged seal", slug);
+  const res = await read(await signedCookie(hub), `/${slug}`);
+  expect(res.status).toBe(400);
+  expect(res.headers.get("cache-control")).toContain("no-store");
+  const problem: unknown = await res.json();
+  expectApiError(400, problem);
+  expect(problem).toMatchObject({ code: "badRequest", detail: "This page can't be read any more." });
+});
+
 it("lets a worker change its own page and rejects other workers, even under the same lane name", async () => {
   expect((await put(undefined, worker)).status).toBe(201);
   expect((await put({ slug, title, html: "<p>Offcuts</p>" }, worker)).status).toBe(200);
@@ -93,7 +165,11 @@ it.each(["", "a".repeat(121), "first\nsecond", "first\rsecond", "first\u2028seco
 
 it("accepts 4 MiB of UTF-8 HTML including JSON escapes and rejects a decoded byte over", async () => {
   const full = "é".repeat((maxBytes - 2) / 2) + "\n\"";
-  expect((await put({ slug: "a".repeat(64), title: "🪵".repeat(120), html: full })).status).toBe(201);
+  const longSlug = "a".repeat(64);
+  expect((await put({ slug: longSlug, title: "🪵".repeat(120), html: full })).status).toBe(201);
+  const detail = await read(await signedCookie(hub), `/${longSlug}`);
+  expect(detail.status).toBe(200);
+  expect((await detail.json() as { html: string }).html === full).toBe(true);
   await refusal(await put({ slug, title, html: full + "x" }), 413, "page_too_large");
 });
 

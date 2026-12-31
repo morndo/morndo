@@ -69,6 +69,46 @@ import Testing
         #expect(hub.reads.contains { $0.hasPrefix("/pages") } == false)
     }
 
+    @Test(arguments: [Page.ownPages, .ownPage("sample-stock")])
+    func reconnectingToANewerHubReplacesTheOldHubNotice(_ page: Page) async {
+        let (model, hub) = app(version: "1.23.7")
+        await model.start()
+        model.navigate(to: page)
+        await model.loadCurrentPage()
+        #expect(hub.reads.contains { $0.hasPrefix("/pages") } == false)
+
+        await model.handle(.state(.reconnecting))
+        hub.readDelay = .milliseconds(50)
+        hub.reply("/workspace", fixture: "workspace") { $0["contractVersion"] = "1.24.0" }
+        put(hub, title: "Revised stock")
+        await model.handle(.state(.connected))
+        #expect(model.page == page)
+        if page == .ownPages {
+            #expect(model.ownPages.listMessage == nil)
+            #expect(model.ownPages.list?.items.first?.title == "Revised stock")
+        } else {
+            #expect(model.ownPages.detailMessage == nil)
+            #expect(model.ownPages.detail?.title == "Revised stock")
+        }
+    }
+
+    @Test func damagedHTMLClearsAnAlreadyOpenPageAndShowsTheHubsWords() async throws {
+        let (model, hub) = app()
+        put(hub, title: "Sample stock")
+        await model.start()
+        model.navigate(to: .ownPage("sample-stock"))
+        await model.loadCurrentPage()
+        #expect(model.ownPages.detail != nil)
+        let problem = try JSONDecoder().decode(Cockpit.ApiError.self, from: Data("""
+        {"type":"urn:morndo:cockpit:problem:badRequest","status":400,"title":"Bad request","code":"badRequest",
+        "detail":"This page can't be read any more.","errors":[]}
+        """.utf8))
+        hub.fail("/pages/sample-stock", HubFailure.http(status: 400, problem: problem))
+        await model.handle(.frame(try change("sample-stock")))
+        #expect(model.ownPages.detail == nil)
+        #expect(model.ownPages.detailMessage == "This page can't be read any more.")
+    }
+
     @Test func aMissingPageOpensTheLocalMessageOnAHubThatHasPages() async {
         let (model, _) = app(version: "1.24.0")
         await model.start()

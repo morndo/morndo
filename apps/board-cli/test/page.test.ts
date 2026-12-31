@@ -82,17 +82,35 @@ it("reads a file and advises about scripts, handlers, network pictures, network 
 
 it.each([
   '<div id="sample"></div><script>document.getElementById("sample").textContent = "Sample stock";</script>',
-  '<!doctype html><html><head><title>Sample title</title><style>p { color: lime }</style></head><body><!-- Sample stock --><noscript>Sample fallback</noscript><template><template><p>Sample stock</p></template><img src="data:image/gif;base64,R0lGODlh"></template><p>&nbsp;&#8203;</p></body></html>',
+  '<!doctype html><html><head><title>Sample title</title><style>p { color: lime }</style></head><body><!-- Sample stock --><noscript> &nbsp; </noscript><template><template><p>Sample stock</p></template><img src="data:image/gif;base64,R0lGODlh"></template><p>&nbsp;&#8203;</p></body></html>',
   '<canvas width="32" height="24"></canvas><script>/* draw the sample stock */</script>',
-  '<svg><title>Sample stock</title><defs><path d="M1 1h2"></path></defs></svg>',
+  '<svg><title>Sample stock</title><defs><path d="M1 1h2"></path></defs></svg><script>/* draw the sample stock */</script>',
 ])("refuses HTML with no content in the page view before sending it", async html => {
   const answer = await run(["put", slug, "--title", title, "-"], html);
   expect(answer).toEqual({ code: 2, stdout: "", stderr: "this page shows nothing without its script; write its text into the HTML\n" });
   expect(calls).toEqual([]);
 });
 
+it("files an empty page without scripts and notes it", async () => {
+  const html = "<!-- Sample stock -->";
+  const answer = await run(["put", slug, "--title", title, "-"], html);
+  expect(answer).toEqual({ code: 0, stdout: link + "\n", stderr: "This page looks empty.\n" });
+  expect(calls).toEqual([{ method: "POST", url: path, body: { slug, title, html } }]);
+});
+
+it("describes the key refusal without echoing the page", async () => {
+  refusal = { status: 400, error: "page_key_shape" };
+  const sample = ["sk", "ant", "sample".repeat(4)].join("-");
+  const answer = await run(["put", slug, "--title", title, "-"], `<p>${sample}</p>`);
+  expect(answer).toEqual({ code: 1, stdout: "", stderr: "refused: this page holds something that looks like a key; take it out\n" });
+});
+
 it.each([
   '<p>Sample stock</p><script>/* colour the sample */</script>',
+  '<noscript><p>Sample stock in the closed view</p></noscript><script>/* draw stock */</script>',
+  '<audio controls><source src="data:audio/wav;base64,AAAA"></audio><script>/* play stock */</script>',
+  '<div style="background-image:url(data:image/png;base64,AAAA);width:32px;height:24px"></div><script>/* draw stock */</script>',
+  '<style>div{background:url("data:image/png;base64,AAAA");width:32px;height:24px}</style><div></div><script>/* draw stock */</script>',
   '<svg viewBox="0 0 8 8"><circle cx="4" cy="4" r="3"></circle></svg>',
   '<video><source src="data:video/mp4;base64,AAAA"></video>',
   '<picture><source srcset="data:image/gif;base64,R0lGODlh"><img alt=""></picture>',

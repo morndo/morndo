@@ -95,3 +95,12 @@ describe("transcript and screen views", () => {
     expect(screen).toEqual({ t: "screen", worker: "%1", text: "ready\nno key here", at: 1 });
   });
 });
+
+
+it("leaves a page detail intact and still filters the agent reply and list", () => {
+  const page = { title: "API_KEY=example", html: '<style>p{--access-key:#333}</style><p>Four boards</p>' };
+  expect(redactResponse("/api/cockpit/pages/sample-stock", page)).toBe(page);
+  for (const path of ["/api/cockpit/pages", "/api/agent/pages"]) {
+    expect(redactResponse(path, { items: [{ title: page.title }] })).toEqual({ items: [{ title: "API_KEY=[redacted]" }] });
+  }
+});

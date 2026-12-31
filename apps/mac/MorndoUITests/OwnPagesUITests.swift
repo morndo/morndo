@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 
 final class OwnPagesUITests: XCTestCase {
@@ -5,7 +6,9 @@ final class OwnPagesUITests: XCTestCase {
 
     @MainActor func testOpensBothPagesFromTheBriefAndCopiesAnOrderCode() async throws {
         let gtm = try await Pool.fresh("gtm")
-        let app = launchApp(gtm: gtm)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let app = launchApp(gtm: gtm, environment: ["MORNDO_TEST_PAGE_PASTEBOARD": board.name.rawValue])
         waitExists(app.el("brief.page"))
         let inventory = app.links["Juniper shed inventory"].firstMatch
         for _ in 0..<18 where !inventory.isHittable { app.el("shell.content").scroll(byDeltaX: 0, deltaY: -450) }
@@ -17,6 +20,7 @@ final class OwnPagesUITests: XCTestCase {
         waitExists(copy)
         copy.click()
         waitExists(app.webViews.buttons["Copied"].firstMatch, timeout: 1.4)
+        XCTAssertEqual(board.string(forType: .string), "JUN-04")
 
         app.el("toolbar.back").click()
         let hostile = app.links["hostile sample page"].firstMatch
