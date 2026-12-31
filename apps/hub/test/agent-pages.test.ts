@@ -124,11 +124,11 @@ it("takes 100 pages and refuses a 101st while allowing replacements", async () =
 });
 
 it("expires 60 days after the last change and frees the slug", async () => {
-  const cookie = await signedCookie(hub);
   expect((await put(undefined, worker)).status).toBe(201);
   now += 59 * day;
   expect((await put(undefined, worker)).status).toBe(200);
   now += 60 * day - 1;
+  const cookie = await signedCookie(hub);
   expect((await read(cookie, `/${slug}`)).status).toBe(200);
   now += 1;
   expect(await (await read(cookie)).json()).toEqual({ items: [] });
