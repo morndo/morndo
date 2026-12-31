@@ -390,7 +390,12 @@ it("the route pins a paste to the session read before a clear on the node", asyn
     { expect: { sessionId: "tree-first" } },
   ]);
   expect(host.typed).toEqual([]);
-  expect(result.body).toMatchObject({ message: { delivery: {
-    state: "failed", reason: "This agent has started a new conversation. Read it before you send.",
-  } } });
+  // The Mac clears its field on 200 and offers Try again on every failed row.
+  // A stale destination needs a fresh read and a deliberate new send.
+  expect(result).toMatchObject({ status: 400, body: {
+    detail: "This agent has started a new conversation. Read it before you send.",
+  } });
+  expect((await read(who, id)).messages).toEqual([]);
+  expect(await post(who, "tree-send", {}, id)).toEqual(result);
+  expect(rig.fleet.calls.filter(c => c.op === "pane.send")).toHaveLength(1);
 });
