@@ -32,7 +32,8 @@ directory, a disk image) therefore holds words people wrote, in the clear.
 4. **Sealing.** Text is sealed in the hub with AES-256-GCM from `node:crypto`, a fresh random 96-bit nonce per value,
    and additional data that binds the table, the row id, the column and the key id, so a value moved to another place
    does not open. One text value: `s1.<keyId>.<nonce>.<ciphertext and tag>`, base64url. Sealed: the record's text and
-   samples, comment text and a words comment's quote, and the text of Manager deliveries still to be sent. In the
+   samples, comment text and a words comment's quote, the text of Manager deliveries still to be sent,
+   and each whole Relay talk in `relay_questions.data`, bound to its talk id. In the
    clear: ids, times, kinds, flags and the names of people, topics and lanes, which are needed to list, sort and decide
    rights, and **board text, briefs, decision text and `pending_answers`**, which tables a release already ships keep
    whole (below, item 8). Whether a row is sealed is recorded **per row**, in a `sealed` column the migration adds (0 by

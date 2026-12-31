@@ -3,6 +3,7 @@ import { isAbsolute, join } from "node:path";
 import { MORNDO_REPO, REPO_NAME, DECISION_SETTLE_MS, WORKER_ASK_GRACE_MS, type ProofMode } from "@morndo/domain";
 
 export type Config = {
+  relayUrl?: string | null;
   dataDir: string;
   port: number;
   origin: string;                  // what the browser shows in its address bar, e.g. https://host.example:8443
@@ -196,6 +197,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): LoadedConfig {
     proofRepos: proofReposOf(env),
     blockGate: blockGateOf(env),
     githubTokenFile: tokenFileOf(env),
+    relayUrl: env.MORNDO_RELAY_URL || null,
     forgeUrl: forgeUrlChecked(env),
   };
 }

@@ -15,11 +15,12 @@
   let { children } = $props();
   let engines = $state(false);
   let updates = $state(false);
+  let relay = $state(false);
   const WIDE = "(min-width: 900px)";
   let wide = $state(window.matchMedia(WIDE).matches);
 
   const pathname = $derived(page.url.pathname);
-  const sections = $derived(settingsSections({ engines, updates }));
+  const sections = $derived(settingsSections({ engines, updates, relay }));
   const active = $derived(sectionFromPath(pathname));
   const indexOnly = $derived(!wide && isSettingsIndex(pathname));
   const phoneSection = $derived(!wide && !isSettingsIndex(pathname));
@@ -28,8 +29,8 @@
     const mq = window.matchMedia(WIDE);
     const set = () => { wide = mq.matches; };
     mq.addEventListener("change", set);
-    void api.get<{ engines?: boolean; updates?: boolean }>("/api/me").then(
-      me => { engines = me.engines === true; updates = me.updates === true; },
+    void api.get<{ engines?: boolean; updates?: boolean; relay?: boolean }>("/api/me").then(
+      me => { engines = me.engines === true; updates = me.updates === true; relay = me.relay === true; },
       () => {},
     );
     return () => mq.removeEventListener("change", set);

@@ -64,7 +64,8 @@ export function redactFeed(frame: unknown): unknown {
 // Identity, pairing, login, step-up and the push key are ceremonies the client must receive unchanged. Every other
 // JSON body still blanks key material.
 export function redactResponse(path: string, body: unknown): unknown {
-  if (path === "/api/identity" || path === "/api/identity/prove" || path === "/api/push/key"
+  // Approval depends on the exact bytes shown. Relay views contain no credentials.
+  if (path === "/api/relay" || path === "/api/identity" || path === "/api/identity/prove" || path === "/api/push/key"
     || path.startsWith("/api/pair/") || path.startsWith("/api/login/") || path.startsWith("/api/stepup/")
     || path.startsWith("/api/signins")) return body;
   return redactFeed(body);

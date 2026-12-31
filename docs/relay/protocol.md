@@ -165,13 +165,13 @@ Relay's current stop number. Send a signed stop above both that number
 and the highest stop number sent in a lease that exposed the old copy.
 Then perform the local start and issue new agent keys.
 
-Read again from the saved cursor. For this recovery read, accept the
-first page without comparing its `after_mark`. Use the last row and mark
-as the new cursor. Compare marks on subsequent pages as usual and lease
-from the newest row and mark after paging. Rows written by the old copy
-before detection carry the usual event fields without a provenance flag.
-Use the recovery pages to establish the new cursor, without replaying
-those events as trusted history.
+Read again from row zero with the zero mark, even if Relay's highest row
+has reached the saved cursor. Compare `after_mark` on every page from the
+first one on. A mark that differs means an old copy once more. Lease from
+the newest row and mark after paging. Rows written by the old copy before
+detection carry the usual event fields without a provenance flag. Use the
+recovery pages to establish the new cursor, without replaying those events
+as trusted history.
 
 A question send supplies its approval envelope as `approval`. Use
 `action=send-question` and `to=grok`. Use the current talk, the stored
