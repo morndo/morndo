@@ -82,7 +82,7 @@ it("reads a file and advises about scripts, handlers, network pictures, network 
 
 it.each([
   '<div id="sample"></div><script>document.getElementById("sample").textContent = "Sample stock";</script>',
-  '<!doctype html><html><head><title>Sample title</title><style>p { color: lime }</style></head><body><!-- Sample stock --><noscript> &nbsp; </noscript><template><template><p>Sample stock</p></template><img src="data:image/gif;base64,R0lGODlh"></template><p>&nbsp;&#8203;</p></body></html>',
+  '<!doctype html><html><head><title>Sample title</title><style>p { color: lime }</style><script>/* draw stock */</script></head><body><!-- Sample stock --><noscript> &nbsp; </noscript><template><template><p>Sample stock</p></template><img src="data:image/gif;base64,R0lGODlh"></template><p>&nbsp;&#8203;</p></body></html>',
   '<canvas width="32" height="24"></canvas><script>/* draw the sample stock */</script>',
   '<svg><title>Sample stock</title><defs><path d="M1 1h2"></path></defs></svg><script>/* draw the sample stock */</script>',
 ])("refuses HTML with no content in the page view before sending it", async html => {
