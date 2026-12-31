@@ -7,8 +7,8 @@ import { expect, it } from "vitest";
 
 const script = fileURLToPath(new URL("../../ios/scripts/standin.mjs", import.meta.url));
 
-it.each(["--design", "--plain"])("serves the phone roster's agent and transcript in %s", async mode => {
-  const child = spawn(process.execPath, [script, mode], { stdio: ["ignore", "pipe", "inherit"] });
+async function withPhone(mode: string[], run: (root: string) => Promise<void>) {
+  const child = spawn(process.execPath, [script, ...mode], { stdio: ["ignore", "pipe", "inherit"] });
   const closed = once(child, "close");
   try {
     const lines = createInterface({ input: child.stdout });
@@ -19,7 +19,15 @@ it.each(["--design", "--plain"])("serves the phone roster's agent and transcript
       })(),
       closed.then(() => { throw new Error("The phone stand-in exited before it bound a port."); }),
     ]);
-    const root = address + "/api/cockpit";
+    await run(address + "/api/cockpit");
+  } finally {
+    child.kill();
+    await closed;
+  }
+}
+
+it.each(["--design", "--plain"])("serves the phone roster's agent and transcript in %s", async mode => {
+  await withPhone([mode], async root => {
     const roster = await (await fetch(root + "/sidebar")).json() as SidebarView;
     const rows = [...roster.groups.flatMap(group => group.lanes), ...roster.managerLanes];
     const agent = rows.find(row => row.title === (mode === "--plain" ? "Labels" : "Site builder"));
@@ -55,8 +63,25 @@ it.each(["--design", "--plain"])("serves the phone roster's agent and transcript
       expect(offline.status).toBe(200);
       expect(await offline.json()).toMatchObject({ message: { delivery: { state: "failed" } } });
     }
-  } finally {
-    child.kill();
-    await closed;
-  }
+  });
+});
+
+it("serves both files on the interactive Offer writer's thread", async () => {
+  await withPhone([], async root => {
+    const thread = await fetch(root + "/threads/lane:sequence-b");
+    expect(thread.status).toBe(200);
+    const { messages } = await thread.json() as ThreadView;
+    const attachments = messages.filter(message => message.attachment);
+    expect(attachments.map(message => message.text)).toEqual([
+      "offer-notes.txt — The draft for review.",
+      "offer-counts.txt",
+    ]);
+    for (const message of attachments) {
+      const file = new URL(message.attachment!.url, root);
+      expect(file.pathname).toMatch(/^\/api\/files\/[a-f0-9]{32}$/);
+      const downloaded = await fetch(root + file.pathname.slice("/api".length));
+      expect(downloaded.status).toBe(200);
+      expect((await downloaded.text()).length).toBeGreaterThan(0);
+    }
+  });
 });

@@ -219,6 +219,26 @@ final class DecisionJourneyTests: XCTestCase {
         XCTAssertEqual(draft.value as? String, "Check the blue cover.")
     }
 
+    @MainActor func testAgentShowsAnOpenableFileWithAndWithoutACaption() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let address = ProcessInfo.processInfo.environment["MORNDO_IOS_STANDIN"] ?? "http://127.0.0.1:44271"
+        app.launchArguments = ["--hub-url", address]
+        app.launch()
+        let agents = tab("Agents", in: app)
+        XCTAssertTrue(agents.waitForExistence(timeout: 20))
+        agents.tap()
+        let row = app.buttons["agent-row-sequence-b"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let captioned = app.buttons["offer-notes.txt"]
+        XCTAssertTrue(captioned.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["The draft for review."].exists)
+        XCTAssertTrue(app.buttons["offer-counts.txt"].exists)
+        captioned.tap()
+        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 10))
+    }
+
     @MainActor func testReadAnswerTakeBackAndReturn() {
         continueAfterFailure = false
         let app = XCUIApplication()
