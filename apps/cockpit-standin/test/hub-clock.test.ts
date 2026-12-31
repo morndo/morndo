@@ -59,9 +59,9 @@ it.each(["dev", "gtm"] as const)("shows the last due written slot with readable 
   expect(before.at).toBe(now);
   expect(before.written).toMatchObject({ slot: "2026-11-15T18:00", state: "here" });
   const bullets = before.written!.blocks.flatMap(block => block.markdown.split("\n")).filter(line => line.startsWith("- "));
-  expect(bullets).toHaveLength(3);
-  const links = bullets.flatMap(line => [...line.matchAll(/\]\(morndo:\/\/(lane|decision)\/([a-z0-9-]+)\)/g)]);
-  expect(links.map(link => link[1]!).sort((a, b) => a.localeCompare(b))).toEqual(["decision", "lane"]);
+  expect(bullets).toHaveLength(4);
+  const links = bullets.flatMap(line => [...line.matchAll(/\]\(morndo:\/\/(lane|decision|page)\/([a-z0-9-]+)\)/g)]);
+  expect(links.map(link => link[1]!).sort((a, b) => a.localeCompare(b))).toEqual(["decision", "lane", "page", "page"]);
   for (const [, kind, id] of links) expect((await fetch(`${base}/${kind}s/${id}`)).status).toBe(200);
   const archive = (await (await fetch(base + "/briefs")).json()) as import("@morndo/cockpit-api").BriefArchive;
   expect(archive.items.some(item => item.slot === before.written!.slot)).toBe(false);
