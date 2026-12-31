@@ -2,7 +2,7 @@
   // Step-up for the Mac app. The session that asked already has a flow. This page runs that passkey prompt and
   // opens morndo://step-up itself.
   import { startAuthentication } from "@simplewebauthn/browser";
-  import { api, explain } from "$lib/api.ts";
+  import { api, explain } from "#lib/api.ts";
 
   const params = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
   const flow = params.get("flow") ?? "";

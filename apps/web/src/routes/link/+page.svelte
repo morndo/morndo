@@ -8,12 +8,12 @@
   // A Mac that asked to be signed in by link request (S8b) is named, with the person it signs in; the same code, passkey
   // check and proof apply, and the Mac keeps its token only if the proof matches and the hub proves this identity.
   import { onMount } from "svelte";
-  import { api, ApiError, explain } from "$lib/api.ts";
-  import { withStepUp } from "$lib/stepup.ts";
-  import { readPin } from "$lib/hub.ts";
-  import { identityProof } from "$lib/linking.ts";
-  import Fingerprint from "$lib/Fingerprint.svelte";
-  import CodeInput from "$lib/CodeInput.svelte";
+  import { api, ApiError, explain } from "#lib/api.ts";
+  import { withStepUp } from "#lib/stepup.ts";
+  import { readPin } from "#lib/hub.ts";
+  import { identityProof } from "#lib/linking.ts";
+  import Fingerprint from "#lib/Fingerprint.svelte";
+  import CodeInput from "#lib/CodeInput.svelte";
 
   type Details = {
     createdAt: number; expiresAt: number; requester: { login: string | null };

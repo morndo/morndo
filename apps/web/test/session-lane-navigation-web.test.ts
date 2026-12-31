@@ -88,6 +88,27 @@ async function wire(tab: Page) {
 
 const sizes = [{ width: 1280, height: 800 }, { width: 390, height: 844 }] as const;
 
+it("the lane's own Back after a reload pops its entry, so Forward opens the lane again", { timeout: 60_000 }, async () => {
+  const context = await web.browser.newContext({ viewport: { width: 390, height: 844 } });
+  try {
+    const tab = await context.newPage();
+    await wire(tab);
+    await tab.goto(web.url);
+    await tab.locator('[data-chat="proofread"]').click();
+    const transcript = tab.getByText(MESSAGE);
+    await transcript.waitFor();
+    await tab.reload();
+    await transcript.waitFor();
+    await tab.getByRole("button", { name: "Back to chats" }).click();
+    await tab.locator('[data-chat="woodwork"]').waitFor();
+    await tab.goForward();
+    await transcript.waitFor({ timeout: 5_000 });
+    expect(new URL(tab.url()).search).toBe(laneUrl.slice(1));
+  } finally {
+    await context.close();
+  }
+});
+
 for (const viewport of sizes) {
   const phone = viewport.width === 390;
   const pick = (tab: Page, name: string) => phone ? tab.locator(`[data-chat="${name.toLowerCase()}"]`) : tab.locator("button.row").getByText(name, { exact: true });

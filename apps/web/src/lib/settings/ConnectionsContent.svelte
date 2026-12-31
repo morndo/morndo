@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { CONNECTION_WORDS } from "@morndo/protocol";
-  import { api } from "$lib/api.ts";
-  import ConnectionsBoard from "$lib/connections/ConnectionsBoard.svelte";
+  import { api } from "#lib/api.ts";
+  import ConnectionsBoard from "#lib/connections/ConnectionsBoard.svelte";
 
   let { embedded = false }: { embedded?: boolean } = $props();
   let connectionsOn = $state<boolean | null>(null);

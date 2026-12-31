@@ -2,18 +2,18 @@
   // Engines (ADR-0013): per role, which provider and model does the work and what falls back, as the engine layer's
   // CLI holds it. The page edits a draft with the domain's rules; Save sends only what changed, with the version it
   // was read at, after a fresh passkey check when the step-up window has passed (a save is a Command, AC7).
-  import "$lib/phone/phone.css";
+  import "#lib/phone/phone.css";
   import { onMount } from "svelte";
   import { beforeNavigate, goto } from "$app/navigation";
   import ChevronLeft from "@lucide/svelte/icons/chevron-left";
   import { changesBetween, type RoleEngines } from "@morndo/domain";
   import { CONNECTION_WORDS, type EnginesView } from "@morndo/protocol";
-  import { api, ApiError, explain } from "$lib/api.ts";
-  import { withStepUp } from "$lib/stepup.ts";
-  import ConnectionsContent from "$lib/settings/ConnectionsContent.svelte";
-  import AccountsSection from "$lib/signin/AccountsSection.svelte";
-  import RoleCard from "$lib/engines/RoleCard.svelte";
-  import { availabilityWords, engineWords, problemWords, providerName } from "$lib/engines/words.ts";
+  import { api, ApiError, explain } from "#lib/api.ts";
+  import { withStepUp } from "#lib/stepup.ts";
+  import ConnectionsContent from "#lib/settings/ConnectionsContent.svelte";
+  import AccountsSection from "#lib/signin/AccountsSection.svelte";
+  import RoleCard from "#lib/engines/RoleCard.svelte";
+  import { availabilityWords, engineWords, problemWords, providerName } from "#lib/engines/words.ts";
 
   type Page = { kind: "loading" } | { kind: "off" } | { kind: "failed"; message: string } | { kind: "ready" };
   let page = $state<Page>({ kind: "loading" });
