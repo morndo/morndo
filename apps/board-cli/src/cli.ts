@@ -3,7 +3,7 @@
 // given streams, so the tests drive it against an in-process hub and the entry point (main.ts) wires the real ones.
 // Exit codes: 0 done, 1 the hub refused (one line on stderr, in words an agent can act on), 2 usage, 3 the hub can't
 // be reached or didn't answer in a shape this CLI knows.
-import { inboxItems, isDecisionAnswered, isIdleForStale, staleMessage, staleTasks, watchedKeys, type JudgedWait, type MergeRecord, type MergedView, type Task, type TaskEvent, type TaskKey, type TaskStatus, type Wait } from "@morndo/domain";
+import { inboxItems, isDecisionAnswered, isIdleForStale, outsideSender, staleMessage, staleTasks, watchedKeys, type JudgedWait, type MergeRecord, type MergedView, type OutsideMessage, type Task, type TaskEvent, type TaskKey, type TaskStatus, type Wait } from "@morndo/domain";
 import { mapLimit } from "@morndo/service-kit";
 import { LaneUsage } from "@morndo/protocol";
 import { promptFor } from "./prompt.ts";
@@ -56,6 +56,10 @@ export const HELP = `morndo-board: the team's board, for the manager and the lan
   move T-12 <status> [--why "…"]        any move the rules allow
   comment T-12 "…"                      a line on the task's record
   edit T-12 [--title "…"] [--desc "…"] [--priority P]   (manager only)
+  tell [--now] [--from <who>] [--key <key>] "<text>"|-
+                                        leave a message for the Manager
+  Use --now only when production is harmed, somebody is in danger or a break-in, a person waits for an answer today, a deadline within the hour.
+  outside [<id>] [--json]               the last seven days of outside messages (manager only)
   whoami                                who the hub takes this call for
   prompt --role manager|worker          the instructions block for a lane's prompt
 
@@ -116,6 +120,34 @@ function explain(error: string, other: string | undefined, from: string | undefi
     default: return error;
   }
 }
+
+const OUTSIDE_PATH = "/api/agent/outside";
+const OUTSIDE_UPDATING = "the hub is updating; try again in a minute";
+
+function outsideRefusal(error: unknown, status: number): string {
+  switch (error) {
+    case "bad_request": return "check the text (1 to 2000 characters), sender (one line, 1 to 40 characters) and key (1 to 120 characters)";
+    case "key_conflict": return "that key was already used for different text";
+    case "too_many_waiting": return "too many messages are waiting for the Manager; try again later";
+    case "updating": return OUTSIDE_UPDATING;
+    case "no_manager_queue": return "the Manager's delivery queue is unavailable";
+    case "not_allowed": return "this token isn't allowed to make that request";
+    case "outside_unknown": return "no such outside message in the last seven days";
+    case "revoked": case "no_token": case "unknown_token": case "rate_limited": case "board_off":
+      return explain(error, undefined, undefined, undefined);
+    default: return `the hub refused the request (HTTP ${status})`;
+  }
+}
+
+function isOutsideMessage(value: unknown): value is OutsideMessage {
+  if (!value || typeof value !== "object") return false;
+  const m = value as Partial<OutsideMessage>;
+  return typeof m.id === "string" && typeof m.text === "string" && typeof m.from === "string" && typeof m.via === "string"
+    && typeof m.at === "number" && Number.isFinite(new Date(m.at).getTime()) && (m.level === "now" || m.level === "later");
+}
+
+// Keep terminal control sequences visible without letting the sender run them.
+const outsideWords = (text: string) => text.replace(/(?![\n\t])[\p{Cc}\p{Cf}]/gu, c => `\\u{${c.codePointAt(0)!.toString(16)}}`);
 
 const when = (t: number) => new Date(t).toISOString().slice(0, 16).replace("T", " ");
 // B21 (ADR-0041): the instant an unset MORNDO_BLOCK_GATE refuses from — the same date the hub's own setting reads
@@ -258,8 +290,16 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
   // before it takes a value), so the set is picked before the line is parsed.
   const word = argv.find(a => !a.startsWith("--"));
   const scheduled = word === "brief" && ["start", "stop", "facts", "file"].includes(argv.filter(a => !a.startsWith("--"))[1] ?? "");
-  const { positional, flags } = parseArgs(argv, word === "brief" && !scheduled ? ["out-json"] : ["json", "out-json", "hook"]);
+  const literal = word === "tell" ? argv.indexOf("--") : -1;
+  const { positional, flags } = parseArgs(literal < 0 ? argv : argv.slice(0, literal),
+    word === "brief" && !scheduled ? ["out-json"] : ["json", "out-json", "hook", ...(word === "tell" ? ["now"] : [])]);
   const [cmd = "help", ...rest] = positional;
+  if (literal >= 0) rest.push(...argv.slice(literal + 1));
+  const outside = cmd === "tell" || cmd === "outside";
+  const redact = (line: string) => {
+    const credential = env.MORNDO_AGENT_TOKEN;
+    return outside && credential ? line.replaceAll(credential, "[redacted]") : line;
+  };
   const text = (f: string) => (typeof flags[f] === "string" ? (flags[f] as string) : undefined);
   // Under --json, stdout is exactly one JSON document (jq reads it), so every sentence that is not that document goes
   // to stderr instead — the notice helper is the one way each of them is written. brief's old `--show --json` still
@@ -280,7 +320,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
     const hub = (env.MORNDO_HUB ?? "").replace(/\/+$/, "");
     const token = env.MORNDO_AGENT_TOKEN ?? "";
     if (!hub || !token) throw new Usage("set MORNDO_HUB (the hub's address) and MORNDO_AGENT_TOKEN (from `morndo agent-token new`)");
-    const lane = env.MORNDO_LANE?.trim() || (await io.lane());
+    const lane = outside ? null : env.MORNDO_LANE?.trim() || (await io.lane());
     const call = async (method: "GET" | "POST", path: string, body?: unknown, markdown?: string): Promise<Record<string, unknown>> => {
       let res: Response;
       try {
@@ -288,13 +328,16 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
           method, headers: { authorization: `Bearer ${token}`, ...(lane ? { "x-morndo-lane": lane } : {}), ...(path === USAGE_PATH && env.MORNDO_ACCOUNT ? { "x-morndo-account": env.MORNDO_ACCOUNT } : {}), ...(markdown !== undefined ? { "content-type": "text/markdown" } : body === undefined ? {} : { "content-type": "application/json" }) },
           ...(markdown !== undefined ? { body: markdown } : body === undefined ? {} : { body: JSON.stringify(body) }),
         });
-      } catch (e) { throw new Unreachable(`can't reach the hub at ${hub}: ${(e as Error).message}`); }
+      } catch (e) {
+        throw new Unreachable(outside ? "can't reach the hub" : `can't reach the hub at ${hub}: ${(e as Error).message}`);
+      }
       if (scheduled && res.status === 404) throw new Refused("This hub does not know scheduled briefs yet.", 404);
       if (path === USAGE_PATH && res.status === 404) throw new Refused("This hub does not support lane usage yet.", 404);
       let data: unknown;
       try { data = await res.json(); } catch { throw new Unreachable(`the hub at ${hub} answered ${res.status} without JSON`); }
       if (typeof data !== "object" || data === null) throw new Unreachable(`the hub answered ${res.status} in a shape this CLI doesn't know`);
       const d = data as Record<string, unknown>;
+      if (!res.ok && outside) throw new Refused(outsideRefusal(d.error, res.status), res.status);
       if (!res.ok) throw new Refused(explain(typeof d.error === "string" ? d.error : `http_${res.status}`, typeof d.other === "string" ? d.other : undefined, typeof d.from === "string" ? d.from : undefined, typeof d.detail === "string" ? d.detail : undefined), res.status);
       return d;
     };
@@ -409,6 +452,43 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
           data = await call("POST", `/api/agent/lanes/${encodeURIComponent(first)}/topic`, { topicId: second });
         } else throw new Usage(usage);
         io.out(asJson ? JSON.stringify(data) : String(data.id));
+        return 0;
+      }
+      case "tell": {
+        const usage = 'usage: morndo-board tell [--now] [--from <who>] [--key <key>] "<text>"|-';
+        if (rest.length !== 1 || !rest[0]?.trim() || Object.keys(flags).some(f => !["now", "from", "key"].includes(f))
+            || typeof flags.now === "string" || flags.from === true || flags.key === true) throw new Usage(usage);
+        let message = rest[0];
+        if (message === "-") {
+          if (!io.readFile) throw new Usage(usage);
+          try { message = await io.readFile("-"); }
+          catch { throw new Usage("couldn't read the text from stdin"); }
+        }
+        if (!message.trim()) throw new Usage("give the message text as an argument or on stdin");
+        const d = await call("POST", OUTSIDE_PATH, { text: message, from: text("from"), level: flags.now === true ? "now" : "later", key: text("key") });
+        if (typeof d.id !== "string" || (d.level !== "now" && d.level !== "later"))
+          throw new Unreachable("the hub didn't give a receipt for the message");
+        const timing = d.level === "now" ? "for the next check" : "for the next digest";
+        const reason = d.because === "too_many_now" ? " (this token has used its six urgent messages for the hour)" : "";
+        io.out(redact(`Stored ${outsideWords(d.id)} ${timing}${reason}.`));
+        return 0;
+      }
+      case "outside": {
+        if (rest.length > 1 || Object.keys(flags).some(f => f !== "json"))
+          throw new Usage("usage: morndo-board outside [<id>] [--json]");
+        const id = rest[0];
+        const d = await call("GET", id === undefined ? OUTSIDE_PATH : `${OUTSIDE_PATH}?id=${encodeURIComponent(id)}`);
+        if (id !== undefined) {
+          if (!isOutsideMessage(d.message)) throw new Unreachable("the hub didn't give the outside message");
+          const m = d.message;
+          io.out(redact(asJson ? JSON.stringify(m, null, 2) : `${outsideSender(m.from, m.via)}\n${outsideWords(m.text)}`));
+          return 0;
+        }
+        if (!Array.isArray(d.messages) || !d.messages.every(isOutsideMessage))
+          throw new Unreachable("the hub didn't give the outside message history");
+        if (asJson) io.out(redact(JSON.stringify(d.messages, null, 2)));
+        else if (d.messages.length === 0) io.out("No outside messages in the last seven days.");
+        else for (const m of d.messages) io.out(redact(outsideWords(`${m.id}  ${when(m.at)}  ${outsideSender(m.from, m.via)}  ${m.level}`)));
         return 0;
       }
       case "whoami": {
@@ -747,9 +827,9 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
         throw new Usage(`unknown command ${JSON.stringify(cmd)}; try morndo-board help`);
     }
   } catch (e) {
-    if (e instanceof Usage) { io.err(e.message); return 2; }
-    if (e instanceof Refused) { io.err(scheduled ? e.message : `refused: ${e.message}`); return 1; }
-    if (e instanceof Unreachable) { io.err(e.message); return 3; }
+    if (e instanceof Usage) { io.err(redact(e.message)); return 2; }
+    if (e instanceof Refused) { io.err(redact((scheduled || (outside && e.message === OUTSIDE_UPDATING)) ? e.message : `refused: ${e.message}`)); return 1; }
+    if (e instanceof Unreachable) { io.err(redact(e.message)); return 3; }
     throw e;
   }
 }

@@ -62,6 +62,7 @@ import { EnginesService } from "./application/engines-service.ts";
 import { ConnectionsPageService } from "./application/connections-page.ts";
 import { BoardService } from "./application/board-service.ts";
 import { BoardInbox, MergedSweep, StaleSweep, fleetDeliverText } from "./application/board-inbox.ts";
+import { OutsideInbox } from "./application/outside-inbox.ts";
 import { ProofService } from "./application/proof-service.ts";
 import { BoardProjector } from "./application/board-projector.ts";
 import { fleetRuns } from "./adapters/fleet-runs.ts";
@@ -106,8 +107,8 @@ const HELP = `morndo: your agents, on your phone.
   morndo lanes …          every node's lanes through the fleet: list, peek, send, keys, start, stop, status,
                           events (morndo lanes --help)
   morndo job …            start, list, show, read the logs of and cancel this node's jobs (morndo job start --notify …)
-  morndo agent-token new <name> --role manager|worker [--scope usage-pool]
-                          a token for the manager's lane, or one the worker lanes share (shown once)
+  morndo agent-token new <name> --role manager|worker [--scope ${AGENT_SCOPES.join("|")}]
+                          issue an agent token (shown once)
   morndo relay keys | token | stop
   morndo agent-token list
   morndo agent-token revoke <id>
@@ -642,8 +643,11 @@ switch (cmd) {
     });
     shutdown.onStop(() => transcription.close());
     void transcription.start().then(() => {}, e => log.warn("transcription: probe failed", e));
+    const outside = new OutsideInbox({
+      store, lane: config.managerWindow, deliver: fleet ? fleetDeliverText(fleetDeliveries(fleet.client)) : null,
+    });
     const http = startHttp({
-      relayAgents: agents,
+      relayAgents: agents, outside: fleet !== null, outsideInbox: outside,
       deferBriefSchedule: true,
       config, identity, access, observation, steering, escalations, remote, store, files, inbox, reading, presence,
       push: { publicKey: vapid.publicKey, notifications }, engines, connections, board: { service: board, agents, proof }, usage, jobs, queue, alerts, ...(fleet ? { changes: fleet.ports.changes } : {}),
@@ -764,7 +768,7 @@ switch (cmd) {
       if (!id) { process.stderr.write("usage: morndo agent-token revoke <id>\n"); store.close(); throw await exitAfterOutput(2); }
       print(agents.revoke(id) ? `revoked ${id}` : `no active agent token ${id}`);
     } else {
-      process.stderr.write("usage: morndo agent-token new <name> --role manager|worker [--scope usage-pool] | list | revoke <id>\n");
+      process.stderr.write(`usage: morndo agent-token new <name> --role manager|worker [--scope ${AGENT_SCOPES.join("|")}] | list | revoke <id>\n`);
       store.close();
       await exitAfterOutput(2);
     }

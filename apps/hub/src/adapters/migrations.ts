@@ -780,6 +780,39 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE TABLE relay_token (id INTEGER PRIMARY KEY CHECK(id=1), hash TEXT NOT NULL);
     `),
   },
+  {
+    version: 52,
+    name: "outside messages and their pending digest",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE outside_messages (
+        id TEXT PRIMARY KEY NOT NULL,
+        token_id TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        level TEXT NOT NULL CHECK(level IN ('now', 'later')),
+        because TEXT,
+        key_hash TEXT,
+        body TEXT NOT NULL,
+        retired_at INTEGER,
+        state TEXT NOT NULL DEFAULT 'waiting' CHECK(state IN ('waiting', 'batched', 'history'))
+      );
+      CREATE INDEX outside_messages_at ON outside_messages (at);
+      CREATE INDEX outside_messages_retired ON outside_messages (retired_at) WHERE retired_at IS NOT NULL;
+      CREATE INDEX outside_messages_token_at ON outside_messages (token_id, at);
+      CREATE INDEX outside_messages_key ON outside_messages (token_id, key_hash, at);
+      CREATE INDEX outside_messages_state ON outside_messages (state, level, at);
+      CREATE TABLE outside_digest (
+        slot INTEGER PRIMARY KEY CHECK(slot = 1),
+        id TEXT NOT NULL,
+        lane TEXT NOT NULL,
+        oldest_at INTEGER NOT NULL,
+        message_count INTEGER NOT NULL CHECK(message_count >= 0),
+        body TEXT NOT NULL,
+        target TEXT NOT NULL DEFAULT 'unbound',
+        bound_at INTEGER
+      );
+    `),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

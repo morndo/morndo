@@ -3,11 +3,14 @@
 // doesn't keep sticky is said once in the log at start (plan.md Review Focus 5). The real hub as a child process on port
 // 0 and a temporary home, against the fake fleet on a real Unix socket. Never the owner's hub, fleet or ports.
 import { type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { setTimeout as delay } from "node:timers/promises";
+import { openKeyring } from "../src/adapters/record-keys.ts";
+import { OutsideStore } from "../src/adapters/outside-store.ts";
 import { Store } from "../src/adapters/store.ts";
 import { spawnHub } from "./cli-teardown.ts";
 import { localNode, memoryBackend, startFakeFleet, until, type FakeFleet } from "./helpers/fake-fleet.ts";
@@ -135,3 +138,23 @@ describe("morndo serve with a fleet slow to answer the queue's reads", () => {
     expect(served - (read?.at ?? 0), out).toBeLessThan(2500);
   });
 });
+
+it("holds an outside pass at startup and on the timer until the hub's update hold is removed", async () => {
+  await fleetWith("manager");
+  const store = new Store(dir, { keys: openKeyring({ path: testKeyring() }) });
+  const admission = new OutsideStore(store).admit({ id: "gauge-7", name: "rain-gauge" }, {
+    text: "The pump stopped.", from: "rain-gauge", level: "now",
+  }, Date.now());
+  expect(admission.ok).toBe(true);
+  store.close();
+
+  const hold = join(dir, "hold.json");
+  writeFileSync(hold, JSON.stringify({ since: new Date().toISOString(), services: ["hub"], reason: "drain", version: "0.1.0" }));
+  await serve({ MORNDO_HOLD_FILE: hold });
+  const calls = () => fleet.deliveryCalls.filter(d => d.id.startsWith("hub:outside:"));
+  await delay(5200);
+  expect(calls()).toEqual([]);
+  rmSync(hold);
+  await until(() => calls().length === 1, 8000);
+  expect(calls()[0]).toMatchObject({ lane: "manager", text: expect.stringContaining("The pump stopped.") });
+}, 20_000);
