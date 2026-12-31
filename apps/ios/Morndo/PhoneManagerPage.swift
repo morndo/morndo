@@ -21,21 +21,24 @@ struct PhoneManagerPage: View {
         VStack(spacing: 0) {
             PhoneOfficeHeader(workspace: workspace)
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    heading
-                    if manager.canWrite {
-                        transcript
-                    } else if let notice = manager.notice {
-                        Text(notice).phoneSans(17).phoneWrap()
-                    } else if let failure = workspace.sidebar.failure {
-                        Text(failure).phoneSans(16).phoneWrap()
-                    } else {
-                        ProgressView()
+                VStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 20) {
+                        heading
+                        if manager.canWrite {
+                            transcript
+                        } else if let notice = manager.notice {
+                            Text(notice).phoneSans(17).phoneWrap()
+                        } else if let failure = workspace.sidebar.failure {
+                            Text(failure).phoneSans(16).phoneWrap()
+                        } else {
+                            ProgressView()
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+                    .phoneCaptureReady(captureReady)
+                    Color.clear.frame(height: 0).id("conversation-end")
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
-                .phoneCaptureReady(captureReady)
             }
             .scrollPosition($position)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -47,14 +50,19 @@ struct PhoneManagerPage: View {
                 manager.atBottom = near
             }
             .onChange(of: chat.messages.last?.id) { _, last in
-                guard let last, manager.followsLastRow(me: workspace.office?.me.id) else { return }
-                position.scrollTo(id: last, anchor: .bottom)
+                guard last != nil, manager.followsLastRow(me: workspace.office?.me.id) else { return }
+                scrollToEnd()
             }
             .onChange(of: manager.arrivedSend) { _, id in
-                if let id { position.scrollTo(id: id, anchor: .bottom) }
+                guard let id else { return }
+                if id == chat.messages.last?.id {
+                    scrollToEnd()
+                } else {
+                    position.scrollTo(id: id, anchor: .bottom)
+                }
             }
             .onChange(of: tabs.selected) {
-                if tabs.selected == .manager && manager.followNewest { position.scrollTo(edge: .bottom) }
+                if tabs.selected == .manager && manager.followNewest { scrollToEnd() }
             }
             .onChange(of: tabs.topRequest) {
                 if tabs.selected == .manager { position.scrollTo(edge: .top) }
@@ -65,6 +73,11 @@ struct PhoneManagerPage: View {
             .onDisappear { preview.dismiss() }
         }
         .foregroundStyle(PhoneColor.text)
+    }
+
+    private func scrollToEnd() {
+        // A bound bottom edge counts the keyboard inset twice. Target the mark below the suggestions.
+        position.scrollTo(id: "conversation-end", anchor: .bottom)
     }
 
     private var heading: some View {
