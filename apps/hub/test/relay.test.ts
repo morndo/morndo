@@ -3,7 +3,7 @@ import { HoldWatch } from "@morndo/service-kit";
 import { loadConfig } from "../src/config.ts";
 import { chmodSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { test, afterEach, expect, vi } from "vitest";
+import { describe, test, afterEach, expect, vi } from "vitest";
 import { parse, zero, report, question, answer, sha, type Envelope } from "@morndo/relay";
 import { Relay } from "../src/application/relay.ts";
 import { rotateRelayToken, relayStore, relayKeys, relayUrl, relayRequest } from "../src/adapters/relay.ts";
@@ -1465,4 +1465,84 @@ test("a slow Relay read refuses the tap without waiting for the poll to finish",
   expect(result?.status, "the owner request must finish while the read is still pending").toBe(503);
   expect(await result?.json()).toEqual({ error: "relay_unreachable" });
   expect(relay.status(talk)).not.toHaveProperty("approval");
+});
+
+test.each([false, true])("a newer recall in the lease reply fences work until the read (question: %s)", async (withQuestion) => {
+  const { relay, peer, owner, advance } = await setup();
+  await relay.tick();
+  if (withQuestion) relay.submit(talk, free);
+
+  advance(60);
+  peer.reply.mockResolvedValueOnce({ ...peer.page, after_mark: mark(1), rows: [] });
+  peer.reply.mockImplementationOnce(async (op, args) => {
+    expect(op).toBe("lease");
+    return { lease_end: Number(args.until), recall: addRecall(peer, "gap", now + 60) };
+  });
+  if (withQuestion) {
+    // The tap's own read can be up to date at first and still miss a recall written by its renewal.
+    const response = await owner("tap", pageTap(relay));
+    expect.soft(response.status, "a tap must wait for the recall named in the lease reply").toBe(409);
+  } else {
+    await relay.tick();
+  }
+
+  expect(relay.view().recall).toBe(0);
+  for (const step of ["fetch", "call", "send"])
+    expect.soft(relay.may(talk, step), `asker ${step} must wait for the recall named in the lease reply`).toBe(false);
+  expect.soft(relay.status(talk).next).toBe("nothing");
+  expect.soft(relay.status(talk).approval).toBeUndefined();
+
+  await relay.tick();
+  expect(relay.view().recall).toBe(2);
+  expect(relay.may(talk, "fetch")).toBe(true);
+  if (withQuestion) {
+    const response = await owner("tap", pageTap(relay));
+    expect(response.status).toBe(200);
+    expect(relay.status(talk).approval?.document).toContain("\nrecall=2\n");
+    expect(relay.status(talk).next).toBe("send");
+  } else {
+    expect(relay.may(talk, "call")).toBe(true);
+  }
+});
+
+describe.each(["restart", "gap"] as const)("after a %s recall", (reason) => {
+  test.each(["fetched", "confirmed", "answered"] as const)("the hub keeps the original approval for a question already %s", async (progress) => {
+    const { relay, peer, owner, advance } = await setup();
+    await relay.tick();
+    relay.submit(talk, free);
+    relay.tap(pageTap(relay));
+
+    const add = (event: object) => {
+      const row = ++peer.page.highest;
+      peer.page.rows.push({ ...event, row, mark: mark(row), time: now });
+    };
+    add({ event: "confirmed", id: talk + "/report", by: "asker" });
+    const parsed = question(free, 1);
+    add({ event: "message", kind: "question", from: "asker", id: talk + "/question", body: parsed.body, hash: parsed.hash });
+    if (progress === "answered") {
+      const reply = answer({ text: "The lantern was shaded." });
+      add({ event: "message", kind: "answer", from: "grok", id: talk + "/answer", body: reply.body, hash: reply.hash });
+    } else {
+      add({ event: progress, id: talk + "/question", by: "grok" });
+    }
+    await relay.tick();
+    const stored = () => relayStore(hub.store).change(now, (h) => h.talks.get(talk)?.pending);
+    const before = stored()!;
+    const history = relay.view().talks[0];
+    expect(before).toMatchObject({ state: "approved", approval: expect.any(Object) });
+    expect(relay.status(talk)).toEqual({ state: "dropped", reason: "fetched", next: "nothing" });
+
+    if (reason === "gap") {
+      advance(601);
+      expect.soft(stored(), "a local gap must not reopen an approval Grok already used").toEqual(before);
+    }
+    const recall = addRecall(peer, reason, reason === "gap" ? now + 601 : now);
+    await relay.tick();
+    expect(relay.view().recall).toBe(recall);
+    expect.soft(stored(), "a recall must not reopen an approval Grok already used").toEqual(before);
+    expect(relay.view().talks[0]).toEqual(history);
+    expect(relay.view().talks[0]?.pending).toBeUndefined();
+    expect(relay.status(talk)).toEqual({ state: "dropped", reason: "fetched", next: "nothing" });
+    expect((await owner("tap", { ...tap, recall, review: before.review, action: "send" })).status).toBe(409);
+  });
 });

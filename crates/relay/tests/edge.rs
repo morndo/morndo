@@ -645,23 +645,13 @@ async fn the_sixty_fifth_connection_waits_for_a_slot() {
     edge.finish().await;
 }
 
-#[test]
-fn the_local_command_requires_a_terminal_confirmation() {
-    use std::{
-        io::{BufRead, BufReader, Write},
-        process::{Command, Stdio},
-        time::{SystemTime, UNIX_EPOCH},
-    };
-
+fn local_command_settings(t: &Talk) -> PathBuf {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
-    let t = Talk::with(settings(), false);
-    let conf = t.dir.path().join("relay.toml");
-    let doc = t.dir.path().join("start.json");
+    let config = t.dir.path().join("relay.toml");
     let key = |n| URL_SAFE_NO_PAD.encode(signer(n).verifying_key().as_bytes());
     std::fs::write(
-        &conf,
+        &config,
         format!(
             "database = {:?}\nwork_key = {:?}\nstop_key = {:?}\n",
             t.dir.path().join("relay").display().to_string(),
@@ -670,25 +660,63 @@ fn the_local_command_requires_a_terminal_confirmation() {
         ),
     )
     .unwrap();
+    config
+}
+
+fn local_start_document(t: &Talk) -> PathBuf {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let file = t.dir.path().join("start.json");
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
     let env = start(1, now);
     std::fs::write(
-        &doc,
+        &file,
         serde_json::to_vec(&json!({"document":env.document,"signature":env.signature})).unwrap(),
     )
     .unwrap();
+    file
+}
+
+fn run_start_from_terminal(args: &[&str]) -> bool {
+    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    use std::io::{BufRead, BufReader, Write};
+
+    let pty = native_pty_system().openpty(PtySize::default()).unwrap();
+    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_morndo-relay"));
+    command.args(args);
+    let mut child = pty.slave.spawn_command(command).unwrap();
+    drop(pty.slave);
+    let mut reader = BufReader::new(pty.master.try_clone_reader().unwrap());
+    let mut prompt = String::new();
+    reader.read_line(&mut prompt).unwrap();
+    assert!(prompt.contains("Type START"));
+    let mut input = pty.master.take_writer().unwrap();
+    input.write_all(b"START\n").unwrap();
+    child.wait().unwrap().success()
+}
+
+#[test]
+fn the_local_command_requires_a_terminal_confirmation() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+
+    let t = Talk::with(settings(), false);
+    let config = local_command_settings(&t);
+    let doc = local_start_document(&t);
+    let recall = t.rows()["recall"].clone();
     let args = [
         "--settings",
-        conf.to_str().unwrap(),
+        config.to_str().unwrap(),
         "start-again",
         "--document",
         doc.to_str().unwrap(),
     ];
-    let binary = env!("CARGO_BIN_EXE_morndo-relay");
-    let mut piped = Command::new(binary)
+    let mut piped = Command::new(env!("CARGO_BIN_EXE_morndo-relay"))
         .args(args)
         .stdin(Stdio::piped())
         .stderr(Stdio::null())
@@ -700,20 +728,86 @@ fn the_local_command_requires_a_terminal_confirmation() {
     assert!(!piped.wait().unwrap().success());
     assert_eq!(t.rows()["state"], "closed");
 
-    let pty = native_pty_system().openpty(PtySize::default()).unwrap();
-    let mut command = CommandBuilder::new(binary);
-    command.args(args);
-    let mut child = pty.slave.spawn_command(command).unwrap();
-    drop(pty.slave);
-    let mut reader = BufReader::new(pty.master.try_clone_reader().unwrap());
-    let mut prompt = String::new();
-    reader.read_line(&mut prompt).unwrap();
-    assert!(prompt.contains("Type START"));
-    let mut input = pty.master.take_writer().unwrap();
-    input.write_all(b"START\n").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(run_start_from_terminal(&args));
     assert_eq!(t.rows()["state"], "open");
     assert_eq!(t.rows()["stop"], 1);
+    assert_eq!(
+        t.rows()["recall"],
+        recall,
+        "a successful start-again must not record a recall"
+    );
+}
+
+#[tokio::test]
+async fn local_key_rotation_preserves_an_approved_question() {
+    let t = Talk::new();
+    let config = local_command_settings(&t);
+    t.send_report();
+    let question = t.send_question();
+    let recall = t.rows()["recall"].clone();
+    let edge = Edge::with_talk(settings(), t).await;
+    assert_eq!(edge.request("GET", "/healthz", &[], b"").await.status, 200);
+
+    let rotated = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_morndo-relay"))
+            .arg("--settings")
+            .arg(config)
+            .args(["key", "grok"])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(rotated.status.success());
+    let key = std::str::from_utf8(&rotated.stdout).unwrap().trim();
+    assert_ne!(key, edge.grok);
+    let grok = StandIn::connect(&edge, key, CURRENT).await;
+    let fetched = grok.call("relay_fetch", json!({}), None).await;
+    assert_eq!(
+        fetched["message"]["id"], question["id"],
+        "key grok leaves the approved question lendable"
+    );
+    assert_eq!(
+        edge.hub("/v1/read", read(0, AM)).await.json()["recall"],
+        recall
+    );
+    edge.finish().await;
+}
+
+#[tokio::test]
+async fn local_start_request_preserves_an_approved_question_on_a_running_relay() {
+    let t = Talk::new();
+    let config = local_command_settings(&t);
+    let doc = local_start_document(&t);
+    t.send_report();
+    let question = t.send_question();
+    let recall = t.rows()["recall"].clone();
+    let edge = Edge::with_talk(settings(), t).await;
+    assert_eq!(edge.request("GET", "/healthz", &[], b"").await.status, 200);
+
+    let started = tokio::task::spawn_blocking(move || {
+        run_start_from_terminal(&[
+            "--settings",
+            config.to_str().unwrap(),
+            "start-again",
+            "--document",
+            doc.to_str().unwrap(),
+        ])
+    })
+    .await
+    .unwrap();
+    assert!(!started, "an already open Relay refuses start-again");
+    let grok = StandIn::connect(&edge, &edge.grok, CURRENT).await;
+    let fetched = grok.call("relay_fetch", json!({}), None).await;
+    assert_eq!(
+        fetched["message"]["id"], question["id"],
+        "start-again leaves the approved question lendable"
+    );
+    assert_eq!(
+        edge.hub("/v1/read", read(0, AM)).await.json()["recall"],
+        recall
+    );
+    edge.finish().await;
 }
 
 #[test]

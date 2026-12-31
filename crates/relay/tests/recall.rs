@@ -522,3 +522,66 @@ fn assert_hub_gap_wish(elapsed: i64, periodic: bool) {
     );
     assert_eq!(t.relay.fetch(&t.grok).unwrap()["message"], Value::Null);
 }
+
+#[test]
+fn a_new_hub_reads_the_latest_recall_after_ninety_days_and_can_sign() {
+    let t = Talk::new();
+    t.advance(601);
+    let recall = t.rows()["recall"].as_i64().unwrap();
+    let grok = t.relay.rotate(morndo_relay::Agent::Grok).unwrap();
+    let now = "2027-04-03T05:40:00Z"
+        .parse::<jiff::Timestamp>()
+        .unwrap()
+        .as_second();
+    assert!(now - t.now() > 90 * 86_400);
+    t.time.store(now, SeqCst);
+
+    // Advance the state written by quiet lease renewals without replaying ninety days of them.
+    let db = rusqlite::Connection::open(t.dir.path().join("relay/relay.sqlite3")).unwrap();
+    db.execute("UPDATE state SET last_lease=?1", [now - 60])
+        .unwrap();
+    drop(db);
+    t.relay.maintain().unwrap();
+
+    let page = t.relay.read(&read(0, now)).unwrap();
+    assert_eq!(page["recall"], recall);
+    let rows = page["rows"].as_array().unwrap();
+    let seen_recall = rows
+        .iter()
+        .find(|row| row["event"] == "recalled")
+        .expect("reading from row zero must still include the latest recall after ninety days");
+    assert_eq!(seen_recall["row"], recall);
+    assert_eq!(seen_recall["reason"], "gap");
+    assert_ne!(
+        latest(&page)["row"],
+        recall,
+        "a later key row also survives"
+    );
+    let lease = t
+        .relay
+        .lease(&lease_from_row(1, latest(&page), now, 120))
+        .unwrap();
+    assert_eq!(
+        lease["recall"], recall,
+        "a quiet renewal does not replace the recall"
+    );
+
+    let posted = t.relay.send(&grok, "report", report(), None).unwrap();
+    let talk = posted["id"]
+        .as_str()
+        .unwrap()
+        .strip_suffix("/report")
+        .unwrap();
+    let approval = approval_with_recall(now, 1, seen_recall["row"].as_i64().unwrap(), 4);
+    let approval = signed(
+        approval
+            .document
+            .replace("talk=2027-01-01/am", &format!("talk={talk}")),
+        1,
+    );
+    assert_eq!(send(&t, &approval).unwrap()["status"], "accepted");
+    assert_eq!(
+        t.relay.fetch(&grok).unwrap()["message"]["body"],
+        json!({"text":"Is it blue?","post":1})
+    );
+}
