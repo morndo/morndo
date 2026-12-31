@@ -124,6 +124,18 @@ it("keeps the question tool input out of lane notes too", async () => {
   expect(view.messages).toMatchObject([{ notes: [{ text: "AskUserQuestion" }] }]);
 });
 
+it("keeps a sendfile tool result and its caption inside the hub", async () => {
+  const g = await grove();
+  g.add("", "assistant", { message: { content: [
+    { type: "tool_use", id: "tree-copy", name: "Bash", input: { command: 'lanes sendfile /example/elm.png "Private caption."' } },
+  ] } });
+  g.add("", "user", { message: { content: [{ type: "tool_result", tool_use_id: "tree-copy", content: "sent /example/elm.png" }] } });
+  await g.observation.poll();
+  const view = await read(g.who);
+  expect(JSON.stringify(view)).not.toContain("Private caption.");
+  expect(view.messages).toMatchObject([{ notes: [{ text: "Bash" }] }]);
+});
+
 it("only the owner can open a known window thread and the Manager has no lane alias", async () => {
   const { who, typed } = await grove();
   expect((await get(who, path())).status).toBe(200);
