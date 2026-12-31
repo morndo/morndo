@@ -16,8 +16,8 @@
 //      must fail, and print `expect` when the entry gives one;
 //   4. restores the file with `git checkout -- <file>` inside the temporary worktree, and checks it is as it was.
 // At the end it removes that worktree (`git worktree remove --force <its path>`) and nothing else: it never prunes.
-// A control bites only when its test runner reports a failure. A suite that cannot load, a compile or syntax
-// error, a module that won't load, no test files). The summary counts five outcomes apart: bit, still passes, broke, timed
+// A control bites only when its test runner reports a failed test. Compile errors and failures to load are breakage.
+// The summary counts five outcomes separately: bit, still passes, broke, timed
 // out (a run past NEGATIVE_CONTROLS_TIMEOUT_MS, default 15 minutes, has no result at all), and skipped: a control marked for
 // another platform (`platform`, its test is skipped here) is not run, and is never counted as bit or as passed. --check
 // checks its text all the same.
