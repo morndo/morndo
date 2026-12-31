@@ -1,6 +1,6 @@
-// The redactor runs on every answer, live frame and log line of a single-threaded hub, so its time must grow with the
-// length of a text, not with its square; and its output must be what it was, byte for byte, because a character it no
-// longer blanks is a leaked key. The old functions are in fixtures/redact-base.ts. Every key here is synthetic.
+// The redactor runs on every answer, live frame and log line of a single-threaded hub, so its time must grow in
+// proportion to the length of a text. Its output must match the reference in fixtures/redact-base.ts byte for byte.
+// Every key here is synthetic.
 import { describe, expect, it } from "vitest";
 import * as current from "../src/redact.ts";
 import * as base from "./fixtures/redact-base.ts";
@@ -95,7 +95,33 @@ function differences(label: string, text: string, out: string[]): void {
   }
 }
 
-describe("the same output as before", () => {
+describe("key prefix boundaries", () => {
+  const checks = [
+    ...FUNCTIONS.map(([name, redact]) => [name, redact, (text: string) => text] as const),
+    ["holdsKeyShape", current.holdsKeyShape, (_text: string, redacted: boolean) => redacted] as const,
+  ];
+
+  describe.each(checks)("%s", (_name, run, expected) => {
+    it.each(["_", "token_", "__", "", '"'])("detects every key shape after %j", (prefix) => {
+      for (const [i, key] of KEYS.entries()) {
+        expect.soft(run(prefix + key), `shape ${i + 1}`).toBe(expected(prefix + "[redacted]", true));
+      }
+    });
+
+    it.each(["task", "desk", "risk", "1sk"])("keeps long hyphenated words starting with %s", (word) => {
+      const text = `${word}-planning-review-notes-archive`;
+      expect(run(text)).toBe(expected(text, false));
+    });
+  });
+
+  it("detects a key behind an underscore across an indented continuation", () => {
+    const text = `token_${ANTHROPIC.slice(0, 10)}\n \t ${ANTHROPIC.slice(10)} next`;
+    expect.soft(current.redactKeyMaterial(text)).toBe("token_[redacted]\n next");
+    expect(current.holdsKeyShape(text)).toBe(true);
+  });
+});
+
+describe("the same output as the reference", () => {
   it("on the texts of the redactor's tests and on each rule's edges", () => {
     const out: string[] = [];
     TEXTS.forEach((text, i) => differences(`text=${i}`, text, out));
@@ -155,6 +181,21 @@ describe("time grows with the length", () => {
     const at256 = bestOfThree(textOf(256 * KIB, unit, head, tail));
     expect(at256 / at64, `256 KiB (${at256.toFixed(1)} ms) against 64 KiB (${at64.toFixed(1)} ms)`).toBeLessThan(8);
     expect(millis(textOf(1024 * KIB, unit, head, tail)), "1 MiB, ms").toBeLessThan(2000);
+  }, 60_000);
+});
+
+describe("1 MiB timing regressions", () => {
+  it.each([
+    ["long line with short indented continuations", current.redactKeyMaterial, "a".repeat(1 << 20) + "-AIza" + "\n a".repeat(40), 300],
+    ["ordinary English lines", (text: string) => current.redactText(text, HOME),
+      textOf(1024 * KIB, "The team reviewed the plan and filed its notes for the next meeting.\n"), 250],
+  ] as const)("%s", (_name, redact, text, limit) => {
+    const times = Array.from({ length: 3 }, () => {
+      const started = performance.now();
+      redact(text);
+      return performance.now() - started;
+    });
+    expect(Math.min(...times), "1 MiB, ms (best of three)").toBeLessThan(limit);
   }, 60_000);
 });
 
