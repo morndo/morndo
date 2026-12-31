@@ -33,8 +33,11 @@ checking the first login. Compare the host key with the provider console.
 
 The build login needs an offline Rust toolchain for
 `x86_64-unknown-linux-musl`, the matching C compiler, binutils and the
-locked crates. The build uses the committed tree. It checks for a
-dynamic loader, then writes SHA-256 beside the binary. The installer
+locked crates. If the musl target or compiler is missing, use an
+Ubuntu 26.04 x86-64 builder. This gives the release the same system
+libraries as the server. The build uses the committed tree. It checks
+static builds for a dynamic loader and writes SHA-256 beside the
+binary. The installer
 checks those bytes again over authenticated SSH before touching the
 machine. The owner needs curl and nmap for the public check.
 

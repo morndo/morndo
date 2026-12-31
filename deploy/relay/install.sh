@@ -47,6 +47,7 @@ if [[ -z $root ]]; then
     exec 9>/run/relay-install.lock
     flock -n 9
     cloud-init status --wait >/dev/null
+    grep -qx 'ID=ubuntu' /etc/os-release
     grep -qx 'VERSION_ID="26.04"' /etc/os-release
     nft -c -f nftables.conf
     if ! cmp -s nftables.conf /etc/nftables.conf || ! nft list table inet relay >/dev/null 2>&1; then
@@ -88,7 +89,10 @@ if [[ -z $root ]]; then
     mountpoint -q "$state" || mount "$state"
     chown morndo-relay:morndo-relay "$state"
     chmod 700 "$state"
-    caddy validate --config "$tmp/Caddyfile"
+    # Validation runs as root. Keep it from creating the service log as root.
+    mkdir "$tmp/validation"
+    sed "s|/var/log/caddy/relay.log|$tmp/relay.log|" "$tmp/Caddyfile" > "$tmp/validation/Caddyfile"
+    XDG_DATA_HOME="$tmp" XDG_CONFIG_HOME="$tmp" caddy validate --config "$tmp/validation/Caddyfile"
     if [[ -f /etc/morndo/relay.toml ]]; then
         diff -q <(grep '_key =' /etc/morndo/relay.toml | sort) <(sort "$bundle/public.toml")
     fi

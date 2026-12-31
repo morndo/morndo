@@ -22,7 +22,8 @@ SETUP
     cat <<'BUILD'
 ARCHIVE
 bash deploy/relay/build.sh >&2
-cd "$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/release"
+target=$(cat .relay-target)
+cd "$CARGO_TARGET_DIR/$target/release"
 tar cf - morndo-relay SHA256SUMS
 BUILD
 } > "$tmp/build.sh"
