@@ -236,7 +236,7 @@ final class DecisionJourneyTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["The draft for review."].exists)
         XCTAssertTrue(app.buttons["offer-counts.txt"].exists)
         captioned.tap()
-        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.textViews["Review the yearly offer before sending."].waitForExistence(timeout: 10))
     }
 
     @MainActor func testReadAnswerTakeBackAndReturn() {
