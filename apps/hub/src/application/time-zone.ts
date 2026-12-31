@@ -5,7 +5,7 @@ export const TIME_ZONE_SETTING = "time_zone";
 export function namedTimeZone(value: unknown): string | null {
   const zone = typeof value === "string" ? value.trim() : "";
   if (!zone || zone.startsWith("+") || zone.startsWith("-")) return null;
-  try { new Intl.DateTimeFormat("en", { timeZone: zone }); return zone; }
+  try { return new Intl.DateTimeFormat("en", { timeZone: zone }).resolvedOptions().timeZone; }
   catch { return null; }
 }
 
