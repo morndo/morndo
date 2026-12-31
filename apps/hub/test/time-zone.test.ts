@@ -52,7 +52,8 @@ it("uses the console change for the next workspace and brief reads on the same h
   expect(await read("brief")).toMatchObject({ status: 200, body: { nextBriefAt: "2026-10-01T18:00:00+09:00" } });
   expect(morndo()).toMatchObject({ status: 0, stdout: "Asia/Tokyo (this machine)\n", stderr: "" });
 
-  expect(morndo("Europe/Berlin")).toMatchObject({ status: 0, stdout: "Europe/Berlin (set)\n", stderr: "" });
+  expect(morndo("europe/berlin")).toMatchObject({ status: 0, stdout: "Europe/Berlin (set)\n", stderr: "" });
+  expect(hub.store.setting("time_zone")).toBe("Europe/Berlin");
   expect(morndo("Sample/Unknown")).toMatchObject({ status: 2, stderr: expect.stringContaining("Sample/Unknown") });
   expect(morndo()).toMatchObject({ status: 0, stdout: "Europe/Berlin (set)\n", stderr: "" });
   expect(await read("workspace")).toMatchObject({ status: 200, body: { timezone: "Europe/Berlin" } });
@@ -62,6 +63,14 @@ it("uses the console change for the next workspace and brief reads on the same h
   expect(hub.store.db.prepare("SELECT value FROM settings WHERE key = ?").get("time_zone")).toBeUndefined();
   expect(await read("workspace")).toMatchObject({ status: 200, body: { timezone: "Asia/Tokyo" } });
   expect(await read("brief")).toMatchObject({ status: 200, body: { nextBriefAt: "2026-10-01T18:00:00+09:00" } });
+});
+
+it("reports the canonical name for a setting already stored in lower case", async () => {
+  hub = await startInProcessHub({ dataDir: dir, officeName: "Sample Print Room" });
+  hub.store.saveSetting("time_zone", "europe/berlin");
+  const got = await readCockpit(hub, "/api/cockpit/workspace", await hub.cookie());
+  expect(got).toMatchObject({ status: 200, body: { timezone: "Europe/Berlin" } });
+  expect(morndo()).toMatchObject({ status: 0, stdout: "Europe/Berlin (set)\n", stderr: "" });
 });
 
 it("uses UTC when neither the setting nor the machine names a zone", async () => {

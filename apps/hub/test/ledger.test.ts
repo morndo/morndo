@@ -34,6 +34,9 @@ describe("translating the list", () => {
     expect([d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes()]).toEqual([2026, 9, 2, 23, 59]);
     expect(parseDeadline("someday")).toBeNull();
   });
+  it("uses the offset at the local deadline when the next day changes clocks", () => {
+    expect(parseDeadline("2027-04-03", "Pacific/Auckland")).toBe(Date.parse("2027-04-03T10:59:59Z"));
+  });
 });
 
 describe("reading the file", () => {
