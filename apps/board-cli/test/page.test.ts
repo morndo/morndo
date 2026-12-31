@@ -85,14 +85,17 @@ it.each([
   '<!doctype html><html><head><title>Sample title</title><style>p { color: lime }</style><script>/* draw stock */</script></head><body><!-- Sample stock --><noscript> &nbsp; </noscript><template><template><p>Sample stock</p></template><img src="data:image/gif;base64,R0lGODlh"></template><p>&nbsp;&#8203;</p></body></html>',
   '<canvas width="32" height="24"></canvas><script>/* draw the sample stock */</script>',
   '<svg><title>Sample stock</title><defs><path d="M1 1h2"></path></defs></svg><script>/* draw the sample stock */</script>',
+  '<noscript><p>Please enable JavaScript to see the sample stock</p></noscript><script>/* draw stock */</script>',
 ])("refuses HTML with no content in the page view before sending it", async html => {
   const answer = await run(["put", slug, "--title", title, "-"], html);
   expect(answer).toEqual({ code: 2, stdout: "", stderr: "this page shows nothing without its script; write its text into the HTML\n" });
   expect(calls).toEqual([]);
 });
 
-it("files an empty page without scripts and notes it", async () => {
-  const html = "<!-- Sample stock -->";
+it.each([
+  "<!-- Sample stock -->",
+  "<noscript><p>Sample stock</p></noscript>",
+])("files an empty page without scripts and notes it", async html => {
   const answer = await run(["put", slug, "--title", title, "-"], html);
   expect(answer).toEqual({ code: 0, stdout: link + "\n", stderr: "This page looks empty.\n" });
   expect(calls).toEqual([{ method: "POST", url: path, body: { slug, title, html } }]);
@@ -107,7 +110,6 @@ it("describes the key refusal without echoing the page", async () => {
 
 it.each([
   '<p>Sample stock</p><script>/* colour the sample */</script>',
-  '<noscript><p>Sample stock in the closed view</p></noscript><script>/* draw stock */</script>',
   '<audio controls><source src="data:audio/wav;base64,AAAA"></audio><script>/* play stock */</script>',
   '<div style="background-image:url(data:image/png;base64,AAAA);width:32px;height:24px"></div><script>/* draw stock */</script>',
   '<style>div{background:url("data:image/png;base64,AAAA");width:32px;height:24px}</style><div></div><script>/* draw stock */</script>',

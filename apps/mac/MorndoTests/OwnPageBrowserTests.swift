@@ -76,20 +76,23 @@ import WebKit
         let page = OwnPageBrowser()
         page.show("""
         <div id="letter"><p>Dear Quill,</p><p>line one<br>line two</p></div>
-        <pre id="pre">first
+        <pre id="pre">  first
           second</pre>
         <div id="hidden" style="visibility:hidden">Sample hidden words</div>
+        <div id="hidden-break" style="visibility:hidden">  Sample<br>hidden words  </div>
         <button id="sample" data-copy-from="letter">Copy</button>
         <button id="sample-pre" data-copy-from="pre">Copy</button>
         <button id="sample-hidden" data-copy-from="hidden">Copy</button>
+        <button id="sample-hidden-break" data-copy-from="hidden-break">Copy</button>
         """)
         try await pageEventually {
             try await self.words(in: page.webView, "document.getElementById('sample')?.textContent") == "Copy"
         }
         let cases = [
             ("sample", "Dear Quill,\n\nline one\nline two"),
-            ("sample-pre", "first\n  second"),
+            ("sample-pre", "  first\n  second"),
             ("sample-hidden", "Sample hidden words"),
+            ("sample-hidden-break", "Samplehidden words"),
         ]
         for (button, expected) in cases {
             #expect(try await words(in: page.webView, "morndoCopyWords(document.getElementById('\(button)'))") == expected)

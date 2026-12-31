@@ -95,12 +95,24 @@ it.each([
   expect(await (await list()).json()).toEqual({ items: [] });
 });
 
-it("keeps key-shaped letters in a data picture but checks the rest of the page", async () => {
-  const picture = `<img src="data:image/png;base64,${fakeKeyShape}">`;
-  expect((await put({ slug, title, html: picture })).status).toBe(201);
+it("refuses key shapes after data-like prose", async () => {
+  await refusal(await put({ slug, title, html: `<pre>data:key,${fakeKeyShape}</pre>` }), 400, "page_key_shape");
+});
+
+it("refuses a key shape wrapped across two lines", async () => {
+  const sample = ["ghp", "a".repeat(36)].join("_");
+  const wrapped = `${sample.slice(0, 20)}\n  ${sample.slice(20)}`;
+  await refusal(await put({ slug, title, html: `<pre>${wrapped}</pre>` }), 400, "page_key_shape");
+});
+
+it.each([
+  `<img src="data:image/png;base64,${fakeKeyShape}">`,
+  `<style>@font-face{font-family:Sample;src:url(data:font/woff2,${fakeKeyShape})}</style>`,
+])("keeps key-shaped letters in typed data URLs but checks the rest of the page", async embedded => {
+  expect((await put({ slug, title, html: embedded })).status).toBe(201);
   const cookie = await signedCookie(hub);
-  expect(await (await read(cookie, `/${slug}`)).json()).toHaveProperty("html", picture);
-  await refusal(await put({ slug, title, html: picture + `<p>${fakeKeyShape}</p>` }), 400, "page_key_shape");
+  expect(await (await read(cookie, `/${slug}`)).json()).toHaveProperty("html", embedded);
+  await refusal(await put({ slug, title, html: embedded + `<p>${fakeKeyShape}</p>` }), 400, "page_key_shape");
 });
 
 it("puts and reads 4 MiB of repeated a- in under two seconds", async () => {
