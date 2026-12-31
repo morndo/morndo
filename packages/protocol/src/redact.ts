@@ -8,6 +8,8 @@ export const levelFrom = (v: string | undefined): Level => (v === "debug" || v =
 
 const MAX_CAUSES = 5;
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// The hub has one thread and redacts every answer, frame and log line on it, so every rule here takes time in proportion
+// to the text, never to its square: no pattern may be tried again from each character of a long run.
 // JSON fields whose value is a secret or the principal's text, by name; the value may hold escaped quotes.
 const SECRET_FIELDS = "secret|cookieSecret|token|code|sig|fleetSig|nonce|clientNonce|key|publicKey|fleetKey|text|data|bytes|body";
 
@@ -33,22 +35,21 @@ const KEY_SHAPES: readonly { prefix: string; min: number; body: RegExp }[] = [
   { prefix: "sk-", min: 20, body: /[A-Za-z0-9_-]/ },
 ];
 
+const ALNUM = /[A-Za-z0-9]/;
+
+// The unfinished key this line ends in, if it does. Only a key whose body runs to the end of the line counts, so each
+// shape is looked for in and just before the line's trailing run of body characters, not from every prefix in it.
 function unfinishedAtEnd(line: string): { body: RegExp } | null {
   // The longest prefix that runs to the end of the line wins, so `sk-ant-` is not also read as a short `sk-`.
   let best: { at: number; prefixLen: number; short: boolean; body: RegExp } | null = null;
   for (const shape of KEY_SHAPES) {
-    let from = 0;
-    while (from < line.length) {
-      const at = line.indexOf(shape.prefix, from);
-      if (at < 0) break;
-      const boundary = at === 0 || !/[A-Za-z0-9]/.test(line[at - 1] ?? "");
-      if (boundary) {
-        let i = at + shape.prefix.length;
-        while (i < line.length && shape.body.test(line[i] ?? "")) i++;
-        const longer = i === line.length && (best === null || at < best.at || (at === best.at && shape.prefix.length > best.prefixLen));
-        if (longer) best = { at, prefixLen: shape.prefix.length, short: i - (at + shape.prefix.length) < shape.min, body: shape.body };
-      }
-      from = at + shape.prefix.length;
+    let tail = line.length;
+    while (tail > 0 && shape.body.test(line[tail - 1] ?? "")) tail--;
+    let at = line.indexOf(shape.prefix, Math.max(0, tail - shape.prefix.length));
+    while (at > 0 && ALNUM.test(line[at - 1] ?? "")) at = line.indexOf(shape.prefix, at + 1);
+    if (at < 0) continue;
+    if (best === null || at < best.at || (at === best.at && shape.prefix.length > best.prefixLen)) {
+      best = { at, prefixLen: shape.prefix.length, short: line.length - (at + shape.prefix.length) < shape.min, body: shape.body };
     }
   }
   return best?.short ? { body: best.body } : null;
@@ -61,7 +62,8 @@ function unwrapKeyLines(text: string): string {
   for (const line of lines) {
     const prev = out.at(-1);
     const open = prev !== undefined ? unfinishedAtEnd(prev) : null;
-    const indented = open ? /^[ \t]+(.*)$/.exec(line) : null;
+    // The lookahead keeps a long indent before a `\r` from being tried again at every length.
+    const indented = open ? /^[ \t]+(?![ \t])(.*)$/.exec(line) : null;
     const rest = indented?.[1];
     if (open && prev !== undefined && rest) {
       let n = 0;
@@ -95,7 +97,58 @@ const KEY_MATERIAL: readonly (readonly [RegExp, string])[] = [
 const ENV_NAME = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:TOKEN|KEY|SECRET|PASSWORD)$/;
 const NAME_A = new Set(["api", "access", "auth", "secret", "private", "client", "password", "credential"]);
 const NAME_B = new Set(["key", "token", "secret"]);
-const ASSIGNMENT = /(?<![A-Za-z0-9])("?)([A-Za-z][A-Za-z0-9]*(?:[_-][A-Za-z0-9]+)*)\1\s*[:=]\s*("(?:[^"\\\n]|\\.)*"|'[^'\n]*'|\S+)/g;
+// An assignment is a name, then `:` or `=`, then a value. A name is segments of letters and digits joined by single `_` or
+// `-`, it starts with a letter that follows no letter or digit, and it may stand in double quotes. Nothing that can follow
+// a name is a name character, so a name always ends where its run of name characters ends: the runs are walked once each.
+const NAME_RUN = /[A-Za-z0-9_-]+/g;
+const AFTER_NAME = /(\s*[:=]\s*)("(?:[^"\\\n]|\\.)*"|'[^'\n]*'|\S+)/y;
+const LETTER = /[A-Za-z]/;
+const SEPARATOR = /[_-]/;
+
+// Where the name that ends at `end` starts, in the run that starts at `start`; -1 when the run ends in no name.
+function nameStart(text: string, start: number, end: number): number {
+  if (!ALNUM.test(text[end - 1] ?? "")) return -1;
+  // A name holds no two separators in a row, so it starts after the run's last such pair.
+  let from = start;
+  for (let i = end - 2; i >= start; i--) {
+    if (SEPARATOR.test(text[i] ?? "") && SEPARATOR.test(text[i + 1] ?? "")) { from = i + 2; break; }
+  }
+  for (let at = from; at < end; at++) {
+    if (LETTER.test(text[at] ?? "") && !ALNUM.test(text[at - 1] ?? "")) return at;
+  }
+  return -1;
+}
+
+// Every assignment in the text, from left to right, its value consumed whether or not it is replaced. `replace` answers
+// null to leave one as it is.
+function replaceAssignments(text: string, replace: (quote: string, name: string, separator: string, value: string) => string | null): string {
+  const out: string[] = [];
+  let copied = 0;    // how much of the text is in `out`
+  let consumed = 0;  // where the last assignment ended
+  let from = 0;
+  for (;;) {
+    NAME_RUN.lastIndex = from;
+    const run = NAME_RUN.exec(text);
+    if (!run) break;
+    const end = NAME_RUN.lastIndex;
+    from = end;
+    // A quote after the name means the name is quoted: then the whole run is the name, between two quotes, the first one
+    // not inside the last assignment and not after a letter or digit.
+    const quoted = text[end] === '"';
+    const at = nameStart(text, run.index, end);
+    if (at < 0) continue;
+    if (quoted && (at !== run.index || text[at - 1] !== '"' || at - 1 < consumed || ALNUM.test(text[at - 2] ?? ""))) continue;
+    AFTER_NAME.lastIndex = quoted ? end + 1 : end;
+    const rest = AFTER_NAME.exec(text);
+    if (!rest) continue;
+    from = consumed = AFTER_NAME.lastIndex;
+    const replacement = replace(quoted ? '"' : "", text.slice(at, end), rest[1] ?? "", rest[2] ?? "");
+    if (replacement === null) continue;
+    out.push(text.slice(copied, quoted ? at - 1 : at), replacement);
+    copied = from;
+  }
+  return copied === 0 ? text : out.join("") + text.slice(copied);
+}
 
 function secretAssignment(name: string): boolean {
   if (ENV_NAME.test(name)) return true;
@@ -104,8 +157,8 @@ function secretAssignment(name: string): boolean {
 }
 
 function redactAssignments(text: string): string {
-  return text.replace(ASSIGNMENT, (match, quote: string, name: string) => {
-    if (!secretAssignment(name)) return match;
+  return replaceAssignments(text, (quote, name) => {
+    if (!secretAssignment(name)) return null;
     return quote === '"' ? `"${name}":"[redacted]"` : `${name}=[redacted]`;
   });
 }
@@ -125,31 +178,60 @@ export function redactKeyMaterial(text: string): string {
 // with anything that runs is shown whole. Nothing else is rewritten: no line is joined, and the name, the separator and
 // the quotes stay.
 const RUNS = /[\s$`()|;&<>]/;
-const LITERAL_ASSIGNMENT = /(?<![A-Za-z0-9])("?)([A-Za-z][A-Za-z0-9]*(?:[_-][A-Za-z0-9]+)*)\1(\s*[:=]\s*)("(?:[^"\\\n]|\\.)*"|'[^'\n]*'|\S+)/g;
-
 export function redactLiteralKeyMaterial(text: string): string {
   let out = text;
   for (const [pattern, replacement] of KEY_MATERIAL) out = out.replace(pattern, replacement);
-  return out.replace(LITERAL_ASSIGNMENT, (match: string, quote: string, name: string, separator: string, value: string) => {
-    if (!secretAssignment(name)) return match;
+  return replaceAssignments(out, (quote, name, separator, value) => {
+    if (!secretAssignment(name)) return null;
     const quoted = value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0];
     const inner = quoted ? value.slice(1, -1) : value;
-    if (inner.length === 0 || inner === "[redacted]" || RUNS.test(inner) || (!quoted && /["'`]/.test(inner))) return match;
+    if (inner.length === 0 || inner === "[redacted]" || RUNS.test(inner) || (!quoted && /["'`]/.test(inner))) return null;
     const blanked = quoted ? `${value[0]}[redacted]${value[0]}` : "[redacted]";
     return `${quote}${name}${quote}${separator}${blanked}`;
   });
 }
 
-export const REDACTIONS: readonly (readonly [RegExp, string])[] = [
+// What `/\b(?:[A-Za-z0-9-]+\.)+ts\.net\b/gi` matches in one run of letters, digits, `-` and `.`: that pattern tried every
+// label of a long run as a start. `at` is where the run stands in `text`, for the word boundaries (`_` is a word
+// character). A name holds no `..`, so each stretch between two such dots has at most one: from its first boundary to its
+// last `ts.net`.
+function tailnetHosts(run: string, at: number, text: string): string {
+  if (!run.toLowerCase().includes(".ts.net")) return run;
+  const word = (i: number) => /\w/.test(text[i] ?? "");
+  let base = at;
+  return run.split(/(?<=\.)(?=\.)/).map(stretch => {
+    const start = base;
+    base += stretch.length;
+    const lower = stretch.toLowerCase();
+    let dot = lower.lastIndexOf(".ts.net");
+    while (dot > 0 && word(start + dot + ".ts.net".length)) dot = lower.lastIndexOf(".ts.net", dot - 1);
+    for (let p = 0; p < dot; p++) {
+      if (stretch[p] !== "." && word(start + p - 1) !== word(start + p)) {
+        return `${stretch.slice(0, p)}[tailnet-host]${stretch.slice(dot + ".ts.net".length)}`;
+      }
+    }
+    return stretch;
+  }).join("");
+}
+
+// A string is a replacement as String.prototype.replace reads it; a function gets the match and what replace passes it.
+type Replacement = string | ((match: string, ...rest: any[]) => string);
+
+export const REDACTIONS: readonly (readonly [RegExp, Replacement])[] = [
   [/(__Host-morndo=)[^;\s"',]*/g, "$1[redacted]"],                                       // the session cookie's value
   [/\b(Bearer\s+)[\w.~+/=-]+/gi, "$1[redacted]"],                                         // bearer tokens
   [/([#?&]t=)[^&#\s"']+/g, "$1[redacted]"],                                              // pairing secrets: /pair#t=..., ?t=...
   [/((?:%23|%3F|%26)t%3D)(?:(?!%26)[^&\s"'])+/gi, "$1[redacted]"],                        // the same, URL-encoded
   [/(morndo-join:\d+:)[A-Za-z0-9_-]+/g, "$1[redacted]"],                                  // a join string carries a code
-  [/-----BEGIN [A-Z ]+-----[\s\S]*?-----END [A-Z ]+-----/g, "[pem redacted]"],             // a key file's contents
+  // A key file's contents. With no END after a BEGIN there is none after a later BEGIN either, so the second branch takes
+  // the rest of the text, unchanged, instead of looking for an END again from every BEGIN.
+  [/-----BEGIN [A-Z ]+-----(?:[\s\S]*?(-----END [A-Z ]+-----)|[\s\S]*)/g,
+    (match: string, end: string | undefined) => (end === undefined ? match : "[pem redacted]")],
   [new RegExp(`("(?:${SECRET_FIELDS})"\\s*:\\s*")(?:[^"\\\\]|\\\\.)*(")`, "g"), "$1[redacted]$2"],
-  [/[\w.%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*/g, "[email]"],                            // emails and logins like user@github
-  [/\b(?:[A-Za-z0-9-]+\.)+ts\.net\b/gi, "[tailnet-host]"],                                // MagicDNS names
+  // Emails and logins like user@github. A run with no domain behind it is matched and kept, so it is not tried again from
+  // each of its characters.
+  [/[\w.%+-]+(@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?/g, (run: string, domain: string | undefined) => (domain === undefined ? run : "[email]")],
+  [/[A-Za-z0-9.-]+/g, tailnetHosts],                                                       // MagicDNS names
   [/(?<![\d.])100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(?!\d)/g, "[tailnet-ip]"],   // 100.64.0.0/10
   [/\bfd7a:115c:a1e0(?::[0-9a-f]{0,4})*/gi, "[tailnet-ip]"],                              // fd7a:115c:a1e0::/48
 ];
@@ -157,7 +239,9 @@ export const REDACTIONS: readonly (readonly [RegExp, string])[] = [
 // Every redaction, then the home directory written as "~" (never when the home is "/", which would eat every path).
 export function redactText(text: string, home: string): string {
   let out = redactKeyMaterial(text);
-  for (const [pattern, replacement] of REDACTIONS) out = out.replace(pattern, replacement);
+  for (const [pattern, replacement] of REDACTIONS) {
+    out = typeof replacement === "string" ? out.replace(pattern, replacement) : out.replace(pattern, replacement);
+  }
   if (home && home !== "/") out = out.replace(new RegExp(`${escape(home.replace(/\/+$/, ""))}(?=$|[^\\w-])`, "g"), "~");
   return out;
 }
