@@ -23,7 +23,11 @@ private actor RecoveryHub: Hub {
         errors: [], status: 409, title: "Conflict"))
     private let firstFailure: HubFailure
     private let firstDelivery: String?
+    private let retryDelivery: String?
+    private let loseFirstReply: Bool
     private let loseRetry: Bool
+    private var receipt: Cockpit.Message?
+    private var receiptKey: String?
     private(set) var requests: [Request] = []
     private var holdSend = false
     private var heldSend: CheckedContinuation<Void, Never>?
@@ -37,9 +41,11 @@ private actor RecoveryHub: Hub {
     }
 
     init(firstFailure: HubFailure = .unreachable("sample lost reply"), firstDelivery: String? = nil,
-         loseRetry: Bool = false) {
+         retryDelivery: String? = nil, loseFirstReply: Bool = false, loseRetry: Bool = false) {
         self.firstFailure = firstFailure
         self.firstDelivery = firstDelivery
+        self.retryDelivery = retryDelivery
+        self.loseFirstReply = loseFirstReply
         self.loseRetry = loseRetry
     }
 
@@ -49,18 +55,35 @@ private actor RecoveryHub: Hub {
         if requests.count == 1 {
             if holdSend { await withCheckedContinuation { heldSend = $0 } }
             if let firstDelivery {
-                return Data("""
-                    {"ok":false,"events":[],"message":{"id":"m7","text":"Check the fold.",
-                     "at":"2026-03-02T09:00:00Z","actions":[],"audience":{"kind":"owner"},
-                     "author":{"kind":"person","id":"owner","name":"You","shortName":"You"},
-                     "delivery":{"state":"\(firstDelivery)","at":null,"echoId":null,"reason":null}}}
-                    """.utf8)
+                let reply = try deliver(firstDelivery, key: key)
+                if loseFirstReply { throw firstFailure }
+                return reply
             }
             throw firstFailure
         }
         if requests.count == 2 && loseRetry { throw firstFailure }
-        if let prior, prior.body != body || firstFailure == Self.conflict { throw Self.conflict }
+        if let prior {
+            if prior.body != body || firstFailure == Self.conflict { throw Self.conflict }
+            if receiptKey == key, let receipt { return try reply(for: receipt) }
+        }
+        if let retryDelivery { return try deliver(retryDelivery, key: key) }
         return Data("{}".utf8)
+    }
+
+    private func deliver(_ state: String, key: String) throws -> Data {
+        let row = try JSONDecoder().decode(Cockpit.Message.self, from: Data("""
+            {"id":"m7","text":"Check the fold.","at":"2026-03-02T09:00:00Z","actions":[],"audience":{"kind":"owner"},
+             "author":{"kind":"person","id":"owner","name":"You","shortName":"You"},
+             "delivery":{"state":"\(state)","at":null,"echoId":null,"reason":null}}
+            """.utf8))
+        receipt = row
+        receiptKey = key
+        return try reply(for: row)
+    }
+
+    private func reply(for row: Cockpit.Message) throws -> Data {
+        let ok = row.delivery?.state == "waiting" || row.delivery?.state == "arrived"
+        return try JSONEncoder().encode(Cockpit.CommandResult(events: [], laneId: nil, message: row, ok: ok, receipt: nil))
     }
 
     private var heldRead: CheckedContinuation<Void, Never>?
@@ -71,6 +94,10 @@ private actor RecoveryHub: Hub {
         switch path {
         case "/brief": return PhoneHubFixtures.brief(briefCount)
         case "/sidebar": return PhoneHubFixtures.sidebar
+        case "/threads/manager":
+            let thread = Cockpit.ThreadView(id: "manager", messages: [receipt].compactMap { $0 },
+                                             placeholder: "", suggestions: [], title: "Manager")
+            return try JSONEncoder().encode(thread)
         case "/lanes/paper-382635c9":
             laneReads += 1
             if laneReads == 2 { await withCheckedContinuation { heldRead = $0 } }
@@ -176,17 +203,64 @@ private actor RecoveryHub: Hub {
         #expect(exactReplay)
     }
 
-    @Test func anUncertainReceiptKeepsTheRequestForAnotherPress() async throws {
-        let hub = RecoveryHub(firstDelivery: "uncertain")
+    @Test(arguments: ["waiting", "arrived", "uncertain"])
+    func aFirstReceiptEndsTheDraft(state: String) async {
+        let hub = RecoveryHub(firstDelivery: state)
         let chat = manager(hub)
+        await chat.setVisible(true)
+        chat.draft = "Check the fold."
+        #expect(await chat.send())
+        expectSettled(chat, state: state)
+        #expect(await hub.requests.count == 1)
+    }
+
+    @Test(arguments: ["waiting", "arrived", "uncertain"])
+    func aRetriedRowEndsTheDraft(state: String) async throws {
+        let hub = RecoveryHub(firstDelivery: "failed", retryDelivery: state)
+        let chat = manager(hub)
+        await chat.setVisible(true)
         chat.draft = "Check the fold."
         #expect(await chat.send() == false)
-        #expect(chat.draft.isEmpty == false)
+        let failed = try #require(chat.messages.first)
+        #expect(failed.delivery?.state == "failed")
+        #expect(await chat.retry(failed))
+        expectSettled(chat, state: state)
+        let requests = await hub.requests
+        try #require(requests.count == 2)
+        guard case .messageSend(let command) = try JSONDecoder().decode(Cockpit.Command.self, from: requests[1].body) else {
+            Issue.record("Expected a message command")
+            return
+        }
+        #expect(command.retryMessageId == failed.id)
+    }
+
+    @Test(arguments: ["waiting", "arrived", "uncertain"])
+    func aReplayAfterALostReplyEndsTheDraft(state: String) async throws {
+        let hub = RecoveryHub(firstDelivery: state, loseFirstReply: true)
+        let chat = manager(hub)
+        await chat.setVisible(true)
+        chat.draft = "Check the fold."
+        #expect(await chat.send() == false)
+        let kept = chat.draft.isEmpty == false
+        #expect(kept)
+        #expect(chat.chat.draftAttempt != nil)
         #expect(await chat.send(from: .lane("fold")))
+        expectSettled(chat, state: state)
+        #expect(await chat.send() == false)
         let requests = await hub.requests
         try #require(requests.count == 2)
         let exactReplay = requests[0] == requests[1]
         #expect(exactReplay)
+    }
+
+    private func expectSettled(_ chat: PhoneChat, state: String) {
+        let cleared = chat.draft.isEmpty
+        #expect(cleared)
+        let settled = chat.chat.draftAttempt == nil
+        #expect(settled)
+        #expect(chat.messages.map(\.id) == ["m7"])
+        #expect(chat.messages.first?.delivery?.state == state)
+        if state == "uncertain" { #expect(PhoneChat.delivery(state) == "Not confirmed") }
     }
 
     @Test func anInterruptedRetryRestoresTheFailedRowInTheCommand() async throws {
