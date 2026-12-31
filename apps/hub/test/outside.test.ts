@@ -314,7 +314,65 @@ describe("the Manager's outside digest", () => {
     expect(await (await h.call("GET", `${DOOR}?id=${first.id}`)).json()).toMatchObject({ message: { text: "Reading one." } });
   });
 
-  it("sends a notice without new mail at two minutes and keeps its history visible at the seven-day edge", async () => {
+  it("hands off at most ten digests in three hours of lost replies without new mail, across restart", async () => {
+    const h = await rig();
+    vi.spyOn(log, "warn").mockImplementation(() => {});
+    const handed: { at: number; text: string }[] = [];
+    const watch = () => h.watcher(async (d, route) => {
+      if (route.target === "unbound") {
+        route.bind("window-queue");
+        handed.push({ at: h.now(), text: d.text });
+      }
+      return false;
+    });
+    let inbox = await watch();
+    await h.stored("The tank filled.", { level: "now" });
+    await inbox.tick();
+    for (let minutes = 2; minutes <= 180; minutes += 2) {
+      h.advance(2 * MINUTE);
+      if (minutes === 62) {
+        await h.restart();
+        inbox = await watch();
+      }
+      await inbox.tick();
+    }
+    expect(handed.length).toBeLessThanOrEqual(10);
+    expect(handed.map(d => d.at - T0)).toEqual(Array.from({ length: 10 }, (_, i) => i * 20 * MINUTE));
+    for (const { text } of handed.slice(1)) {
+      expect(text).toMatch(/^\[outside \d\d:\d\d\] 0 messages\n/);
+      expect(text).toContain("1 earlier message may not have arrived: morndo-board outside.");
+    }
+  });
+
+  it("sends a new now with the warning on the pass that retires a pending empty digest", async () => {
+    const h = await rig();
+    vi.spyOn(log, "warn").mockImplementation(() => {});
+    const watch = async (receive = false) => h.watcher(async (d, route) => {
+      route.bind("window-queue");
+      h.sent.push(d);
+      return receive;
+    });
+    await h.stored("The tank filled.", { level: "now" });
+    const first = await watch();
+    await first.tick();
+    h.advance(19 * MINUTE);
+    await first.tick();
+    expect(h.sent).toHaveLength(1);
+    h.advance(MINUTE);
+    await first.tick();
+    expect(h.sent[1]!.text).toMatch(/^\[outside \d\d:\d\d\] 0 messages\n/);
+
+    h.advance(MINUTE);
+    await h.stored("The pump stopped.", { level: "now" });
+    await h.restart();
+    h.advance(MINUTE);
+    await (await watch(true)).tick();
+    expect(h.sent).toHaveLength(3);
+    expect(h.sent[2]!.text).toContain("The pump stopped.");
+    expect(h.sent[2]!.text).toContain("1 earlier message may not have arrived: morndo-board outside.");
+  });
+
+  it("keeps retirement history visible at seven days and sends the notice when the brake lifts", async () => {
     const h = await rig();
     const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
     const first = await h.stored("Reading one.", { level: "now" });
@@ -331,6 +389,13 @@ describe("the Manager's outside digest", () => {
     await inbox.tick();
     await inbox.tick();
     expect(warn.mock.calls).toEqual([[expect.stringMatching(/2 .*messages.*retired/i)]]);
+    expect(h.sent).toHaveLength(0);
+    expect(await (await h.call("GET", `${DOOR}?id=${first.id}`)).json()).toMatchObject({ message: { text: "Reading one." } });
+    h.advance(18 * MINUTE - 1);
+    await inbox.tick();
+    expect(h.sent).toHaveLength(0);
+    h.advance(1);
+    await inbox.tick();
     expect(h.sent).toHaveLength(1);
     expect(h.sent[0]!.text.split("\n")).toEqual([
       expect.stringMatching(/^\[outside \d\d:\d\d\] 0 messages$/),
@@ -352,7 +417,7 @@ describe("the Manager's outside digest", () => {
     const rejected: string[] = [];
     const watch = () => h.watcher(async (d, route) => { rejected.push(d.text); route.bind("window-queue"); return false; });
     await (await watch()).tick();
-    h.advance(2 * MINUTE);
+    h.advance(20 * MINUTE);
     await (await watch()).tick();
     const warning = "1 earlier message may not have arrived: morndo-board outside.";
     expect(rejected[1]).toContain(warning);
