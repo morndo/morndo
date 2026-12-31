@@ -170,10 +170,10 @@ enum CommentKeys {
     /// `control` says whether a control has the keyboard (by default `controlHasKeyboard(model, in: window)`); a test
     /// passes its own.
     static func handle(_ event: NSEvent, _ model: AppModel, controlHasKeyboard control: (() -> Bool)? = nil) -> Bool {
-        guard !model.paletteOpen, !model.addressSheetOpen, !model.needsAddress, !model.needsSignIn,
+        guard !model.paletteOpen, !model.addressSheetOpen, !model.needsAddress, model.canToggleComments,
               event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
               !typing(event.window ?? NSApp.keyWindow) else { return false }
-        if event.charactersIgnoringModifiers?.lowercased() == "c", !event.modifierFlags.contains(.shift), model.lane == nil,
+        if event.charactersIgnoringModifiers?.lowercased() == "c", !event.modifierFlags.contains(.shift),
            model.comments.on || model.comments.hasTargets {
             model.toggleComments(byKey: true)
             return true
@@ -268,7 +268,7 @@ struct PagePane: View {
             VStack(spacing: 0) {
                 Toolbar(model: model)
                 Rectangle().fill(Palette.line).frame(height: 1)
-                if model.comments.on && model.lane == nil {
+                if model.comments.on && model.canToggleComments {
                     CommentBar(model: model)
                 }
                 if let lane = model.lane, lane.isOffline || model.connection == .offline || (model.connection == .reconnecting && reconnectingSaid) {
@@ -466,7 +466,7 @@ struct Toolbar: View {
             Breadcrumb(parts: model.breadcrumb)
                 .padding(.leading, Tokens.Space.sp3)
             Spacer(minLength: 8)
-            if !model.needsSignIn && model.lane == nil {
+            if model.canToggleComments {
                 CommentToolbarButtons(model: model, compact: width > 0 && width < 640)
                     .padding(.trailing, model.chatDocked ? 0 : 6)
             }

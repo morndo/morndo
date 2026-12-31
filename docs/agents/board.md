@@ -68,11 +68,34 @@ find it in Pages in the Mac palette or at `morndo://pages`.
 
 Use 1 to 64 lowercase letters, digits or hyphens in the slug, starting with a
 letter or digit. Keep the title to one line of 1 to 120 characters, and the HTML
-to 4 MiB. Embed pictures as `data:` URLs and put CSS in the document. The put
-command gives advice when it finds scripts, event handlers, network pictures or
-styles, or forms. For a Copy button, use
-`<button data-copy="JUN-04">Copy</button>`. To copy text already on the page, use
-`data-copy-from="order-code"` with an element whose ID is `order-code`.
+to 4 MiB. Morndo shows the title itself, so start the page with its text or
+an `h2`. Scripts never run. Write the text into the HTML and embed pictures as
+`data:` URLs. The command refuses a page with no content to show. Put CSS in
+the document. Pictures and styles loaded from the network or from files beside
+the page do not load.
+
+Save this as `sample.html` and use the put command above. Each Copy button copies
+the text from the element named by its `data-copy-from` attribute.
+
+```html
+<!doctype html>
+<section>
+  <h2>Juniper paint</h2>
+  <img alt="Green paint sample" width="32" height="24"
+       src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAGCAIAAABxZ0isAAAAEUlEQVR4nGOIbk7CihgGUgIAlEU8AUBW/2EAAAAASUVORK5CYII=">
+  <p id="juniper-order">4 tins, order JUN-04</p>
+  <button data-copy-from="juniper-order">Copy</button>
+  <a href="https://stock.example.test/paint">Paint details</a>
+</section>
+<section>
+  <h2>Birch boards</h2>
+  <img alt="Sample board marker" width="32" height="24"
+       src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAGCAIAAABxZ0isAAAAEUlEQVR4nGM4Mj8fK2IYSAkAqx1XYWL0zq8AAAAASUVORK5CYII=">
+  <p id="birch-order">12 boards, order BIR-12</p>
+  <button data-copy-from="birch-order">Copy</button>
+  <a href="https://stock.example.test/boards">Board details</a>
+</section>
+```
 
 A worker can replace and remove pages it created under the same token and lane.
 The Manager can replace or remove any page. The hub holds up to 100 live pages

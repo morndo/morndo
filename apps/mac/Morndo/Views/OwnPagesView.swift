@@ -39,7 +39,7 @@ struct OwnPageView: View {
         VStack(alignment: .leading, spacing: Tokens.Space.sp4) {
             if let page = model.ownPages.detail {
                 heading(page.title, OwnPageByline.words(by: page.by, at: page.updatedAt, zone: model.workspaceZone))
-                if let message = model.ownPages.detailMessage { Prose(text: message).padding(.horizontal, DecisionLayout.side) }
+                if let message = model.ownPages.detailMessage { Prose(text: message).ownPageColumn() }
                 OwnPageDocumentView(html: page.html) { place in Task { await model.open(place: place) } }
             } else {
                 heading("Page", model.ownPages.detailMessage ?? "Loading page…")
@@ -53,15 +53,17 @@ struct OwnPageView: View {
 
     private func heading(_ title: String, _ intro: String) -> some View {
         PageHead(title: title, intro: intro, titleID: "page.title")
-            .padding(.horizontal, DecisionLayout.side)
+            .ownPageColumn()
             .padding(.top, Tokens.Space.sp8)
     }
 }
 
-private enum OwnPageByline {
+enum OwnPageByline {
     static func words(by: String, at: Cockpit.Timestamp, zone: TimeZone) -> String {
-        let date = at.date?.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: zone)) ?? at.rawValue
-        return "by \(by), updated \(date)"
+        guard let day = Clock.dayMonthYear(at, zone: zone), let time = Clock.hourMinute(at, zone: zone) else {
+            return "by \(by), updated \(at.rawValue)"
+        }
+        return "by \(by), updated \(day) at \(time)"
     }
 }
 
@@ -83,9 +85,17 @@ private struct OwnPageDocumentView: View {
                             .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, DecisionLayout.side)
+                .ownPageColumn()
             }
         }
+    }
+}
+
+private extension View {
+    func ownPageColumn() -> some View {
+        frame(maxWidth: DecisionLayout.column, alignment: .leading)
+            .padding(.horizontal, DecisionLayout.side)
+            .frame(maxWidth: .infinity)
     }
 }
 

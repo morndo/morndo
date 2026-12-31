@@ -6,7 +6,7 @@
 import { inboxItems, isDecisionAnswered, isIdleForStale, outsideSender, staleMessage, staleTasks, watchedKeys, type JudgedWait, type MergeRecord, type MergedView, type OutsideMessage, type Task, type TaskEvent, type TaskKey, type TaskStatus, type Wait } from "@morndo/domain";
 import { mapLimit } from "@morndo/service-kit";
 import { AGENT_PAGES_PATH, LaneUsage, PAGE_HTML_MAX, PAGE_SLUG } from "@morndo/protocol";
-import { pageLink, pageNotes, pageRefusal } from "./page.ts";
+import { inspectPage, pageLink, pageRefusal } from "./page.ts";
 import { promptFor } from "./prompt.ts";
 import { lintWhy, proofBlock, whyTokens, type ProofView } from "./proof-text.ts";
 import { USAGE_PATH, usageLines } from "./usage.ts";
@@ -483,9 +483,11 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
             if (error instanceof RangeError) throw new Usage("the page can hold at most 4 MiB of UTF-8 HTML");
             throw new Usage(file === "-" ? "couldn't read the HTML from stdin" : "couldn't read the HTML file");
           }
+          const { hasContent, notes } = await inspectPage(html);
+          if (!hasContent) throw new Usage("this page shows nothing without its script; write its text into the HTML");
           await call("POST", AGENT_PAGES_PATH, { slug, title, html });
           io.out(pageLink(slug));
-          for (const note of pageNotes(html)) io.err(note);
+          for (const note of notes) io.err(note);
           return 0;
         }
         if (action === "remove" && rest.length === 2 && !Object.keys(flags).length) {

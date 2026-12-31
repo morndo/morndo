@@ -24,7 +24,8 @@ extension OwnPageBrowser {
         html { color-scheme: dark; }
         body {
             color: \(css(colours.text)); font: \(size.fsMd)px/\(Tokens.LineHeight.lhBody) MorndoPage, system-ui, sans-serif;
-            margin: \(space.sp4)px \(space.sp8)px \(space.sp8)px;
+            width: calc(100% - \(2 * DecisionLayout.side)px); max-width: \(DecisionLayout.column)px;
+            margin: \(space.sp4)px auto \(space.sp8)px;
         }
         h1 { font-size: \(size.fs2xl)px; }
         h2 { font-size: \(size.fsXl)px; }
@@ -36,7 +37,9 @@ extension OwnPageBrowser {
         }
         button[aria-label="Copied"] { color: \(css(colours.ok)); }
         img, video { max-width: 100%; }
+        iframe, object, embed, frame { display: none !important; }
         table { border-collapse: collapse; }
+        td img, th img, td, th { vertical-align: middle; }
         td, th { text-align: start; border-bottom: 1px solid \(css(colours.line)); padding: \(space.sp2)px \(space.sp3)px; }
         """
     }()

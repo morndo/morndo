@@ -1265,8 +1265,7 @@ final class AppModel {
         } else {
             topic = nil
         }
-        // A lane's page has no comment mode yet: the mode ends as the lane opens.
-        if case .lane = next { comments.leave() }
+        if !canToggleComments { comments.leave() }
         syncComments()
     }
 
@@ -1724,10 +1723,17 @@ final class AppModel {
         if comments.source != next { comments.source = next }
     }
 
+    var canToggleComments: Bool {
+        guard !needsSignIn, lane == nil else { return false }
+        switch page {
+        case .ownPages, .ownPage: return false
+        default: return true
+        }
+    }
+
     /// Comment in the toolbar, or C: the mode goes on or off. From the key the keyboard lands on the first target in view.
     func toggleComments(byKey: Bool = false) {
-        // A lane's page is its conversation and its terminal: the mode is not there yet.
-        guard !needsSignIn, lane == nil else { return }
+        guard canToggleComments else { return }
         notePanelMove()
         paletteOpen = false
         workspaceMenuOpen = false
