@@ -1,4 +1,7 @@
-import { ManagerChat, managerThreads, managerMessageCount, MANAGER_PAGE_ENTRIES, MANAGER_PAGE_MESSAGES, SESSION_MANAGER_POINTER, type ManagerThread } from "../application/manager-chat.ts";
+import {
+  ManagerChat, managerThreads, managerMessageCount, MANAGER_PAGE_ENTRIES,
+  MANAGER_PAGE_MESSAGES, SESSION_MANAGER_POINTER, isManagerThread, lastLaneRead, rememberLaneRead, refuseUnread, SESSION_LANE_POINTER, type ChatLane,
+} from "../application/manager-chat.ts";
 // HTTP + WebSocket adapter. Translates requests into application-service calls; holds no domain rules itself.
 // Hardening per ADR-0004: Origin checks on every state change and upgrade, __Host- cookie, proxy identity gate,
 // CSP with hashes of the app's inline scripts, small bodies, rate limits on the passkey endpoints.
@@ -1111,7 +1114,7 @@ export function startHttp(p: {
         topic: officeViews.topic,
         history: officeViews.history,
         manager: officeViews.manager,
-        managerThread: readManagerThread,
+        hasLaneThread: id => !!threadLane(id), readThread,
         lane: cockpitLaneView,
         signIn: id => readSignIn(p.signin, id),
         command: async (who, body, key) => {
@@ -1907,13 +1910,26 @@ export function startHttp(p: {
     return lanes.length === 1 && lanes[0] && !observation.conflicted(lanes[0].id) ? lanes[0] : undefined;
   };
   let managerChange: NodeJS.Immediate | null = null;
-  const managerChanged = () => {
-    if (draining || managerChange !== null) return;
+  const changedThreads = new Set<string>();
+  const forcedReads = new Set<string>();
+  const threadsChanged = (...threads: string[]) => {
+    if (draining) return;
+    for (const id of threads) changedThreads.add(id);
+    if (managerChange !== null) return;
     managerChange = setImmediate(() => {
       managerChange = null;
-      cockpitFeed.publish(managerThreads.map(threadId => ({ type: "thread.changed", threadId })), { actor: OWNER_ID, audience: [OWNER_ID] });
+      const ids = [...changedThreads].filter(id => isManagerThread(id) || forcedReads.has(id) || activeLane(id)?.opened);
+      changedThreads.clear();
+      forcedReads.clear();
+      if (ids.length) cockpitFeed.publish(ids.map(threadId => ({ type: "thread.changed", threadId })), { actor: OWNER_ID, audience: [OWNER_ID] });
     }).unref();
   };
+  // Session refusals must reach a composer that outlived its ten-minute page.
+  const reread = (id: string) => {
+    forcedReads.add(id);
+    threadsChanged(id);
+  };
+  const managerChanged = () => threadsChanged(...managerThreads);
   function serveFile(res: ServerResponse, method: string, id: string, download: boolean) {
     const file = files?.get(id);
     if (!file) return json(res, 404, { error: "no_such_file" });
@@ -1949,27 +1965,106 @@ export function startHttp(p: {
     const lane = namedManager();
     return lane && !parseSessionLaneId(lane.id) ? lane.id : null;
   };
-  const readManagerThread = async (id: ManagerThread, cursor: string | null, limit: number | null): Promise<ReturnType<ManagerChat["view"]> | null> => {
+  const threadLane = (id: string) => {
+    if (!id.startsWith("lane:") || work.lanes.closed(id.slice(5))) return null;
+    const entry = observation.snapshot().workers.find(w => cockpitLaneId(w.id) === id.slice(5));
+    return entry && entry.name !== config.managerWindow ? entry : null;
+  };
+  // Only an owner GET extends the page and its feed subscription. Sends share in-flight receipts
+  // even when the owner has yet to open the thread.
+  type OpenLane = {
+    chat: ManagerChat;
+    worker: string;
+    place: ChatLane;
+    opened: boolean;
+    expires: number;
+    timer: NodeJS.Timeout;
+  };
+  const openLanes = new Map<string, OpenLane>();
+  const forget = (id: string, open: OpenLane) => {
+    clearTimeout(open.timer);
+    open.chat.stop();
+    if (open.opened && open.worker !== windowManager()) observation.dropThreadPage(open.worker);
+    openLanes.delete(id);
+  };
+  const activeLane = (id: string) => {
+    const open = openLanes.get(id);
+    if (!open || (open.opened && clock() < open.expires)) return open;
+    // A waiting receipt uses the existing transcript listener, never a kept page or a feed lease.
+    if (open.opened) {
+      open.opened = false;
+      if (open.worker !== windowManager()) observation.dropThreadPage(open.worker);
+    }
+    if (open.chat.waitingForEcho) return open;
+    forget(id, open);
+    return undefined;
+  };
+  const laneChat = (id: string, entry: NonNullable<ReturnType<typeof threadLane>>, reading: boolean, session: string | null) => {
+    const worker = entry.id;
+    let open = activeLane(id);
+    const place = { id: id.slice(5), name: entry.name, session };
+    // A rename changes the paste target's name, but the same conversation keeps its original deadline.
+    const retained = open?.opened && open.place.session === session ? open.expires : undefined;
+    if (open && (open.place.name !== place.name || open.place.session !== place.session)) {
+      forget(id, open);
+      open = undefined;
+    }
+    if (open && !reading) return open.chat;
+    const chat = open?.chat ?? new ManagerChat({
+      lane: place, store: p.store, queue: null, now: clock,
+      changed: () => { if (activeLane(id)?.opened) threadsChanged(id); },
+      attachmentURL: fileId => `${config.origin}/api/files/${encodeURIComponent(fileId)}`,
+      sendToManager: async (caller, text, key, uploads, receipt) => {
+        const current = threadLane(id);
+        if (!current || current.offline) return { ok: false, problem: "node_offline" };
+        if (observation.conflicted(worker)) return { ok: false, problem: "lane_conflict" };
+        if (!place.session) return { ok: false, problem: "session_changed" };
+        const result = await steering.send(caller, worker, text, key, uploads, undefined, place.name, undefined, false, undefined, receipt, place.session);
+        if (!result.ok && result.problem === "session_changed") reread(id);
+        return result;
+      },
+    });
+    if (open) clearTimeout(open.timer);
+    const expires = reading || retained === undefined ? clock() + 10 * 60_000 : retained;
+    const timer = setTimeout(() => {
+      const current = openLanes.get(id);
+      if (current?.timer === timer) activeLane(id);
+    }, expires - clock()).unref();
+    openLanes.set(id, { worker, place, chat, opened: reading || retained !== undefined, expires, timer });
+    return chat;
+  };
+  const readThread = async (id: string, cursor: string | null, limit: number | null): Promise<ReturnType<ManagerChat["view"]> | null> => {
+    const lane = isManagerThread(id) ? null : threadLane(id);
+    if (!lane && !isManagerThread(id)) return null;
     const manager = namedManager();
-    const worker = windowManager();
+    const worker = lane ? lane.id : windowManager();
     const session = worker ? observation.session(worker)?.sessionId ?? null : null;
-    const sub = manager ? "Your chief of staff. It knows every topic and every lane." : "The Manager is not running.";
+    const chat = lane ? laneChat(id, lane, true, session) : managerChat;
+    const managerSub = manager ? "Your chief of staff. It knows every topic and every lane." : "The Manager is not running.";
+    const laneSub = lane?.offline ? "This agent is offline. Try again when it reconnects." : null;
+    const sub = lane ? laneSub : managerSub;
     const count = Math.min(limit ?? MANAGER_PAGE_MESSAGES, MANAGER_PAGE_MESSAGES);
+    if (lane && parseSessionLaneId(lane.id)) return cursor === null ? chat.view(id, [], SESSION_LANE_POINTER, null, false) : null;
     if (!worker || !session) {
+      if (lane) return cursor === null ? chat.view(id, [], sub, null, true, count) : null;
       if (cursor !== null) return null;
       const sessionManager = manager && parseSessionLaneId(manager.id);
-      if (sessionManager && id === "general") return managerChat.view(id, [], SESSION_MANAGER_POINTER, null, false);
-      return managerChat.view(id, [], sub, null, true, count, !!sessionManager);
+      if (sessionManager && id === "general") return chat.view(id, [], SESSION_MANAGER_POINTER, null, false);
+      return chat.view(id, [], sub, null, true, count, !!sessionManager);
     }
-    const encode = (before: string | undefined) => before ? Buffer.from(JSON.stringify([worker, session, before])).toString("base64url") : null;
-    let page: Awaited<ReturnType<ObservationService["managerTail"]>>;
+    const conversation = lane ? id : worker;
+    const encode = (before: string | undefined) => before ? Buffer.from(JSON.stringify([conversation, session, before])).toString("base64url") : null;
+    let page: OlderResult & { before?: string };
+    let loaded = true;
     if (cursor === null) {
-      page = await observation.managerTail(worker, MANAGER_PAGE_ENTRIES, MANAGER_PAGE_MESSAGES, managerMessageCount);
-      if (observation.session(worker)?.sessionId !== session) return readManagerThread(id, null, limit);
+      const tail = await observation.managerTail(worker, MANAGER_PAGE_ENTRIES, MANAGER_PAGE_MESSAGES, managerMessageCount);
+      if (observation.session(worker)?.sessionId !== session) return readThread(id, null, limit);
+      loaded = tail.transcript !== "unavailable";
+      page = tail;
     } else {
       try {
         const decoded: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
-        if (!Array.isArray(decoded) || decoded.length !== 3 || decoded[0] !== worker || decoded[1] !== session || typeof decoded[2] !== "string") return null;
+        if (!Array.isArray(decoded) || decoded.length !== 3 || decoded[0] !== conversation || decoded[1] !== session || typeof decoded[2] !== "string") return null;
         const older = await observation.older(worker, decoded[2], MANAGER_PAGE_ENTRIES);
         if (older.missing) return null;
         page = older;
@@ -1990,7 +2085,8 @@ export function startHttp(p: {
       words += older.messages.reduce((sum, entry) => sum + managerMessageCount(entry), 0);
       earlierBudget -= older.messages.length;
     }
-    const reserve = cursor === null ? Math.min(count - 1, managerChat.pendingRows(entries)) : 0;
+    if (lane && (observation.session(worker)?.sessionId !== session || threadLane(id)?.name !== lane.name)) return null;
+    const reserve = cursor === null ? Math.min(count - 1, chat.pendingRows(entries)) : 0;
     let first = entries.length;
     let shown = 0;
     while (first > 0) {
@@ -2001,7 +2097,11 @@ export function startHttp(p: {
       first--;
     }
     const kept = entries.slice(first);
-    return managerChat.view(id, kept, sub, done && first === 0 ? null : encode(kept[0]?.id ?? emptyAnchor), cursor === null, count);
+    const subtitle = lane && !loaded && !lane.offline
+      ? "This agent’s conversation could not be loaded yet. Try again in a moment." : sub;
+    const view = chat.view(id, kept, subtitle, done && first === 0 ? null : encode(kept[0]?.id ?? emptyAnchor), cursor === null, count);
+    if (lane && cursor === null && loaded) rememberLaneRead(p.store, id.slice(5), session, clock());
+    return view;
   };
   let previousManager = namedManager()?.id ?? null;
   let previousWindowSession = previousManager ? observation.session(previousManager)?.sessionId ?? null : null;
@@ -2153,7 +2253,30 @@ export function startHttp(p: {
     store: p.store, now: clock, sessions: sessionCommands, signin: p.signin ?? null,
     apiKeys: config.fleetSocket ? apiKeyFleet(new FleetClient(config.fleetSocket), principalSigner(identity)) : null,
     comments, feed: cockpitFeed, prefs: cockpitPrefs, work, rights, access: topicAccess,
-    escalations, decisionLater, managerChat, laneAvailabilityChanged: () => accountsChanged(),
+    escalations, decisionLater, managerChat,
+    laneChat: async (command, key) => {
+      const id = command.threadId;
+      const previous = (openLanes.get(id)?.chat ?? managerChat).replayLane(command, key);
+      if (previous) return previous;
+      const entry = threadLane(id);
+      if (!entry || parseSessionLaneId(entry.id)) return null;
+      const laneId = id.slice(5);
+      const refused = () => {
+        reread(id);
+        return refuseUnread(p.store, laneId, command.retryMessageId);
+      };
+      const live = entry.offline || observation.conflicted(entry.id) ? null : await observation.currentSession(entry.id);
+      // Check the owner's latest read after the await. A different device can open a newer page meanwhile.
+      const current = threadLane(id);
+      if (!current || parseSessionLaneId(current.id)) return null;
+      const readSession = lastLaneRead(p.store, laneId, clock());
+      const known = observation.session(current.id)?.sessionId;
+      if (!readSession || (known && known !== readSession)) return refused();
+      // An unavailable window only records a definite failure, even with no inventory after a restart.
+      if (!current.offline && !observation.conflicted(current.id) && (!known || live !== readSession)) return refused();
+      return laneChat(id, current, false, readSession);
+    },
+    laneAvailabilityChanged: () => accountsChanged(),
     lane: id => {
       const lane = cockpitLane(id);
       return lane ? { identity: lane.entry, lead: laneLead(lane.session, ownerToOthers), placeable: officeViews.placeable(lane.entry), node: lane.entry.node } : null;
@@ -2251,8 +2374,20 @@ export function startHttp(p: {
     history: () => {},
     transcript: (id, messages) => {
       if (id === windowManager()) {
+        if (!messages.length) return;
         managerChat.observe(messages);
         managerChanged();
+      } else {
+        const thread = "lane:" + cockpitLaneId(id);
+        const open = activeLane(thread);
+        if (open) {
+          if (open.place.session === observation.session(id)?.sessionId) {
+            open.chat.observe(messages);
+            if (!open.opened && !open.chat.waitingForEcho) forget(thread, open);
+          }
+          // A replacement session needs a refresh too, but cannot settle the previous one's receipts.
+          if (open.opened) threadsChanged(thread);
+        }
       }
       const lane = observation.snapshot().workers.find(worker => worker.id === id);
       if (!lane) return;
@@ -2260,7 +2395,11 @@ export function startHttp(p: {
         if (message.author.kind === "agent" && message.kind === "text") ingestCommentText(id, lane.name, message.text, message.at, message.id);
       }
     },
-    attachments: id => { if (id === windowManager()) managerChanged(); },
+    watchesAttachments: id => id === windowManager() || !!activeLane("lane:" + cockpitLaneId(id))?.opened,
+    attachments: id => {
+      if (id === windowManager()) managerChanged();
+      else threadsChanged("lane:" + cockpitLaneId(id));
+    },
     watching: windowManager,
   });
 
@@ -2684,6 +2823,7 @@ export function startHttp(p: {
       stopPulls?.();
       stopManagerQueue?.();
       managerChat.stop();
+      for (const [id, open] of openLanes) forget(id, open);
       if (managerChange) clearImmediate(managerChange);
       cockpitDecisions.stop();
       decisionLater.stop();

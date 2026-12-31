@@ -55,6 +55,10 @@ export function leadForEngine(engine: "claude" | "pty" | null, ownerName: string
   return engine === "claude" ? claudeAgent() : owner(ownerName, self);
 }
 
+export function laneActor(id: string, name: string) {
+  return { ...owner(name), id, name, shortName: name, kind: "agent" as const };
+}
+
 export function managerActor() {
-  return { ...owner("Manager"), id: "manager", name: "Manager", shortName: "Manager", kind: "agent" as const };
+  return laneActor("manager", "Manager");
 }

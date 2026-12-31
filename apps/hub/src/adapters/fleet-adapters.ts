@@ -250,7 +250,7 @@ export function fleetPorts(client: FleetClient, o: { files: LocalFileStore | nul
       }));
       return out;
     },
-    async send(id, text, key, expectedName) {
+    async send(id, text, key, expectedName, expectedSession) {
       const refused = (problem: SendOutcome["problem"]): SendOutcome => ({ problem, typedAt: 0 });
       const ref = parseWorkerId(id);
       if (!ref) return refused("no_pane");
@@ -259,6 +259,7 @@ export function fleetPorts(client: FleetClient, o: { files: LocalFileStore | nul
       catch (e) { if (e instanceof FleetUnavailable) return refused("node_offline"); throw e; }   // nothing was sent yet
       if (!pane) { const s = view.status(ref.node); return refused(s === "offline" || s === "stale" ? "node_offline" : "no_pane"); }
       if (expectedName !== undefined && pane.window !== expectedName) return refused("no_pane");
+      if (expectedSession !== undefined && (!expectedSession || pane.sessionId !== expectedSession)) return refused("session_changed");
       const expectOf = (p: Pane): Expect => ({ server: ref.server, window: p.window, ...(p.sessionId !== undefined ? { sessionId: p.sessionId } : {}) });
       const sendTo = (p: Pane) => client.op({ workerId: id }, "pane.send", { workerId: id, text, expect: expectOf(p) }, { key: hubKey(key), timeoutMs: t.sendMs });
       let r: OpAnswer<"pane.send">;
@@ -268,7 +269,8 @@ export function fleetPorts(client: FleetClient, o: { files: LocalFileStore | nul
         // /clear starts a new session in the same pane (Claude Code's SessionStart "clear"), so a refusal right after one
         // is the hub's view behind, not another lane. Once, with the node's inventory now, and only while the server and
         // the window still match: the same key, since a retry with a refreshed expectation is the same request (spec §5.3).
-        if (!r.ok && r.error.code === "no_pane" && pane.sessionId !== undefined) {
+        // A lane receipt belongs to one conversation. Only unpinned callers may follow a clear.
+        if (expectedSession === undefined && !r.ok && r.error.code === "no_pane" && pane.sessionId !== undefined) {
           const now = await sameWindowNewSession(id, pane);
           if (now) r = await sendTo(now);
         }
@@ -291,6 +293,10 @@ export function fleetPorts(client: FleetClient, o: { files: LocalFileStore | nul
       // It may be in the pane: the caller keeps it in doubt, with the store it went to (spec §3.1). A code that is itself
       // "uncertain" is in doubt whatever its executed says.
       if (e.executed === "maybe" || e.code === "uncertain") throw new SendInDoubt(r.store, `pane.send: ${e.code}: ${e.message}`, { storeSeq: r.storeSeq });
+      if (expectedSession !== undefined && e.code === "no_pane") {
+        const now = await sameWindowNewSession(id, pane);
+        return refused(now?.sessionId ? "session_changed" : "no_pane");
+      }
       if (BEFORE_PASTE.has(e.code)) return refused(e.code as SendProblem);
       if (e.code === "node_offline") { view.setStatus(ref.node, "offline"); return refused("node_offline"); }
       if (e.code === "timeout") return refused("busy");                     // the deadline came before typing began

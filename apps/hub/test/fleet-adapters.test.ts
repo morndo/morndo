@@ -156,6 +156,41 @@ describe("sending (spec §4, §5.3)", () => {
     expect(fleet.node("pc").keys.has("hub:ep1:r2")).toBe(false);
   });
 
+  it.each(["closed", "renamed", "split"])("a pinned paste reports no pane for a %s window", async cause => {
+    const { ports, fleet } = await start();
+    await ports.tmux.listWorkers();
+    if (cause === "closed") delete pc.panes["%1"];
+    if (cause === "renamed") alpha.name = "elm";
+    if (cause === "split") alpha.problem = "no_pane";
+    const count = (op: string) => fleet.calls.filter(call => call.op === op).length;
+    const before = count("inventory.get");
+    const result = await ports.tmux.send(PC1, "Check the grove.", "grove-refusal", "alpha", "s-alpha");
+    expect(result.problem).toBe("no_pane");
+    expect(count("inventory.get")).toBe(before + 1);
+    expect(count("pane.send")).toBe(1);
+    expect(pc.typed).toEqual([]);
+  });
+
+  it("a pinned send never follows a stale inventory into the next session", async () => {
+    const { ports, fleet } = await start();
+    await ports.tmux.listWorkers();
+    alpha.sessionId = "s-cleared";
+    const result = await ports.tmux.send(PC1, "Check the trees.", "grove-one", "alpha", "s-alpha");
+    expect(fleet.calls.filter(c => c.op === "pane.send").map(c => c.args)).toMatchObject([
+      { expect: { sessionId: "s-alpha", window: "alpha" } },
+    ]);
+    expect(result).toEqual({ problem: "session_changed", typedAt: 0 });
+    expect(pc.typed).toEqual([]);
+  });
+
+  it("a pinned send stops before pane.send when inventory already differs", async () => {
+    const { ports, fleet } = await start();
+    await ports.tmux.listWorkers();
+    const result = await ports.tmux.send(PC1, "Check the trees.", "grove-two", "alpha", "s-old");
+    expect(fleet.calls.filter(c => c.op === "pane.send")).toEqual([]);
+    expect(result.problem).toBe("session_changed");
+  });
+
   it("a send refused only because the pane runs a new session since the hub's inventory (a /clear) goes again once, with the refreshed expectation and the same key", async () => {
     const { ports, fleet } = await start();
     await ports.tmux.listWorkers();                                    // the hub's view: %1 runs s-alpha

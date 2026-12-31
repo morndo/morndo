@@ -10,7 +10,7 @@ import type { Delivery, ErrorCode, PaneRun, RunView } from "@morndo/protocol";
 // `store` (fleet, Task 14): the store of the node that answered, the agent database its keys are kept in (fleet core §3.1).
 // `storeSeq`: that database's store sequence as it answered (final review I2; null when unknown), kept beside the store.
 // A SendRefused problem is a definite refusal from the node or the fleet (below).
-export type SendOutcome = { problem: SendProblem | "node_offline" | SendRefused | null; typedAt: number; store?: string | null; storeSeq?: number | null };
+export type SendOutcome = { problem: SendProblem | "session_changed" | "node_offline" | SendRefused | null; typedAt: number; store?: string | null; storeSeq?: number | null };
 // A send the node or the fleet refused saying nothing ran (executed "no", its key released; fleet core §5.3; ADR-0012
 // decision 7: "Refusals that happened before any side effect release the key"): a policy without pane.send ("denied"),
 // arguments the protocol or the fleet's schema check refuses ("bad_args": a window name holding a control character, plan
@@ -43,7 +43,9 @@ export type Tmux = {            // replaces the port of the same name; the adapt
   capture(id: string): Promise<string | null>;
   captureMany(ids: string[]): Promise<Map<string, string | null>>;
   // `key`: the caller's idempotency key. A node that already typed it answers the stored outcome instead of typing again.
-  send(id: string, text: string, key: string, expectedName?: string): Promise<SendOutcome>;
+  // A pinned paste must fail before typing if the live pane cannot prove this session.
+  // An unpinned send may refresh inventory and follow the window across a clear.
+  send(id: string, text: string, key: string, expectedName?: string, expectedSession?: string): Promise<SendOutcome>;
 };
 // What the worker's node knows of a key (op.status, Task 14): "done" with the node's own typedAt, or not (yet), or the
 // node can't be asked. "unknown" names the store that answered: only the store that took the send can say it never

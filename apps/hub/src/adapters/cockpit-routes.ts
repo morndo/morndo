@@ -24,7 +24,7 @@ import { emptyPullsView, type PullsReadView } from "../application/cockpit-views
 import { draftsView } from "../application/cockpit-views/lists.ts";
 import { settingsView } from "../application/cockpit-views/settings.ts";
 import { log } from "./log.ts";
-import { isManagerThread, type ManagerThread } from "../application/manager-chat.ts";
+import { isManagerThread } from "../application/manager-chat.ts";
 import { redactFeed } from "./view-redact.ts";
 
 export type CockpitHttp = {
@@ -52,7 +52,8 @@ export type CockpitHttp = {
   topic: (id: string, person: string) => TopicView | null;
   history: ReturnType<typeof workViews>["history"];
   manager: () => ManagerView;
-  managerThread: (id: ManagerThread, cursor: string | null, limit: number | null) => Promise<ThreadView | null>;
+  hasLaneThread: (id: string) => boolean;
+  readThread: (id: string, cursor: string | null, limit: number | null) => Promise<ThreadView | null>;
   /** A lane as `person` reads it: their own person is "You". */
   lane: (id: string, person: string) => LaneView | null;
   signIn: (id: string) => Promise<SignInState | null>;
@@ -291,13 +292,13 @@ function two(res: ServerResponse, http: CockpitHttp, method: string, head: strin
     return refuse(res, http.headers, 404, "notFound", "No decision with that id.");
   }
   if (head === "threads") {
-    if (reader.kind !== "owner" || !isManagerThread(id)) return refuse(res, http.headers, 404, "notFound", "No thread with that id.");
+    if (reader.kind !== "owner" || (!isManagerThread(id) && !http.hasLaneThread(id))) return refuse(res, http.headers, 404, "notFound", "No thread with that id.");
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for a thread.");
     const cursor = query.get("cursor"), limit = query.get("limit");
     if (cursor !== null && (cursor.length === 0 || cursor.length > 400) || limit !== null && !/^(?:[1-9][0-9]?|100)$/.test(limit)) {
       return refuse(res, http.headers, 400, "badRequest", "Choose a valid thread page.");
     }
-    return http.managerThread(id, cursor, limit === null ? null : Number(limit)).then(view => {
+    return http.readThread(id, cursor, limit === null ? null : Number(limit)).then(view => {
       if (view) return send(res, http.headers, 200, view);
       return refuse(res, http.headers, 400, "badRequest", "This thread page is no longer available.");
     });

@@ -20,8 +20,8 @@ type Followed = {
   sessionId: string; cursor: TranscriptCursor; conversation: Conversation; title: string | null;
   evicted?: boolean; managerPage?: ManagerPage;
 };
-type ManagerTail = OlderResult & { before?: string };
-type ManagerPage = ManagerTail & { limit: number; inFlight: Promise<void> | null; retryAt: number };
+type ManagerTail = OlderResult & { before?: string; transcript: "read" | "absent" | "unavailable" };
+type ManagerPage = ManagerTail & { dropped?: boolean; limit: number; inFlight: Promise<void> | null; retryAt: number };
 const MANAGER_BACKFILL_RETRY_MS = 30_000;
 
 function joinManagerPage(older: readonly Message[], newer: readonly Message[], limit: number) {
@@ -33,7 +33,8 @@ function joinManagerPage(older: readonly Message[], newer: readonly Message[], l
 
 // What one node's round brought: its screens, the messages its transcripts added (with the follow they went into, so a
 // follow rebuilt meanwhile doesn't take another's), and the follows that are new this round.
-type NodeRound = { screens: Map<string, string | null>; added: Map<string, { follow: Followed; messages: Message[] }>; rebuilt: Set<string> };
+type TranscriptChange = { follow: Followed | undefined; messages: Message[] };
+type NodeRound = { screens: Map<string, string | null>; added: Map<string, TranscriptChange>; rebuilt: Set<string> };
 
 export type Snapshot = { epoch: string; seq: number; workers: RosterEntry[] };
 // The hub's session lanes (ADR-0046, hub relay R5): rows the roster lists beside the tmux panes. They are not screens
@@ -48,8 +49,9 @@ export type Listener = {
   screen(workerId: string, text: string, at: number): void;
   messages(workerId: string, messages: Message[]): void;   // new messages, appended to what the watcher holds
   history(workerId: string, messages: Message[]): void;    // replaces what the watcher holds (a follow was rebuilt)
-  transcript?(workerId: string, messages: readonly Message[]): void; // new text for any lane, including a rebuilt follow
+  transcript?(workerId: string, messages: readonly Message[]): void; // new text or a first successful check with no messages
   // A message's files once their copies were made (they showed as pending): they replace that message's attachments.
+  watchesAttachments?(workerId: string): boolean;
   attachments?(workerId: string, messageId: string, attachments: Attachment[]): void;
   watching(): string | null;
   // Whether the fleet answers, each time that changes (Task 14; fleet core §7): "unavailable" while no listing can be
@@ -91,6 +93,7 @@ export class ObservationService {
   #nodeWaitMs: number;
   #machineTags: ReadonlySet<string>;
   #followed = new Map<string, Followed>();             // worker ID → its session's conversation
+  #absent = new Map<string, string>();                 // worker → session confirmed to have no file yet
   #panes = new Map<string, SessionInfo>();
   #panesAt = 0;
   #nodeOf = new Map<string, string>();                 // worker ID → its node, from the last listing
@@ -129,14 +132,22 @@ export class ObservationService {
   get completeLook(): boolean { return this.#completeLook; }
 
   history(id: string, n = 150): Message[] { return this.#followed.get(id)?.conversation.latest(n) ?? []; }
-  // The newest Manager page shares one bounded tail across its two threads and all readers. A follow owns the
-  // tail so moving to another session or rebuilding the transcript drops the backfill and its retry deadline.
+
+  dropThreadPage(id: string) {
+    const follow = this.#followed.get(id);
+    if (!follow?.managerPage) return;
+    // A read already in flight can finish, but must not reopen an expired page.
+    follow.managerPage.dropped = true;
+    delete follow.managerPage;
+  }
+
+  // The Manager aliases share a page. An opened window uses the same bounded backfill until its reader expires.
   async managerTail(id: string, limit: number, words: number, weight: (entry: Message) => number): Promise<ManagerTail> {
     const follow = this.#followed.get(id);
-    if (!follow) return { messages: [], done: true };
+    if (!follow) return { messages: [], done: true, transcript: this.#absent.has(id) ? "absent" : "unavailable" };
     const start = follow.cursor.skippedHeadAt;
-    const tail = follow.managerPage ??= {
-      messages: follow.conversation.latest(), done: start === undefined && !follow.evicted,
+    const tail: ManagerPage = follow.managerPage ??= {
+      transcript: "read", messages: follow.conversation.latest(), done: start === undefined && !follow.evicted,
       ...(start === undefined ? {} : { before: `too-large-${start}` }),
       limit, inFlight: null, retryAt: 0,
     };
@@ -145,7 +156,9 @@ export class ObservationService {
       tail.inFlight = this.#fillManagerTail(id, follow, tail, words, weight).finally(() => { tail.inFlight = null; });
     }
     await tail.inFlight;
-    if (this.#followed.get(id) !== follow || follow.managerPage !== tail) return this.managerTail(id, limit, words, weight);
+    if (!tail.dropped && (this.#followed.get(id) !== follow || follow.managerPage !== tail)) {
+      return this.managerTail(id, limit, words, weight);
+    }
     return tail;
   }
 
@@ -171,6 +184,10 @@ export class ObservationService {
   runOf(id: string): PaneRun | undefined { return this.#runs.get(id); }
   sessionOf(id: string): SessionLaneListing | null { return this.#sessionMeta.get(id) ?? null; }
   session(id: string): SessionInfo | undefined { return this.#panes.get(id); }
+  // The roster caches pane sessions between polls. Check the registry again before typing a marked message.
+  async currentSession(id: string): Promise<string | null> {
+    return (await this.#sessions?.byPane())?.get(id)?.sessionId ?? null;
+  }
 
   // An older page of a worker's conversation (ADR-0008 phase D, O9): read from its transcript on demand for the
   // Endpoint that asked, never kept here (O5's 300 is unchanged). The files those messages carry get the hub's copies.
@@ -222,7 +239,11 @@ export class ObservationService {
       messages.push(Promise.all(copies)
         .then(() => {
           if (!shown.now) return;
-          for (const l of this.#listeners) if (l.watching() === workerId) l.attachments?.(workerId, message.id, message.attachments ?? []);
+          for (const l of this.#listeners) {
+            if (l.watchesAttachments?.(workerId) ?? (l.watching() === workerId)) {
+              l.attachments?.(workerId, message.id, message.attachments ?? []);
+            }
+          }
         })
         .catch((e: unknown) => { log.warn(`telling a watcher about ${workerId}'s files failed`, e); }));
     }
@@ -361,6 +382,9 @@ export class ObservationService {
   // A follow ends when its worker is gone or its pane runs another session now.
   #dropFollows() {
     const alive = new Set(this.#roster.entries().map(w => w.id as string));
+    for (const [id, session] of this.#absent) {
+      if (!alive.has(id) || this.#panes.get(id)?.sessionId !== session) this.#absent.delete(id);
+    }
     for (const [id, f] of this.#followed) {
       if (!alive.has(id) || this.#panes.get(id)?.sessionId !== f.sessionId) this.#followed.delete(id);
     }
@@ -415,7 +439,7 @@ export class ObservationService {
   }
 
   // One followed transcript's part of a node's round: whether its follow was made now, and what it added.
-  async #followOne(id: string, transcripts: TranscriptSource): Promise<{ rebuilt: boolean; added?: { follow: Followed; messages: Message[] } }> {
+  async #followOne(id: string, transcripts: TranscriptSource): Promise<{ rebuilt: boolean; added?: TranscriptChange }> {
     const info = this.#panes.get(id);
     const name = this.nameOf(id);
     if (!info || name === null) return { rebuilt: false };
@@ -424,16 +448,27 @@ export class ObservationService {
     if (!f) {
       let size: number | null;
       try { size = await transcripts.size(info.sessionId); }
-      catch { return { rebuilt: false }; }        // can't be asked now: try again next poll
-      if (size === null) return { rebuilt: false };   // no transcript (yet): try again next poll
+      catch {
+        this.#absent.delete(id);
+        return { rebuilt: false };
+      }
+      if (this.#panes.get(id)?.sessionId !== info.sessionId) return { rebuilt: false };
+      if (size === null) {
+        if (this.#absent.has(id)) return { rebuilt: false };
+        this.#absent.set(id, info.sessionId);
+        return { rebuilt: false, added: { follow: undefined, messages: [] } };
+      }
+      this.#absent.delete(id);
       f = { sessionId: info.sessionId, cursor: { offset: 0, pending: new Set(), machineTags: this.#machineTags }, conversation: new Conversation(), title: null };
-      this.#followed.set(id, f);
       rebuilt = true;                              // its first read is the whole tail again, never new messages (O5)
     }
     try {
       const initial = f.cursor.offset === 0;
       const generation = f.cursor.generation;
       const parsed = await followTranscript(this.#bytes(transcripts, f.sessionId), f.cursor, name);
+      // Publish a new follow only after reading its tail. A slow node may outlive the session.
+      if (this.#panes.get(id)?.sessionId !== f.sessionId) return { rebuilt: false };
+      if (rebuilt) this.#followed.set(id, f);
       if (generation !== f.cursor.generation) {
         f.conversation = new Conversation();
         f.title = null;
@@ -453,7 +488,7 @@ export class ObservationService {
         if (joined.evicted || (initial && f.cursor.skippedHeadAt !== undefined)) tail.done = false;
         if (initial && f.cursor.skippedHeadAt !== undefined) tail.before = `too-large-${f.cursor.skippedHeadAt}`;
       }
-      return fresh.length ? { rebuilt, added: { follow: f, messages: fresh } } : { rebuilt };
+      return fresh.length || rebuilt ? { rebuilt, added: { follow: f, messages: fresh } } : { rebuilt };
     } catch (e) {
       // Can't be read now (SourceUnavailable: its node offline, the fleet slow): the follow keeps its place and its
       // conversation, and the next poll reads on from there. One made this round starts over, so that its first read

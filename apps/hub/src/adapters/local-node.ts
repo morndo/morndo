@@ -9,7 +9,7 @@ export const LOCAL_NODE = "local";
 
 // Typing has no key store here: the hub's own `sends` table keeps a request from being typed twice (steering-service.ts).
 // `typedAt` is taken as the typing starts, on this machine's clock, which its transcripts' times are on.
-export function localTmux(tmux: PaneTmux): Tmux {
+export function localTmux(tmux: PaneTmux, registry?: Pick<Registry, "byPane"> | null): Tmux {
   return {
     async listWorkers() {
       return (await tmux.listWorkers()).map(w => ({ id: w.id as string, name: w.name, location: w.location, node: LOCAL_NODE, offline: false }));
@@ -20,9 +20,12 @@ export function localTmux(tmux: PaneTmux): Tmux {
       for (const id of ids) out.set(id, await tmux.capture(id));
       return out;
     },
-    async send(id, text, _key, expectedName) {
+    async send(id, text, _key, expectedName, expectedSession) {
       if (expectedName !== undefined && !(await tmux.listWorkers()).some(worker => worker.id === id && worker.name === expectedName)) {
         return { problem: "no_pane", typedAt: 0 };
+      }
+      if (expectedSession !== undefined && (!expectedSession || registry?.byPane().get(id)?.sessionId !== expectedSession)) {
+        return { problem: "session_changed", typedAt: 0 };
       }
       const typedAt = Date.now();
       return { problem: await tmux.send(id, text), typedAt };
