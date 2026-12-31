@@ -1,9 +1,9 @@
-import { outsideSender, safeZone, type OutsideMessage } from "@morndo/domain";
+import { outsideSender, type OutsideMessage } from "@morndo/domain";
 import { LIMITS } from "@morndo/protocol";
 import { log } from "../adapters/log.ts";
 import { OutsideStore, type OutsideBody } from "../adapters/outside-store.ts";
 import type { Store } from "../adapters/store.ts";
-import { timeZoneOf } from "./cockpit-views/common.ts";
+import { hubTimeZone } from "./time-zone.ts";
 import type { DeliverText } from "./board-inbox.ts";
 import type { Deliveries } from "./ports.ts";
 
@@ -32,7 +32,7 @@ export function outsideBody(raw: Record<string, unknown>): OutsideBody | null {
 }
 
 function digest(items: OutsideMessage[], count: number, unconfirmed: number, now: number, timeZone: string): string {
-  const clock = new Intl.DateTimeFormat("en-GB", { timeZone: safeZone(timeZone), hourCycle: "h23", hour: "2-digit", minute: "2-digit" });
+  const clock = new Intl.DateTimeFormat("en-GB", { timeZone, hourCycle: "h23", hour: "2-digit", minute: "2-digit" });
   const lines = [`[outside ${clock.format(now)}] ${count} ${messageNoun(count)}`, WARNING];
   if (unconfirmed > 0) lines.push(`${unconfirmed} earlier ${messageNoun(unconfirmed)} may not have arrived: morndo-board outside.`);
   const more = (n: number) => `\n${n} more in morndo-board outside.`;
@@ -69,7 +69,7 @@ export class OutsideInbox {
     this.#lane = p.lane;
     this.#deliver = p.deliver;
     this.#now = p.now ?? Date.now;
-    this.#zone = () => timeZoneOf(p.store.setting("time_zone"));
+    this.#zone = () => hubTimeZone(p.store).zone;
   }
 
   tick(begin?: () => (() => void) | null): Promise<void> {

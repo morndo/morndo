@@ -8,6 +8,8 @@ import { fleetDeliveries } from "../src/adapters/fleet-deliveries.ts";
 import { log } from "../src/adapters/log.ts";
 import { fleetDeliverText, type DeliverText } from "../src/application/board-inbox.ts";
 import type { OutsideInbox } from "../src/application/outside-inbox.ts";
+import { TIME_ZONE_SETTING } from "../src/application/time-zone.ts";
+import { machineZone } from "./helpers/time-zone.ts";
 import { startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 
 const T0 = Date.parse("2026-10-01T08:00:00Z");
@@ -241,14 +243,36 @@ describe("the Manager's outside digest", () => {
     ["summer", "2026-07-14T18:14:00Z", "20:14", "20:19"],
     ["winter", "2026-01-14T18:14:00Z", "19:14", "19:19"],
   ])("uses the workspace's %s time in both the tag and entries", async (_season, utc, received, sent) => {
+    machineZone("Asia/Tokyo");
     const h = await rig(true, Date.parse(utc));
-    hub!.store.saveSetting("time_zone", "Europe/Berlin");
+    hub!.store.saveSetting(TIME_ZONE_SETTING, "Europe/Berlin");
     await h.stored("The cistern is full.", { level: "now" });
     h.advance(5 * MINUTE);
     await (await h.watcher()).tick();
     const lines = h.sent[0]!.text.split("\n");
     expect(lines[0]).toMatch(`[outside ${sent}]`);
     expect(lines.find(l => l.startsWith("1. "))).toMatch(`(${received})`);
+  });
+
+  it("uses the machine zone until the workspace sets its own zone", async () => {
+    machineZone("Asia/Tokyo");
+    const h = await rig();
+    const inbox = await h.watcher();
+    await h.stored("The tank filled.", { level: "now" });
+    await inbox.tick();
+    expect(h.sent[0]!.text).toMatch(/^\[outside 17:00\] 1 message\n/);
+
+    hub!.store.saveSetting(TIME_ZONE_SETTING, "Europe/Berlin");
+    h.advance(5 * MINUTE);
+    await h.stored("The valve closed.", { level: "now" });
+    await inbox.tick();
+    expect(h.sent[1]!.text).toMatch(/^\[outside 10:05\] 1 message\n/);
+
+    hub!.store.deleteSetting(TIME_ZONE_SETTING);
+    h.advance(5 * MINUTE);
+    await h.stored("The pump started.", { level: "now" });
+    await inbox.tick();
+    expect(h.sent[2]!.text).toMatch(/^\[outside 17:10\] 1 message\n/);
   });
 
   it("says 1 message for a single entry", async () => {
