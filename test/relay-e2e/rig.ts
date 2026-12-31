@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createPublicKey, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -171,7 +171,37 @@ export async function rig(t: TestContext, start = true, initialTime = day) {
   writeFileSync(join(creds, "model-key"), modelKey, { mode: 0o600 });
   const relayPort = await port();
   const hubPort = await port();
-  const relayURL = "http://127.0.0.1:" + relayPort;
+  const front = process.env.RELAY_FRONT;
+  let relayURL = "http://127.0.0.1:" + relayPort;
+  if (front) {
+    const tlsPort = await port();
+    const config = join(dir, "Caddyfile");
+    const access = join(dir, "access.log");
+    const template = readFileSync(join(root, "deploy/relay/Caddyfile"), "utf8");
+    writeFileSync(config, template
+      .replaceAll("relay.example.invalid", "127.0.0.1")
+      .replace("https://127.0.0.1", "https://127.0.0.1:" + tlsPort)
+      .replace("127.0.0.1:8765", "127.0.0.1:" + relayPort)
+      .replace("/var/log/caddy/relay.log", access)
+      .replace("# test certificate", `bind 127.0.0.1\n tls ${front}/site.crt ${front}/site.key`));
+    const proxy = run("caddy", ["run", "--config", config], process.env, logs);
+    relayURL = "https://127.0.0.1:" + tlsPort;
+    cleanup.push(async () => {
+      await stop(proxy);
+      const lines = readFileSync(access, "utf8").trim().split("\n");
+      logs.push(...lines);
+      const classes = new Set<string>();
+      for (const line of lines) {
+        const entry = JSON.parse(line);
+        assert.deepEqual(Object.keys(entry).sort(), ["class", "request", "status", "ts"]);
+        assert.deepEqual(entry.request, { remote_ip: "127.0.0.0" });
+        assert.ok(Number.isFinite(entry.ts) && Number.isInteger(entry.status));
+        assert.match(entry.class, /^(health|mcp|lease|read|stop|other)$/);
+        classes.add(entry.class);
+      }
+      assert.ok(classes.has("health"));
+    });
+  }
   const hubURL = "http://127.0.0.1:" + hubPort;
   const base = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, RELAY_TEST_CLOCK: clock };
   const requests: string[] = [];
@@ -257,7 +287,7 @@ export async function rig(t: TestContext, start = true, initialTime = day) {
     runs.push(relay);
     await until("test Relay failed to start", async () => {
       if (relay.child.exitCode !== null) throw new Error("test Relay exited before listening");
-      return !!(await fetch(relayURL + "/healthz").catch(() => undefined)) || false;
+      return (await fetch(relayURL + "/healthz").catch(() => undefined))?.ok;
     });
   }
   await serveRelay();
