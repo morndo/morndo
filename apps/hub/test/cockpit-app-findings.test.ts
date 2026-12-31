@@ -83,10 +83,10 @@ describe("the sheet and the challenge", () => {
     const text = await page.text();
     expect({
       csp: page.headers.get("content-security-policy") ?? "",
-      bare: text.includes("Sign in Morndo for Mac"),
+      shell: text.includes("<body>shell</body>"),
     }, "the hub no longer serves its own page under default-src 'none'").toEqual({
       csp: expect.not.stringContaining("default-src 'none'"),
-      bare: false,
+      shell: true,
     });
   });
 
