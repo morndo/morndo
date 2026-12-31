@@ -1,10 +1,12 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LIMITS } from "@morndo/protocol";
+import { FleetOpFailed, FleetUnavailable, type FleetClient } from "@morndo/fleet-client";
+import { fleetDeliveries } from "../src/adapters/fleet-deliveries.ts";
 import { log } from "../src/adapters/log.ts";
-import type { DeliverText } from "../src/application/board-inbox.ts";
+import { fleetDeliverText, type DeliverText } from "../src/application/board-inbox.ts";
 import type { OutsideInbox } from "../src/application/outside-inbox.ts";
 import { startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 
@@ -48,7 +50,7 @@ async function rig(outside = true, at = T0) {
     return new OutsideInbox({ store: hub!.store, lane: "manager", now: () => now, deliver });
   };
   return {
-    worker, dir, call, put, stored, sent, watcher, advance: (ms: number) => { now += ms; },
+    worker, dir, call, put, stored, sent, watcher, now: () => now, advance: (ms: number) => { now += ms; },
     async restart() { await hub!.close(); hub = undefined; hub = await start(); },
     issueOutside: (name = "rain-gauge") => hub!.agents.issue(name, "worker", ["outside"]).secret,
     // Use an already stored scope for the route walk, so a missing issue-time scope cannot mask an open route.
@@ -133,6 +135,28 @@ describe("the outside agent door", () => {
     expect((await (await h.call("GET", DOOR)).json() as { messages: unknown[] }).messages).toHaveLength(2);
     h.advance(7 * DAY);
     expect((await h.stored("The pump stopped.", { key: "run-7" })).id).not.toBe(first.id);
+  });
+
+  it("keys the retry fingerprint at rest with the record sealer", async () => {
+    const h = await rig();
+    const key = "cistern-run-18";
+    const first = await h.stored("The tank filled.", { key });
+    const row = hub!.store.db.prepare("SELECT key_hash FROM outside_messages WHERE id = ?").get(first.id) as { key_hash: string };
+    expect(row.key_hash).not.toBe(createHash("sha256").update(key).digest("hex"));
+    expect(row.key_hash).toBe(hub!.store.seals.hmac(key, "outside-key"));
+    await h.restart();
+    expect(await h.stored("The tank filled.", { key })).toEqual(first);
+  });
+
+  it("uses the authenticated token name when from is absent, including a long name", async () => {
+    const h = await rig();
+    const name = "mail-filter-for-the-shared-support-mailbox";
+    const token = h.issueOutside(name);
+    const post = await h.call("POST", DOOR, token, { text: "The tank filled." });
+    expect(post.status).toBe(200);
+    const { id } = await post.json() as { id: string };
+    expect(await (await h.call("GET", `${DOOR}?id=${id}`)).json()).toMatchObject({ message: { from: name, via: name } });
+    await refusal(await h.put("The tank filled.", { from: name }, token), 400, "bad_request");
   });
 
   it("downgrades the seventh now and restores the allowance after an hour", async () => {
@@ -234,42 +258,168 @@ describe("the Manager's outside digest", () => {
     expect(h.sent[0]!.text).toMatch(/^\[outside \d\d:\d\d\] 1 message\n/);
   });
 
-  it("warns once when an unconfirmed digest retires and carries its count until a digest is taken", async () => {
+  it("renders at-signs as inert full-width text in the digest and keeps the originals in history", async () => {
+    const h = await rig();
+    const text = 'Labels @sample.txt, @"sample note.txt", and ﹫sample.';
+    const from = "filter@sample.test";
+    const via = "runner﹫sample.test";
+    const { id } = await h.stored(text, { from, level: "now" }, h.issueOutside(via));
+    await (await h.watcher()).tick();
+    const digest = h.sent[0]!.text;
+    expect(digest).not.toMatch(/[@﹫]/);
+    expect(digest).toContain("filter＠sample.test via runner＠sample.test");
+    expect(digest).toContain('  Labels ＠sample.txt, ＠"sample note.txt", and ＠sample.');
+    expect(await (await h.call("GET", `${DOOR}?id=${id}`)).json()).toMatchObject({ message: { text, from, via } });
+  });
+
+  it.each(["session", "window"])("uses the real delivery port after a lost %s reply and a replacement session", async transport => {
+    const h = await rig();
+    const old = "33333333-3333-4333-8333-333333333333";
+    const replacement = "44444444-4444-4444-8444-444444444444";
+    let workerId = transport === "session" ? `pump.session.${old}` : "pump.abcdef12.1";
+    const calls: { id: string; text: string; session?: string }[] = [];
+    const client = {
+      lanes: async () => [{ name: "manager", node: "pump", workerId, conflict: false }],
+      async sessionOp(_route: unknown, _op: string, { sessionId, text }: { sessionId: string; text: string }, { key }: { key: string }) {
+        calls.push({ id: key, text, session: sessionId });
+        if (sessionId === old) throw new FleetUnavailable("The answer was lost", true);
+        return { ok: true };
+      },
+      async deliver({ id, text }: { id: string; text: string }) {
+        calls.push({ id, text });
+        throw new FleetUnavailable("The queue answer was lost", true);
+      },
+    } as unknown as FleetClient;
+    const watch = () => h.watcher(fleetDeliverText(fleetDeliveries(client, h.now)));
+    const inbox = await watch();
+    const first = await h.stored("Reading one.", { level: "now" });
+    await inbox.tick();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.text).toContain("Reading one.");
+    h.advance(5000);
+    workerId = `pump.session.${replacement}`;
+    await h.stored("The pump stopped.", { level: "now" });
+    await h.restart();
+    const resumed = await watch();
+    h.advance(2 * MINUTE - 5001);
+    await resumed.tick();
+    expect(calls).toHaveLength(1);
+    h.advance(1);
+    await resumed.tick();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toMatchObject({ session: replacement, text: expect.stringContaining("The pump stopped.") });
+    expect(calls[1]!.text).toContain("1 earlier message may not have arrived: morndo-board outside.");
+    expect(calls[1]!.text).not.toContain("Reading one.");
+    expect(calls[1]!.id).not.toBe(calls[0]!.id);
+    expect(await (await h.call("GET", `${DOOR}?id=${first.id}`)).json()).toMatchObject({ message: { text: "Reading one." } });
+  });
+
+  it("sends a notice without new mail at two minutes and keeps its history visible at the seven-day edge", async () => {
+    const h = await rig();
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
+    const first = await h.stored("Reading one.", { level: "now" });
+    await h.stored("Reading two.");
+    h.advance(7 * DAY - 2 * MINUTE);
+    await (await h.watcher(async (_d, route) => { route.bind("window-queue"); return false; })).tick();
+    await h.restart();
+    h.advance(2 * MINUTE - 1);
+    await (await h.watcher(async () => false)).tick();
+    expect(warn.mock.calls).toEqual([]);
+
+    h.advance(1);
+    const inbox = await h.watcher();
+    await inbox.tick();
+    await inbox.tick();
+    expect(warn.mock.calls).toEqual([[expect.stringMatching(/2 .*messages.*retired/i)]]);
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.text.split("\n")).toEqual([
+      expect.stringMatching(/^\[outside \d\d:\d\d\] 0 messages$/),
+      WARNING,
+      "2 earlier messages may not have arrived: morndo-board outside.",
+    ]);
+    expect(await (await h.call("GET", DOOR)).json()).toMatchObject({ messages: expect.arrayContaining([expect.objectContaining({ id: first.id })]) });
+    expect(await (await h.call("GET", `${DOOR}?id=${first.id}`)).json()).toMatchObject({ message: { text: "Reading one." } });
+    await h.restart();
+    await h.stored("Reading three.", { level: "now" });
+    await (await h.watcher()).tick();
+    expect(h.sent[1]!.text).not.toContain("earlier messages may not have arrived");
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("carries the warning through an unconfirmed notice and clears it after a receipt", async () => {
+    const h = await rig();
+    await h.stored("Reading one.", { level: "now" });
+    const rejected: string[] = [];
+    const watch = () => h.watcher(async (d, route) => { rejected.push(d.text); route.bind("window-queue"); return false; });
+    await (await watch()).tick();
+    h.advance(2 * MINUTE);
+    await (await watch()).tick();
+    const warning = "1 earlier message may not have arrived: morndo-board outside.";
+    expect(rejected[1]).toContain(warning);
+    await h.restart();
+    h.advance(2 * MINUTE);
+    await h.stored("Reading two.", { level: "now" });
+    await (await h.watcher()).tick();
+    expect(h.sent[0]!.text).toContain(warning);
+    await h.stored("Reading three.", { level: "now" });
+    await (await h.watcher()).tick();
+    expect(h.sent[1]!.text).not.toContain(warning);
+  });
+
+  it("keeps a plain fleet refusal under its original id after two minutes", async () => {
+    const h = await rig();
+    let ready = false;
+    const ids: string[] = [];
+    const client = {
+      lanes: async () => [{ name: "manager", node: "pump", workerId: "pump.abcdef12.1", conflict: false }],
+      async deliver({ id }: { id: string }) {
+        ids.push(id);
+        if (!ready) throw new FleetOpFailed("lane.deliver", { code: "node_offline", executed: "no", message: "The node is offline" });
+        return { id, node: "pump", state: "queued", queuedAt: h.now(), notAfter: h.now() + MINUTE };
+      },
+    } as unknown as FleetClient;
+    const deliver = fleetDeliverText(fleetDeliveries(client, h.now));
+    const inbox = await h.watcher(deliver);
+    await h.stored("Reading one.", { level: "now" });
+    await inbox.tick();
+    h.advance(2 * MINUTE);
+    ready = true;
+    await inbox.tick();
+    await inbox.tick();
+    expect(ids).toEqual([expect.any(String), ids[0]]);
+  });
+
+  it("shows a notice for one unreadable message and still lists and delivers the others", async () => {
+    const h = await rig();
+    const { id } = await h.stored("Reading one.", { level: "now" });
+    await h.stored("Reading two.", { level: "now" });
+    hub!.store.db.prepare("UPDATE outside_messages SET body = ? WHERE id = ?").run("unreadable-envelope", id);
+    const notice = "This text can't be read any more.";
+    const response = await h.call("GET", DOOR);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ messages: expect.arrayContaining([
+      expect.objectContaining({ id, text: notice }), expect.objectContaining({ text: "Reading two." }),
+    ]) });
+    expect(await (await h.call("GET", `${DOOR}?id=${id}`)).json()).toMatchObject({ message: { text: notice } });
+    await (await h.watcher()).tick();
+    expect(h.sent[0]!.text).toContain(notice);
+    expect(h.sent[0]!.text).toContain("Reading two.");
+  });
+
+  it("retires an unreadable sealed digest and tells about it with the next urgent message", async () => {
     const h = await rig();
     const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
     await h.stored("Reading one.", { level: "now" });
-    await h.stored("Reading two.");
-    const attempted = await h.watcher(async (_delivery, route) => { route.bind("window-queue"); return false; });
-    await attempted.tick();
-    h.advance(Math.min(LIMITS.deliveryKeepMs, LIMITS.doneKeyTtlMs));
-    await attempted.tick();
-    await attempted.tick();
-    expect(warn.mock.calls).toEqual([[expect.stringMatching(/2 .*messages.*retired/i)]]);
-    expect(h.sent).toEqual([]);
-
+    await (await h.watcher(async () => false)).tick();
+    hub!.store.db.prepare("UPDATE outside_digest SET body = ?").run("unreadable-envelope");
     await h.restart();
-    await h.stored("Reading three.", { level: "now" });
-    const notice = "2 earlier messages may not have arrived: morndo-board outside.";
-    const refused: string[] = [];
-    await (await h.watcher(async (d, route) => { route.bind("window-queue"); refused.push(d.text); return false; })).tick();
-    expect(refused[0]?.split("\n")).toContain(notice);
-    await h.restart();
-    h.advance(Math.min(LIMITS.deliveryKeepMs, LIMITS.doneKeyTtlMs));
+    await h.stored("Reading two.", { level: "now" });
     await (await h.watcher()).tick();
-    expect(warn.mock.calls).toEqual([
-      [expect.stringMatching(/2 .*messages.*retired/i)],
-      [expect.stringMatching(/1 .*message.*retired/i)],
-    ]);
-
-    await h.restart();
-    await h.stored("Reading four.", { level: "now" });
-    await (await h.watcher()).tick();
-    expect(h.sent[0]?.text.split("\n")).toContain("3 earlier messages may not have arrived: morndo-board outside.");
-    await h.restart();
-    await h.stored("Reading five.", { level: "now" });
-    await (await h.watcher()).tick();
-    expect(h.sent[1]?.text).not.toContain("earlier messages may not have arrived");
-    expect(warn).toHaveBeenCalledTimes(2);
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.text).toContain("1 earlier message may not have arrived: morndo-board outside.");
+    expect(h.sent[0]!.text).toContain("Reading two.");
+    expect(h.sent[0]!.text).not.toContain("Reading one.");
+    expect(warn.mock.calls).toEqual([[expect.stringMatching(/1 .*message.*retired/i)]]);
   });
 
   it("retries a refusal under the same id and delivers it once", async () => {

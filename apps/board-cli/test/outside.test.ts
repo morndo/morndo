@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -21,7 +22,7 @@ async function answer(req: IncomingMessage, res: ServerResponse) {
   res.setHeader("content-type", "application/json");
   res.statusCode = refusal?.status ?? 200;
   if (refusal) res.end(JSON.stringify({ error: refusal.error, detail: TOKEN }));
-  else if (req.url === "/api/agent/whoami") res.end(JSON.stringify({ token: { name: "rain-gauge" } }));
+  else if (req.url === "/api/agent/whoami") res.end(JSON.stringify({ token: { name: "mail-filter-for-the-shared-support-mailbox" } }));
   else if (req.method === "POST") res.end(JSON.stringify({ id: MESSAGE.id, level: body?.level ?? "later" }));
   else if (req.url === "/api/agent/outside") res.end(JSON.stringify({ messages: [message] }));
   else res.end(JSON.stringify({ message }));
@@ -57,12 +58,14 @@ async function run(args: string[], stdin = "") {
 }
 
 describe("morndo-board tell", () => {
-  it("takes the text from the argument and gets the default sender from whoami", async () => {
+  it("takes the text from the argument and leaves sender attribution to the hub", async () => {
     const r = await run(["tell", "The tank filled."]);
     expect(r.code, r.stderr).toBe(0);
     expect(r.stderr).toBe("");
-    expect(calls.map(c => [c.method, c.url])).toEqual([["GET", "/api/agent/whoami"], ["POST", "/api/agent/outside"]]);
-    expect(calls[1]).toMatchObject({ auth: `Bearer ${TOKEN}`, body: { text: "The tank filled.", from: "rain-gauge" } });
+    expect(calls).toEqual([{
+      method: "POST", url: "/api/agent/outside", auth: `Bearer ${TOKEN}`,
+      body: { text: "The tank filled.", level: "later" },
+    }]);
   });
 
   it("takes the text from stdin and passes --now, --from and --key", async () => {
@@ -88,6 +91,13 @@ describe("morndo-board tell", () => {
     expect(r.stdout).toBe("");
     expect(r.stderr).toMatch(words);
     if (error !== "revoked") expect(r.stderr).not.toContain(error);
+  });
+
+  it("tells the sender to retry in a minute while the hub updates", async () => {
+    refusal = { status: 503, error: "updating" };
+    const r = await run(["tell", "--from", "tank-meter", "The tank filled."]);
+    expect(r.code).toBe(1);
+    expect(r.stderr.trim()).toBe("the hub is updating; try again in a minute");
   });
 
   it("uses exit 2 for a missing message, without a hub call", async () => {
@@ -126,4 +136,15 @@ describe("morndo-board outside", () => {
     expect(list.code, list.stderr).toBe(0);
     expect(list.stdout).toContain(`  ${label}  later`);
   });
+});
+
+it("docs give the outside examples in order from mail to a person to a timer", () => {
+  const docs = readFileSync(join(import.meta.dirname, "../../../docs/agents/board.md"), "utf8");
+  const section = docs.split("## Messages from outside")[1]?.split("\n## ")[0];
+  const examples = [...(section ?? "").matchAll(/morndo-board tell ([^\n]+)/g)].map(m => m[1]);
+  expect(examples).toEqual([
+    expect.stringContaining("--from mail-filter"),
+    expect.stringContaining("--from porch-note"),
+    expect.stringContaining("cistern-$scheduled_run"),
+  ]);
 });
