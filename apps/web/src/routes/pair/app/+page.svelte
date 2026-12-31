@@ -1,7 +1,7 @@
 <script lang="ts">
-  // The Mac app's sign-in sheet. The Mac registered its PKCE challenge, its state and its name with the hub before it
+  // The app's sign-in sheet. Morndo registered its PKCE challenge, its state and its name with the hub before it
   // opened this page (S8, H53), so the page's address carries only that flow, and the page sends the hub the flow and
-  // nothing else: a challenge, a state or a name in its address is never read. The hub answers the Mac's name and its
+  // nothing else: a challenge, a state or a name in its address is never read. The hub answers the device's name and its
   // state, and one passkey challenge per look; this page runs the prompt and opens the morndo:// callback itself. A
   // fetch cannot follow a redirect to a custom scheme.
   import { onMount } from "svelte";
@@ -22,7 +22,7 @@
 
   const look = () => api.get<Offered>(`/api/pair/app/options?${new URLSearchParams({ flow }).toString()}`);
   const words = (error: unknown) => error instanceof ApiError && error.code === "bad_flow"
-    ? "This sign-in has ended: it lasts five minutes and signs in once. Start it again from the Mac."
+    ? "This sign-in has ended: it lasts five minutes and signs in once. Start it again in Morndo."
     : explain(error);
 
   // The words for a failed ask, and the wait a 429 names. A failed ask never takes Sign in away.
@@ -40,7 +40,7 @@
     return () => clearTimeout(timer);
   });
 
-  // The Mac registered the state, and the hub's answer carries it back; before that answer there is none to give, and
+  // The app registered the state, and the hub's answer carries it back; before that answer there is none to give, and
   // the callback says only that it was cancelled.
   function cancel() {
     location.assign(offered ? `morndo://auth?error=cancelled&state=${encodeURIComponent(offered.state)}` : "morndo://auth?error=cancelled");
@@ -66,7 +66,7 @@
 
 <main class="page">
   {#if offered}
-    <h1>Sign in Morndo for Mac on {offered.deviceName}?</h1>
+    <h1>Sign in Morndo on {offered.deviceName}?</h1>
     <p class="muted">Morndo asks for the passkey on this device. A password is never enough.</p>
   {:else if !problem}
     <p class="muted">Asking the hub for this sign-in…</p>

@@ -60,7 +60,7 @@ try {
 
   await run.check("the sign-in page opens morndo://auth after the passkey", async () => {
     await paired.page.goto(await register());
-    await paired.page.getByRole("heading", { name: `Sign in Morndo for Mac on ${device}?` }).waitFor();
+    await paired.page.getByRole("heading", { name: `Sign in Morndo on ${device}?` }).waitFor();
     const callback = await callbackOf(paired.page, "morndo://auth?", () => paired.page.getByRole("button", { name: "Sign in" }).click());
     assert(callback.searchParams.get("state") === state, "the callback did not echo the state");
     assert((callback.searchParams.get("code") ?? "").length > 0, "the callback had no code");
@@ -82,7 +82,7 @@ try {
     assert(typeof started.url === "string", "step-up start did not answer a page");
     const target = new URL(started.url);
     await paired.page.goto(`${office.base}${target.pathname}${target.search}`);
-    await paired.page.getByRole("heading", { name: "Confirm it's you for Morndo for Mac?" }).waitFor();
+    await paired.page.getByRole("heading", { name: "Confirm it's you for Morndo?" }).waitFor();
     const done = await callbackOf(paired.page, "morndo://step-up?", () => paired.page.getByRole("button", { name: "Confirm" }).click());
     assert(done.searchParams.get("state") === state, "the step-up callback did not echo the state");
     assert(done.searchParams.get("error") === null, "the step-up callback was a cancellation");
@@ -91,7 +91,7 @@ try {
   await run.check("Cancel on the sign-in page opens morndo://auth?error=cancelled", async () => {
     // The first sign-in's code spent its registration: this is a new one, whose state comes back with its name.
     await paired.page.goto(await register());
-    await paired.page.getByRole("heading", { name: `Sign in Morndo for Mac on ${device}?` }).waitFor();
+    await paired.page.getByRole("heading", { name: `Sign in Morndo on ${device}?` }).waitFor();
     const callback = await callbackOf(paired.page, "morndo://auth?", () => paired.page.getByRole("button", { name: "Cancel" }).click());
     assert(callback.searchParams.get("error") === "cancelled", "Cancel did not say cancelled");
     assert(callback.searchParams.get("state") === state, "Cancel did not echo the state");

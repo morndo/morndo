@@ -53,3 +53,22 @@ hub projections for a thin office (the files ending in -thin).
 The 07-agent capture shows a window agent with a decision. Its thin,
 keyboard, Manager and session variants use the same agent page.
 The existing 07 image still shows Options compared.
+
+## On your own iPhone
+
+Sign in to your developer team in Xcode and have XcodeGen and the iOS
+slice of MorndoCore ready. Connect the iPhone by cable, pair it with
+Xcode, register it with your team, and enable Developer Mode.
+
+Run from the repository root with your team ID, device identifier, and
+hub address in place of these examples.
+
+```sh
+MORNDO_TEAM=AB12CD34EF apps/ios/scripts/device.sh build /tmp/morndo-phone &&
+  MORNDO_DEVICE='Sample Phone' apps/ios/scripts/device.sh install /tmp/morndo-phone &&
+  MORNDO_DEVICE='Sample Phone' apps/ios/scripts/device.sh open https://hub.example.test
+```
+
+Turn on Tailscale or the private network your hub requires on the iPhone.
+Notices are unavailable. A development build stops opening when its
+provisioning profile expires.

@@ -426,6 +426,7 @@ jobs:
           key: mac-rust-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
 
       - run: node --test apps/mac/scripts/version.test.ts
+      - run: node --test apps/ios/scripts/device.test.ts
       - run: python3 apps/mac/scripts/release_test.py
 
       - run: brew install xcodegen

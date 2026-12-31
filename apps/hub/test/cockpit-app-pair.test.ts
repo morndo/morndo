@@ -4,7 +4,7 @@ import { Buffer } from "node:buffer";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Passkeys } from "../src/adapters/passkeys.ts";
 import {
-  DEVICE, assertion, callbackOf, field, getPairPage, issuedCode, pairOptions, pairQuery, pairVerify, phoneEndpoint, problemCode, registerSheet,
+  assertion, callbackOf, field, getPairPage, issuedCode, pairOptions, pairQuery, pairVerify, phoneEndpoint, problemCode, registerSheet,
   stringField, verifierPair,
 } from "./helpers/app-auth.ts";
 import { startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
@@ -53,12 +53,12 @@ describe("the app pairing page", () => {
     expect({
       status: page.status,
       location: page.location,
-      hubPage: page.text.includes(`Sign in Morndo for Mac on ${DEVICE}?`),
+      shell: page.text.includes("<body>shell</body>"),
       userVerification: field(field(options.json, "options"), "userVerification"),
-    }, "a signed-in cookie still gets a user-verified passkey challenge, and the hub does not serve the page").toEqual({
+    }, "a signed-in cookie still gets a user-verified passkey challenge, and the hub serves the web app shell").toEqual({
       status: 200,
       location: null,
-      hubPage: false,
+      shell: true,
       userVerification: "required",
     });
   });
