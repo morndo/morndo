@@ -95,7 +95,8 @@ describe("process host", () => {
     expect(alive(pid)).toBe(true);
     // Node 24 os.constants.priority.PRIORITY_BELOW_NORMAL is nice 10 on Linux (docs fetched 2026-10-13).
     expect(constants.priority.PRIORITY_BELOW_NORMAL).toBe(10);
-    expect(getPriority(pid)).toBe(10);
+    // A worker already below nice 10 cannot raise a child's priority on Linux.
+    expect(getPriority(pid)).toBe(Math.max(10, getPriority()));
     const keys = raw.map(row => row.split("=")[0] ?? "");
     const order = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
     const expected = ["HOME", "LANG", "PATH", "TMPDIR"].filter(key => key === "TMPDIR" || process.env[key]);

@@ -17,6 +17,7 @@ final class BriefModel {
     /// When this device's clock read when the brief was read, to carry the hub's `at` forward as time passes.
     private var readAt = Date()
     private var details: [Cockpit.DecisionId: Cockpit.DecisionView] = [:]
+    @ObservationIgnored var onReadDecisions: ([Cockpit.BriefDecision]) -> Void = { _ in }
 
     init(hub: any Hub) {
         self.hub = hub
@@ -26,8 +27,10 @@ final class BriefModel {
         do {
             let loaded = try await hub.read(Cockpit.BriefView.self, "/brief")
             let receivedAt = Date()
-            let ids = loaded.decisions.filter { $0.state == .open && $0.canDecide && $0.rule == nil }.map(\.id)
-            details = await DecisionModel.readDetails(for: ids, hub: hub)
+            onReadDecisions(loaded.decisions)
+            details = await DecisionModel.readDetails(
+                for: loaded.decisions.filter { $0.state == .open && $0.canDecide && $0.rule == nil }.map(\.id), hub: hub
+            )
             view = loaded
             readAt = receivedAt
             readFailure = nil

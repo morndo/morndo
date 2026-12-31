@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 // morndo: the principal's hub. `serve` runs it; `pair`, `devices`, `revoke`, `audit` are the console (the trust root).
+import { createPublicKey, randomBytes } from "node:crypto";
+import { rotateRelayToken, relayKeys, relayUrl } from "./adapters/relay.ts";
 import QRCode from "qrcode";
 import { CONVERSATION_CAP, MORNDO_REPO, formatFingerprint, isDecisionAnswered, watchedKeys, type AccessPolicy } from "@morndo/domain";
 import { DEFAULT_PUSH_CONTACT, engineSessionsOk, fleetSocketOk, isPushContact, loadConfig, morndoRepoOk, standInNotice } from "./config.ts";
@@ -103,6 +105,7 @@ const HELP = `morndo: your agents, on your phone.
   morndo job …            start, list, show, read the logs of and cancel this node's jobs (morndo job start --notify …)
   morndo agent-token new <name> --role manager|worker [--scope usage-pool]
                           a token for the manager's lane, or one the worker lanes share (shown once)
+  morndo relay keys | token | stop
   morndo agent-token list
   morndo agent-token revoke <id>
   morndo keyring add <old keyring file>
@@ -169,7 +172,7 @@ if (peopleArgs?.kind === "invalid") {
 // A word that is none of the hub's commands prints the usage and opens nothing: no database is made and no keyring is needed
 // for it. Asked for (`help`, `--help`, `-h`) the usage is on stdout and the exit 0; any other word is a usage error: the usage
 // on stderr and exit 2, as every console command refuses.
-if (!["serve", "pair", "devices", "revoke", "audit", "agent-token", "memory", "topics", "people"].includes(process.argv[2] ?? "serve")) {
+if (!["relay", "serve", "pair", "devices", "revoke", "audit", "agent-token", "memory", "topics", "people"].includes(process.argv[2] ?? "serve")) {
   if (["help", "--help", "-h"].includes(process.argv[2] ?? "")) { process.stdout.write(`${HELP}\n`); await exitAfterOutput(0); }
   process.stderr.write(`morndo: unknown command "${process.argv[2]}".\n${HELP}\n`);
   await exitAfterOutput(2);
@@ -177,6 +180,43 @@ if (!["serve", "pair", "devices", "revoke", "audit", "agent-token", "memory", "t
 const EXIT_CONFIG = 78;                                  // EX_CONFIG (sysexits.h): a setting or the data needs fixing, not a restart
 const EXIT_DATABASE_FROM_FUTURE = EXIT_CONFIG;          // see openStore below
 const config = loadConfig();
+if (process.argv[2] === "relay") {
+  const cmd = process.argv[3];
+  if ((!config.relayUrl && cmd !== "stop") || process.argv.length !== 4 || !["keys", "token", "stop"].includes(cmd ?? "")) {
+    process.stderr.write("Usage: morndo relay keys | token | stop\n");
+    await exitAfterOutput(2);
+  }
+  try {
+    if (config.relayUrl) relayUrl(config.relayUrl);
+    if (cmd === "stop") {
+      const token = process.env.MORNDO_AGENT_TOKEN;
+      if (!token) throw new Error();
+      const base = relayUrl(process.env.MORNDO_HUB || config.origin);
+      const reply = await fetch(new URL("/api/agent/relay/stop", base), {
+        method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: "{}", redirect: "error", signal: AbortSignal.timeout(5000),
+      });
+      if (!reply.ok) throw new Error();
+      process.stdout.write("Stopped at the hub.\n");
+    } else if (cmd === "keys") {
+      const keys = relayKeys(config.dataDir, true);
+      for (const role of ["work", "stop"] as const) {
+        const pub = createPublicKey(keys[role]).export({ format: "jwk" }).x;
+        process.stdout.write(role+'_key = "'+pub+'"\n');
+      }
+    } else {
+      const dbStore = openStore(config.dataDir);
+      try {
+        const token = rotateRelayToken(dbStore, () => randomBytes(16).toString("base64url"));
+        process.stdout.write(token+"\n");
+      } finally { dbStore.close(); }
+    }
+  } catch {
+    process.stderr.write("Relay command failed. Check settings, access and key files.\n");
+    await exitAfterOutput(1);
+  }
+  await exitAfterOutput(0);
+}
 const store = openStore(config.dataDir);
 if (topicsArgs && topicsArgs.kind !== "help" && topicsArgs.kind !== "invalid") {
   let code: number;
@@ -590,6 +630,7 @@ switch (cmd) {
     shutdown.onStop(() => transcription.close());
     void transcription.start().then(() => {}, e => log.warn("transcription: probe failed", e));
     const http = startHttp({
+      relayAgents: agents,
       deferBriefSchedule: true,
       config, identity, access, observation, steering, escalations, remote, store, files, inbox, reading, presence,
       push: { publicKey: vapid.publicKey, notifications }, engines, connections, board: { service: board, agents, proof }, usage, jobs, queue, alerts, ...(fleet ? { changes: fleet.ports.changes } : {}),
