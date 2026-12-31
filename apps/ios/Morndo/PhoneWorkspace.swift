@@ -81,6 +81,18 @@ final class PhoneWorkspace {
         }
     }
 
+    var agentQuestionsPending: Bool { brief.view == nil && brief.readFailure == nil }
+
+    var agentsRoster: Cockpit.SidebarView? {
+        // The first Brief read supplies the open decisions that can change a roster row's state.
+        agentQuestionsPending ? nil : sidebar.view
+    }
+
+    var agentQuestionsFailure: String? {
+        guard brief.view == nil, let failure = brief.readFailure else { return nil }
+        return "\(failure.words(record: "brief")) Questions from the brief may be missing."
+    }
+
     var decisionRows: [Cockpit.BriefDecision] {
         var rows = brief.view?.decisions ?? []
         for answer in quickAnswers.values.sorted(by: { ($0.index, $0.row.id.rawValue) < ($1.index, $1.row.id.rawValue) }) {

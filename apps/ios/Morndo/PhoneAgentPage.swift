@@ -10,7 +10,7 @@ struct PhoneAgentPage: View {
     @State private var asksToStop = false
 
     private var row: PhoneAgents.Row? {
-        guard let roster = workspace.sidebar.view else { return workspace.currentAgentRow }
+        guard let roster = workspace.agentsRoster else { return workspace.currentAgentRow }
         return PhoneAgents.sections(roster, decisions: workspace.decisionRows)
             .lazy.flatMap(\.rows).first { $0.lane.id == agent.id } ?? workspace.currentAgentRow
     }
@@ -45,9 +45,19 @@ struct PhoneAgentPage: View {
                           }) {
                 heading
                 if canSwitch { chooseConversation }
+                if let failure = workspace.agentQuestionsFailure {
+                    Text(failure).phoneSans(15).phoneWrap()
+                }
                 if let failure = agent.readFailure {
                     Text(failure).phoneSans(15).phoneWrap()
-                    Button("Try again") { Task { await agent.refresh() } }.frame(minHeight: 44)
+                }
+                if workspace.agentQuestionsFailure != nil || agent.readFailure != nil {
+                    Button("Try again") {
+                        Task {
+                            if workspace.agentQuestionsFailure != nil { await workspace.refresh() }
+                            else { await agent.refresh() }
+                        }
+                    }.frame(minHeight: 44)
                 }
                 if let failure = agent.stopFailure {
                     Text(failure).phoneSans(15).foregroundStyle(PhoneColor.warn).phoneWrap()
@@ -151,18 +161,21 @@ struct PhoneAgentPage: View {
                 .padding(.horizontal, 11).padding(.vertical, 4)
                 .background(PhoneColor.fill, in: Capsule())
         }
-        if !lane.stateWord.isEmpty {
+        let needsYou = ask != nil && lane.state != .parked
+        let stateWord = needsYou ? "Needs you" : lane.stateWord
+        let showsState = !workspace.agentQuestionsPending && !stateWord.isEmpty
+        if showsState {
+            let tone = needsYou || lane.state == .warn ? PhoneColor.warn : lane.state == .ok ? PhoneColor.ok : PhoneColor.muted
             HStack(spacing: 6) {
-                Circle().fill(lane.state == .warn ? PhoneColor.warn : lane.state == .ok ? PhoneColor.ok : PhoneColor.muted)
-                    .frame(width: 7, height: 7).accessibilityHidden(true)
-                Text(verbatim: lane.stateWord).phoneSans(14).foregroundStyle(PhoneColor.muted).phoneWrap()
+                Circle().fill(tone).frame(width: 7, height: 7).accessibilityHidden(true)
+                Text(verbatim: stateWord).phoneSans(14).foregroundStyle(PhoneColor.muted).phoneWrap()
             }
         }
         if let date = lane.openedAt.date, date.timeIntervalSince1970 > 0 {
             let zone = workspace.officeZone
             let format = Date.FormatStyle(locale: Locale(identifier: "en_GB"), timeZone: zone).weekday(.wide)
             HStack(spacing: 7) {
-                if !lane.stateWord.isEmpty { Text("·").accessibilityHidden(true) }
+                if showsState { Text("·").accessibilityHidden(true) }
                 Text("Opened \(date.formatted(format))")
             }
             .phoneSans(14).foregroundStyle(PhoneColor.muted).phoneWrap()

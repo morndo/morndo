@@ -211,11 +211,13 @@ struct PhonePage: View {
     @State private var position = ScrollPosition()
 
     private var loaded: Bool {
-        page == .agents ? workspace.sidebar.view != nil : workspace.usage.view != nil
+        page == .agents ? workspace.agentsRoster != nil : workspace.usage.view != nil
     }
 
     private var failure: String? {
-        page == .agents ? workspace.sidebar.failure : workspace.usage.failure
+        guard page == .agents else { return workspace.usage.failure }
+        guard !workspace.agentQuestionsPending else { return nil }
+        return workspace.agentQuestionsFailure ?? workspace.sidebar.failure
     }
 
     var body: some View {
@@ -231,7 +233,7 @@ struct PhonePage: View {
                     } else if !loaded {
                         ProgressView().padding()
                     }
-                    if page == .agents, let roster = workspace.sidebar.view {
+                    if page == .agents, let roster = workspace.agentsRoster {
                         TimelineView(.everyMinute) { tick in
                             let now = workspace.brief.hubTime(at: tick.date) ?? tick.date
                             PhoneAgents(view: roster, decisions: workspace.decisionRows, zone: workspace.officeZone, now: now) {
@@ -259,7 +261,7 @@ struct PhonePage: View {
     }
 
     private var captureAgent: PhoneAgents.Row? {
-        guard page == .agents, let roster = workspace.sidebar.view, tabs.path.isEmpty, tabs.selected == .agents else {
+        guard page == .agents, let roster = workspace.agentsRoster, tabs.path.isEmpty, tabs.selected == .agents else {
             return nil
         }
         let name = switch capture {
