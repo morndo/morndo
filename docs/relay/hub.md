@@ -71,6 +71,22 @@ old blocks all three steps. The asker also needs a confirmed lease that
 has time left. During an update hold or drain, the hub retries an owed
 stop and lets the lease expire on its own. A stop survives a hub restart.
 
+On a `recalled` row the hub returns each approved, unfetched
+question to `waiting` and deletes its approval. The question keeps its
+text, hash and original `question_until`. The hub also returns the
+question to `waiting` once more than 600 seconds have passed since its
+last confirmed lease, even when Relay remains unreachable. The hub
+persists that lease time across its own restart. When the connection
+returns, Relay's recall row supplies the reason shown to the owner.
+
+- For a gap, the page says “The line to Relay was down. Please tap again.”
+- For a restart, the page says “Relay restarted. Please tap again.”
+
+The owner may send or drop the same question. The hub drops a question
+that is still waiting after `question_until`. A stop still ends the
+question permanently. A new approval uses the same question from the
+original model call.
+
 Use JSON POSTs and the asker's bearer token under `/api/agent/relay/`.
 Every request names a `talk`, for example `2027-02-01/am`.
 
@@ -88,8 +104,8 @@ Every request names a `talk`, for example `2027-02-01/am`.
 - `status` returns the state, a reason for a dropped question or an
   approval envelope for an approved one when the hub can grant send
   permission. Ask for send permission too. The `next` field is `send`
-  for a live approval whose question row the hub has yet to read. It
-  is `fetch` when an open talk has a report row with no confirmation,
+  for a live approval whose `message` or `reapproved` row the hub has
+  yet to read. It is `fetch` when an open talk has a report row with no confirmation,
   including an unreadable report. It is `nothing` when the hub has no
   work to offer, including before its first read. The asker ends that
   pass without contacting Relay. The hub records report confirmations
@@ -103,5 +119,8 @@ Every request names a `talk`, for example `2027-02-01/am`.
 The manager's bearer token can POST to `/api/agent/relay/stop`.
 Owner sessions read `GET /api/relay` and POST to `/api/relay/stop`,
 `/api/relay/start`, `/api/relay/tap` and `/api/relay/rate`. A tap binds
-the displayed text hash, talk and stop number. Send follows the owner's
-command verification window. A second tap gets 409.
+the displayed text hash, talk, stop number, recall row and review
+number. Before Send the hub reads Relay again and can sign only when
+caught up with a confirmed lease. The approval includes the newest
+recall row it has read. Send follows the owner's command verification
+window. A second tap or a tap from an older page gets 409.

@@ -34,7 +34,12 @@ enum Local {
 fn run(cli: Cli) -> Result<(), Error> {
     let settings = Settings::parse(&std::fs::read_to_string(cli.settings)?)?;
     let (work, stop) = settings.keys()?;
-    let relay = Relay::open(
+    let open = if matches!(cli.command, Local::Serve) {
+        Relay::open
+    } else {
+        Relay::open_local
+    };
+    let relay = open(
         &settings.database,
         settings.clone(),
         work,

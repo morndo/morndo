@@ -249,6 +249,7 @@ fn approval_fields_are_bound_and_failures_leave_the_slot_free() {
         ("text", "YWJj"),
         ("text_sha256", &"ab".repeat(32)),
         ("stop", "2"),
+        ("recall", "2"),
         ("issued", "1798785631"),
         ("until", "1798785599"),
         ("nonce", "YQ"),
@@ -597,7 +598,7 @@ fn each_signed_number_fits_a_typescript_safe_integer() {
         (
             approval(AM, 1, 3),
             1,
-            &["post", "table", "item", "stop", "issued", "until"][..],
+            &["post", "table", "item", "stop", "recall", "issued", "until"][..],
         ),
     ] {
         let kind = envelope.document.lines().next().unwrap();

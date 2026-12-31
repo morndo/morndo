@@ -26,7 +26,7 @@ export function talkId(s: string) {
 const layouts = new Map([
   ["relay-lease/1", "stop seen mark issued until"],
   ["relay-read/1", "after issued nonce"],
-  ["relay-approve/1", "action to talk report post class table item text text_sha256 stop issued until nonce"],
+  ["relay-approve/1", "action to talk report post class table item text text_sha256 stop recall issued until nonce"],
   ["relay-stop/1", "stop issued"],
   ["relay-start/1", "stop issued until nonce"],
 ]);

@@ -107,11 +107,15 @@ pub fn hash(bytes: impl AsRef<[u8]>) -> String {
 }
 
 pub fn approval(now: i64, stop: i64, n: u8) -> Envelope {
+    approval_with_recall(now, stop, 0, n)
+}
+
+pub fn approval_with_recall(now: i64, stop: i64, recall: i64, n: u8) -> Envelope {
     let report = hash(br#"{"summary":"A pebble rolls.","posts":[{"url":"https://example.test/a","words":"Blue."}]}"#);
     let text = "Is it blue?";
     signed(
         format!(
-            "relay-approve/1\naction=send-question\nto=grok\ntalk=2027-01-01/am\nreport={report}\npost=1\nclass=free\ntable=0\nitem=0\ntext={}\ntext_sha256={}\nstop={stop}\nissued={now}\nuntil={}\nnonce={}\n",
+            "relay-approve/1\naction=send-question\nto=grok\ntalk=2027-01-01/am\nreport={report}\npost=1\nclass=free\ntable=0\nitem=0\ntext={}\ntext_sha256={}\nstop={stop}\nrecall={recall}\nissued={now}\nuntil={}\nnonce={}\n",
             B64.encode(text),
             hash(text),
             now + 60,
@@ -143,7 +147,7 @@ pub fn relay_with_seed(
 ) -> Relay {
     let time = time.clone();
     let sequence = AtomicU64::new(seed);
-    Relay::open(
+    Relay::open_local(
         path,
         settings,
         signer(1).verifying_key(),

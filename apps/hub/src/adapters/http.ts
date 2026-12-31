@@ -1251,8 +1251,10 @@ export function startHttp(p: {
             return json(res,403,{error:"step_up"});
           return json(res, 200, relay.start(body.stop));
         } else if (path === "/api/relay/tap") {
-          if (body.action === "send" && !mayCommand(a.session, clock(), access.policy()))
-            return json(res,403,{error:"step_up"});
+          if (body.action === "send") {
+            if (!mayCommand(a.session, clock(), access.policy())) return json(res,403,{error:"step_up"});
+            await relay.refreshForTap();
+          }
           const error = relay.tap(body);
           if (error) return json(res, 409, { error });
         } else if (path === "/api/relay/rate" && typeof body.talk === "string") relay.rate(body.talk,body.useful);

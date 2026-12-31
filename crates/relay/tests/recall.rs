@@ -67,18 +67,6 @@ fn renew(relay: &Relay, stop: i64, now: i64) {
         .unwrap();
 }
 
-fn stamped(now: i64, stop: i64, recall: i64, nonce: u8) -> Envelope {
-    let doc = approval(now, stop, nonce).document;
-    let stop = format!("stop={stop}\n");
-    let doc = doc
-        .lines()
-        .filter(|line| !line.starts_with("recall="))
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
-    signed(doc.replace(&stop, &format!("{stop}recall={recall}\n")), 1)
-}
-
 #[test]
 fn restart_hides_an_unfetched_question() {
     let t = queued();
@@ -187,7 +175,7 @@ fn old_approval_does_not_wake_a_recalled_question() {
 fn a_new_signature_with_an_old_recall_cannot_wake_the_question() {
     let t = queued();
     t.advance(601);
-    let stale = stamped(t.now(), 1, 0, 4);
+    let stale = approval_with_recall(t.now(), 1, 0, 4);
     assert_eq!(
         send(&t, &stale)
             .expect_err("an old recall cannot wake the question")
@@ -202,7 +190,7 @@ fn a_fresh_approval_wakes_the_same_question_once() {
     let recall = t.rows()["highest"].as_i64().unwrap() + 1;
     t.advance(601);
     let before_send = t.rows()["highest"].as_i64().unwrap();
-    let fresh = stamped(t.now() - 30, 1, recall, 4);
+    let fresh = approval_with_recall(t.now() - 30, 1, recall, 4);
     let other = json!({"class":"free","post":1,"text":"Is it green?"});
     assert_eq!(
         t.relay
@@ -242,7 +230,7 @@ fn newest_of_two_restarts_fences_an_approval() {
         1,
         "first restart records its own recall"
     );
-    let stale = stamped(AM, 1, page["highest"].as_i64().unwrap(), 4);
+    let stale = approval_with_recall(AM, 1, page["highest"].as_i64().unwrap(), 4);
     drop(first);
     let second = reopen(&t);
     let page = second.read(&read(0, AM)).unwrap();
@@ -274,7 +262,7 @@ fn restart_during_stop_preserves_the_stop() {
     let last = page["highest"].as_i64().unwrap();
     restarted.start(&start(2, t.now()), true).unwrap();
     renew(&restarted, 2, t.now());
-    let fresh = stamped(t.now(), 2, last, 4);
+    let fresh = approval_with_recall(t.now(), 2, last, 4);
     let _ = restarted.send(&t.asker, "question", question(), Some(&fresh));
     assert_eq!(restarted.fetch(&t.grok).unwrap()["message"], Value::Null);
     assert_eq!(
@@ -373,9 +361,8 @@ fn a_new_question_rejects_an_approval_from_before_restart() {
     assert_eq!(
         restarted
             .send(&t.asker, "question", question(), Some(&stale))
-            .unwrap_err()
+            .expect_err("the recall check applies even before a question occupies its place")
             .code(),
-        "approval",
-        "the recall check applies even before a question occupies its place"
+        "approval"
     );
 }

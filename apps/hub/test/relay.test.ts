@@ -19,7 +19,7 @@ const body = {
 };
 const list = { class: "list", table: 1, post: 1, item: 1 };
 const free = { class: "free", post: 0, text: hostile };
-const tap = { talk, hash: sha(hostile), stop: 1 };
+const tap = { talk, hash: sha(hostile), stop: 1, recall: 0, review: 0 };
 const mark = (i: number) => Buffer.alloc(16, i).toString("base64url");
 const row = {
   event: "message",
@@ -52,7 +52,10 @@ function fake() {
       page.state = "closed";
       return { changed: true, stop: page.stop };
     }
-    if (op === "lease") return { lease_end: Number(fields.until) };
+    if (op === "lease") return { lease_end: Number(fields.until), recall: page.rows.reduce<number>((recall, r) => {
+      const event = r as typeof row;
+      return event.event === "recalled" ? event.row : recall;
+    }, 0) };
     const after = Number(fields.after);
     return {
       ...page,
@@ -305,7 +308,7 @@ test("a lease in flight cannot restart the schedule", async () => {
     return deferred.promise;
   });
   const run = relay.tick();
-  deferred.resolve({ lease_end: now + 120 });
+  deferred.resolve({ lease_end: now + 120, recall: 0 });
   await run;
   advance(60);
   await relay.tick();
@@ -645,7 +648,7 @@ test.each([
         peer.page.state = "closed";
         return { error: "old_state" };
       }
-      return { lease_end: Number(v.until) };
+      return { lease_end: Number(v.until), recall: 0 };
     }
     if (op === "stop") {
       peer.page.stop = Number(v.stop);
@@ -1066,7 +1069,7 @@ test("an unconfirmed lease never grants may during a flight", async () => {
   const run = relay.tick();
   await started.promise;
   expect.soft(relay.may(talk, "fetch")).toBe(false);
-  pending.resolve({ lease_end: now + 120 });
+  pending.resolve({ lease_end: now + 120, recall: 0 });
   await run;
   expect(relay.may(talk, "fetch")).toBe(true);
 });
@@ -1219,8 +1222,8 @@ function addRecall(peer: ReturnType<typeof fake>, reason: "restart" | "gap", tim
 }
 
 function pageTap(relay: Relay) {
-  const { recall, review } = relay.view().talks[0]!.pending! as unknown as { recall?: number; review?: number };
-  return { ...tap, action: "send", ...(recall === undefined ? {} : { recall, review }) };
+  const { recall, review } = relay.view().talks[0]!.pending!;
+  return { ...tap, action: "send", recall, review };
 }
 
 test.each([false, true])("recall puts the question back to waiting (question row read: %s)", async (readQuestion) => {
@@ -1250,6 +1253,12 @@ test.each([false, true])("recall puts the question back to waiting (question row
   expect(status).toMatchObject({ state: "approved", next: "send" });
   expect(status.approval?.document).toContain(`\nrecall=${recall}\n`);
   expect(relay.may(talk, "call")).toBe(false);
+  if (readQuestion) {
+    const row = ++peer.page.highest;
+    peer.page.rows.push({ row, mark: mark(row), time: now, event: "reapproved", id: talk + "/question", recall });
+    await relay.tick();
+    expect(relay.status(talk).next).toBe("fetch");
+  }
 });
 
 test("a recall in flight with a tap rejects the old page", async () => {

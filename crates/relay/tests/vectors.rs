@@ -8,7 +8,7 @@ fn vectors() -> Value {
     let docs = [
         (lease(1, 0, AM, 120), 1),
         (read(0, AM), 1),
-        (approval(AM, 1, 3), 1),
+        (approval_with_recall(AM, 1, 7, 3), 1),
         (stop(2, AM), 2),
         (start(1, AM), 2),
     ];
@@ -43,6 +43,15 @@ fn vectors() -> Value {
                         (
                             "initial_cursor_nonzero_mark",
                             wire.replace(&format!("mark={mark}"), &format!("mark={}", nonce(1))),
+                        ),
+                    ]);
+                }
+                if kind == "relay-approve/1" {
+                    problems.extend([
+                        ("missing_recall", wire.replace("recall=7\n", "")),
+                        (
+                            "noncanonical_recall",
+                            wire.replace("recall=7\n", "recall=07\n"),
                         ),
                     ]);
                 }

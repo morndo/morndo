@@ -122,7 +122,7 @@ type View = {
   current: string; stop: number; lease: number; granted: number; running: boolean;
   confirmed: boolean; old: boolean; probe: boolean; recover: boolean; reachable: boolean;
   talks: Array<{
-    talk: string; pending?: { text: string; state: string; hash: string; stop: number };
+    talk: string; pending?: { text: string; state: string; hash: string; stop: number; recall: number; review: number };
     omitted?: { reason: string; message: string };
     report?: { body: unknown }; question?: { body: ReturnType<typeof question>["body"] };
     answer?: { body: unknown }; useful?: boolean; closed?: boolean;
@@ -466,7 +466,8 @@ export async function rig(t: TestContext, start = true, initialTime = day) {
     assert.ok(row?.pending);
     texts.push(row.pending.text);
     assert.equal(row.pending.hash, sha(row.pending.text));
-    const reply = await owner("/tap", { action, talk: row.talk, hash: row.pending.hash, stop: row.pending.stop });
+    const { hash, stop, recall, review } = row.pending;
+    const reply = await owner("/tap", { action, talk: row.talk, hash, stop, recall, review });
     assert.equal(reply.status, 200);
   };
   const stopHub = async (confirmed = true) => {

@@ -6,7 +6,7 @@
 
   type Entry<T> = { time: number; body?: T; fetched?: number; unreadable?: boolean };
   type Pending = {
-    text: string; hash: string; post: number; stop: number; until: number;
+    text: string; hash: string; post: number; stop: number; until: number; recall: number; review: number;
     state: "waiting" | "approved" | "dropped"; reason?: string;
   };
   const omittedMessage = "One question was left out: it seemed to ask Grok to buy, book, order or pay.";
@@ -42,8 +42,9 @@
   const result = (t: Talk) => {
     if (t.answer?.unreadable || t.report?.unreadable || t.question?.unreadable) return "Unreadable";
     if (t.answer) return t.useful === undefined ? "Answered" : t.useful ? "Useful" : "Not useful";
-    if (t.question) return t.question.fetched ? "Fetched" : "Sent";
     if (t.omitted || t.pending?.state === "dropped") return "Dropped";
+    if (t.pending?.state === "waiting") return "Waiting";
+    if (t.question) return t.question.fetched ? "Fetched" : "Sent";
     return t.closed ? "Closed" : "Report only";
   };
   function sentence(v: View) {
@@ -134,7 +135,8 @@
     } finally { await refresh(); busy = false; }
   }
   function decide(talk: string, p: Pending, action: "send"|"drop") {
-    void command("tap", { talk, hash: p.hash, stop: p.stop, action }, action === "send" ? "Question approved." : "Question dropped.");
+    const { hash, stop, recall, review } = p;
+    void command("tap", { talk, hash, stop, recall, review, action }, action === "send" ? "Question approved." : "Question dropped.");
   }
 </script>
 
@@ -183,7 +185,12 @@
           <bdi class="exact">{clean(t.question?.body?.text ?? q?.text ?? "")}</bdi>
         {/if}
       </section>
-      {#if q && !t.question}
+      {#if q}
+        {#if q.state === "waiting" && q.reason === "gap"}
+          <p>The line to Relay was down. Please tap again.</p>
+        {:else if q.state === "waiting" && q.reason === "restart"}
+          <p>Relay restarted. Please tap again.</p>
+        {/if}
         {#if q.state === "waiting" && v.running && !v.old && !v.recover && q.stop === v.stop && v.current === t.talk}
           <p>Send by {time(q.until)} Berlin time</p>
           <div class="actions">
@@ -211,7 +218,7 @@
         </div>
       {/if}
     {:else if t.closed}<p class="muted">Talk closed</p>
-    {:else if t.question && t.talk===v.current && v.running}<p class="muted">Waiting for the answer</p>{/if}
+    {:else if t.question && !q && t.talk===v.current && v.running}<p class="muted">Waiting for the answer</p>{/if}
   </article>
 {/snippet}
 

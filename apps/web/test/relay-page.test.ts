@@ -25,6 +25,8 @@ const pending = {
   until: time + 10800,
   hash,
   stop: 3,
+  recall: 1,
+  review: 0,
   state: "waiting",
 };
 const waiting = { talk, report, pending };
@@ -234,6 +236,8 @@ test.each(["Send", "Drop"])("foreign bytes stay inside their frame and %s commit
           talk,
           hash,
           stop: 3,
+          recall: 1,
+          review: 0,
           action: label === "Send" ? "send" : "drop",
         },
       },

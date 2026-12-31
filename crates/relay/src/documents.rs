@@ -60,6 +60,7 @@ pub(crate) fn parse<'a>(
             "text",
             "text_sha256",
             "stop",
+            "recall",
             "issued",
             "until",
             "nonce",

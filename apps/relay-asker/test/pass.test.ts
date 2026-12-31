@@ -67,7 +67,7 @@ test("approval is forwarded unchanged using its signed form", async () => {
     action: "send-question", to: "grok", talk, report: report(body).hash,
     class: form.class, post: form.post, table: 0, item: 0,
     text: Buffer.from(form.text).toString("base64url"), text_sha256: sha(form.text),
-    stop: 1, issued: start / 1000, until: start / 1000 + 100, nonce: randomBytes(16).toString("base64url"),
+    stop: 1, recall: 7, issued: start / 1000, until: start / 1000 + 100, nonce: randomBytes(16).toString("base64url"),
   }, generateKeyPairSync("ed25519").privateKey);
   r.hub.mockResolvedValueOnce({ state: "approved", approval, next: "send" }).mockResolvedValueOnce(ok);
   await r.run();
