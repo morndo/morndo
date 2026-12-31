@@ -35,7 +35,7 @@ afterEach(async () => {
   for (const close of clean.splice(0)) await close();
 });
 
-async function grove() {
+async function grove(copy = Promise.resolve()) {
   let time = Date.now();
   const now = () => time;
   const logs = new Map<string, Buffer>();
@@ -44,6 +44,7 @@ async function grove() {
   let offline = false;
   let conflict = false;
   let gone = false;
+  let inventory = true;
   let count = 0;
   const add = (words: string, type = "assistant", extra = {}, session = sessionId) => {
     const content = type === "assistant" ? [{ type: "text", text: words }] : words;
@@ -58,11 +59,11 @@ async function grove() {
     })),
     captureMany: async () => new Map(),
   }, 60_000, now, {
-    sessions: { byPane: async () => new Map<string, SessionInfo>(["manager-session", sessionId, "elm-session"].map((id, i) => {
+    sessions: { byPane: async () => new Map<string, SessionInfo>(["manager-session", inventory ? sessionId : "", "elm-session"].map((id, i) => {
       const pane = "%" + (2 + i);
       return [pane, { sessionId: id, name: null, pane, cwd: "/example/grove", version: null, pid: 40 + i, status: null }] as const;
     }).filter(([, info]) => !!info.sessionId)) },
-    files: { register: async () => ({ id: "tree-picture", size: 12 }) },
+    files: { register: async () => { await copy; return { id: "tree-picture", size: 12 }; } },
     transcripts: {
       size: async id => log(id).length,
       read: async (id, offset, max) => ({ bytes: log(id).subarray(offset, offset + max), eof: offset + max >= log(id).length }),
@@ -88,6 +89,7 @@ async function grove() {
     who, observation, typed, add,
     clear() { logs.clear(); },
     async loseSession() { sessionId = ""; time += 11_000; await observation.poll(); },
+    inventory(known: boolean) { inventory = known; },
     async roster(state: "offline" | "conflict" | "gone" | "up") {
       gone = state === "gone";
       offline = state === "offline";
@@ -141,19 +143,27 @@ it("shows the agent question with key material removed", async () => {
 });
 
 it("links the agent file and redacts its caption", async () => {
-  const g = await grove();
-  g.add("", "assistant", { message: { content: [
-    { type: "tool_use", id: "tree-copy", name: "Bash", input: { command: 'lanes sendfile /example/elm.png "Tree view. DB_PASSWORD=sample-hidden-value"' } },
-  ] } });
-  g.add("", "user", { message: { content: [{ type: "tool_result", tool_use_id: "tree-copy", content: "sent /example/elm.png" }] } });
-  await g.observation.poll();
-  await expect.poll(async () => (await read(g.who)).messages.at(-1)?.attachment?.name).toBe("elm.png");
-  const view = await read(g.who);
-  expect(JSON.stringify(view)).not.toContain("sample-hidden-value");
-  expect(view.messages).toMatchObject([
-    { notes: [{ text: "Bash" }] },
-    { text: "elm.png — Tree view. DB_PASSWORD=[redacted]", attachment: { name: "elm.png", url: expect.stringContaining("tree-picture") } },
-  ]);
+  const copy = Promise.withResolvers<void>();
+  const g = await grove(copy.promise);
+  const feed = await openFeed(g.who.hub, "/api/cockpit/feed", g.who.cookie);
+  try {
+    await read(g.who);
+    g.add("", "assistant", { message: { content: [
+      { type: "tool_use", id: "tree-copy", name: "Bash", input: { command: 'lanes sendfile /example/elm.png "Tree view. DB_PASSWORD=sample-hidden-value"' } },
+    ] } });
+    g.add("", "user", { message: { content: [{ type: "tool_result", tool_use_id: "tree-copy", content: "sent /example/elm.png" }] } });
+    await g.observation.poll();
+    await heard(feed, 1, ["thread.changed"]);
+    expect((await read(g.who)).messages.at(-1)?.attachment).toBeNull();
+    copy.resolve();
+    await heard(feed, 2, ["thread.changed"]);
+    const view = await read(g.who);
+    expect(JSON.stringify(view)).not.toContain("sample-hidden-value");
+    expect(view.messages).toMatchObject([
+      { notes: [{ text: "Bash" }] },
+      { text: "elm.png — Tree view. DB_PASSWORD=[redacted]", attachment: { name: "elm.png", url: expect.stringContaining("tree-picture") } },
+    ]);
+  } finally { copy.resolve(); feed.ws.terminate(); }
 });
 
 it("only the owner can open a known window thread and the Manager has no lane alias", async () => {
@@ -178,6 +188,7 @@ it("points structured agents to their own page and refuses typing", async () => 
 
 it("types once with the present name and joins the marked echo after restart", async () => {
   const g = await grove();
+  await read(g.who);
   const first = await post(g.who);
   expect(first).toMatchObject({ status: 200, body: { message: { delivery: { state: "waiting" } } } });
   expect(await post(g.who)).toEqual(first);
@@ -203,6 +214,7 @@ it("refuses a renamed window before typing", async () => {
 
 it("retries a known refusal in place with the original words", async () => {
   const g = await grove();
+  await read(g.who);
   g.typed.mockResolvedValueOnce({ problem: "draft_present", typedAt: Date.now() });
   await post(g.who);
   const [failed] = (await read(g.who)).messages;
@@ -214,6 +226,7 @@ it("retries a known refusal in place with the original words", async () => {
 
 it.each([true, false])("a menu fails immediately and retry checks the session (polled %s)", async polled => {
   const g = await grove();
+  await read(g.who);
   g.typed.mockResolvedValueOnce({ problem: "menu_open", typedAt: Date.now() });
   await post(g.who);
   const [failed] = (await read(g.who)).messages;
@@ -222,10 +235,18 @@ it.each([true, false])("a menu fails immediately and retry checks the session (p
   const retry = await post(g.who, "ash-retry", { retryMessageId: failed!.id });
   expect(retry).toMatchObject({ status: 400, body: { detail: "This agent has started a new conversation. Read it before you send." } });
   expect(g.typed).toHaveBeenCalledTimes(1);
+  await g.observation.poll();
+  expect((await read(g.who)).messages).toMatchObject([
+    { id: failed!.id, text: "Check the grove.", delivery: { state: "failed", reason: changed } },
+  ]);
+  const again = await post(g.who, "ash-cleared", { retryMessageId: failed!.id });
+  expect(again.status).toBe(200);
+  expect(g.typed).toHaveBeenCalledTimes(2);
 });
 
 it("a lost reply stays uncertain and another session cannot settle it", async () => {
   const g = await grove();
+  await read(g.who);
   g.typed.mockRejectedValueOnce(new SendInDoubt(null, "No reply."));
   const first = await post(g.who);
   expect(first.body).toMatchObject({ message: { delivery: { state: "uncertain" } } });
@@ -248,6 +269,7 @@ it("keeps a bare slash in the agent window", async () => {
 
 it("requires a passkey and refuses commands and other destinations", async () => {
   const g = await grove();
+  await read(g.who);
   expect((await post(g.who, "ash-valid")).status).toBe(200);
   for (const [i, extra] of [{ text: "/clear" }, { recipientId: "p11" }, { stage: "grove" }, { uploadIds: ["tree-file"] }].entries()) {
     expect((await post(g.who, "ash-bad-" + i, extra)).status).toBe(400);
@@ -265,6 +287,7 @@ it("isolates two windows and a legacy Manager row and ages all three out", async
     at: Date.now(), attemptedAt: Date.now(), text: "Old grove.", uploads: [],
     delivery: { state: "failed", at: null, reason: "Pane missing.", echoId: null } };
   store.saveSetting(key, store.seals.seal(JSON.stringify(row), { table: "settings", row: key, column: "value" }));
+  await Promise.all([read(who), read(who, elm)]);
   await Promise.all([post(who), post(who, "elm-one", { text: "Check elm." }, elm)]);
   const texts = async (id: string) => (await read(who, id)).messages.map(m => m.text);
   expect(await texts(ash)).toEqual(["Check the grove."]);
@@ -306,8 +329,9 @@ it("pages and signals only opened lanes and drops the kept page after ten minute
   } finally { feed.ws.terminate(); shared.ws.terminate(); }
 });
 
-it("a rename keeps the question and answer without the former receipt", async () => {
+it("a rename keeps the question and answer with the same receipt", async () => {
   const g = await grove();
+  await read(g.who);
   await post(g.who);
   g.add(g.typed.mock.calls[0]![1], "user");
   g.add("Grove checked.");
@@ -317,15 +341,14 @@ it("a rename keeps the question and answer without the former receipt", async ()
   const view = await read(g.who);
   expect(view.title).toBe("cedar");
   expect(view.messages.map(row => row.text)).toEqual(["Check the grove.", "Grove checked."]);
-  expect(view.messages[0]?.delivery).toBeFalsy();
+  expect(view.messages[0]?.delivery?.state).toBe("arrived");
 });
 
-it.each(["unopened", "expired"])("settles the live echo while the page is %s", async state => {
+it.each(["after restart", "expired"])("settles the live echo while the page is %s", async state => {
   const g = await grove();
-  if (state === "expired") {
-    await read(g.who);
-    g.advance(590_000);
-  }
+  await read(g.who);
+  if (state === "expired") g.advance(590_000);
+  else await g.restart();
   await post(g.who);
   g.advance(20_000);
   g.add(g.typed.mock.calls[0]![1], "user");
@@ -337,6 +360,7 @@ it.each(["unopened", "expired"])("settles the live echo while the page is %s", a
 
 it.each(["offline", "conflict", "gone"] as const)("replays the original answer while %s", async state => {
   const g = await grove();
+  await read(g.who);
   const first = await post(g.who);
   expect(first.status).toBe(200);
   await g.roster(state);
@@ -347,15 +371,27 @@ it.each(["offline", "conflict", "gone"] as const)("replays the original answer w
 
 it.each(["offline", "conflict"] as const)("keeps a retryable failure while %s", async state => {
   const g = await grove();
+  await read(g.who);
   await g.roster(state);
+  if (state === "offline") {
+    g.inventory(false);
+    g.advance(11_000);
+    await g.restart();
+    expect(g.observation.session("%3")).toBeUndefined();
+  }
   const first = await post(g.who);
   expect(first).toMatchObject({ status: 200, body: { message: { delivery: { state: "failed", reason: expect.stringMatching(/agent/) } } } });
   expect(g.typed).not.toHaveBeenCalled();
+  g.inventory(true);
+  g.advance(11_000);
+  if (state === "conflict") await g.retitle();
   await g.roster("up");
   const [message] = (await read(g.who)).messages;
+  expect(message).toMatchObject({ text: "Check the grove.", delivery: { state: "failed" } });
   const again = await post(g.who, "ash-online", { retryMessageId: message!.id });
   expect(again.body).toMatchObject({ message: { id: message!.id, delivery: { state: "waiting" } } });
   expect(g.typed).toHaveBeenCalledTimes(1);
+  expect(g.typed.mock.calls[0]?.[3]).toBe(state === "conflict" ? "cedar" : "ash");
 });
 
 it("a window without a transcript identity refuses a new send", async () => {
@@ -395,7 +431,107 @@ it("the route pins a paste to the session read before a clear on the node", asyn
   expect(result).toMatchObject({ status: 400, body: {
     detail: "This agent has started a new conversation. Read it before you send.",
   } });
-  expect((await read(who, id)).messages).toEqual([]);
+  expect((await read(who, id)).messages).toMatchObject([
+    { text: "Check the grove.", delivery: { state: "failed", reason: changed } },
+  ]);
   expect(await post(who, "tree-send", {}, id)).toEqual(result);
   expect(rig.fleet.calls.filter(c => c.op === "pane.send")).toHaveLength(1);
+});
+
+
+const changed = "This agent has started a new conversation. Read it before you send.";
+it.each(["expired", "restart"])("a read stays bound to its session after %s", async state => {
+  const g = await grove();
+  await read(g.who);
+  g.advance(660_000);
+  if (state === "restart") await g.restart();
+  await g.replace();
+  const who = { hub: g.who.hub, cookie: await signedCookie(g.who.hub) };
+  const feed = await openFeed(who.hub, "/api/cockpit/feed", who.cookie);
+  try {
+    const answer = await post(who);
+    expect(g.typed).not.toHaveBeenCalled();
+    expect(answer).toMatchObject({ status: 400, body: { detail: changed } });
+    expect(await heard(feed, 1, ["thread.changed"])).toMatchObject([{ threadId: ash }]);
+    await read(who);
+    expect((await post(who, "ash-read")).status).toBe(200);
+    expect(g.typed).toHaveBeenCalledTimes(1);
+    expect(g.typed.mock.calls[0]?.at(4)).toBe("cedar-session");
+  } finally { feed.ws.terminate(); }
+});
+
+it("a window nobody opened cannot receive the owner's words", async () => {
+  const g = await grove();
+  expect(await post(g.who)).toMatchObject({ status: 400, body: { detail: changed } });
+  expect(g.typed).not.toHaveBeenCalled();
+});
+
+it("an offline window without a prior read keeps the words in the draft", async () => {
+  const g = await grove();
+  await g.roster("offline");
+  g.advance(11_000);
+  g.inventory(false);
+  await g.restart();
+  expect(await post(g.who)).toMatchObject({ status: 400, body: { detail: changed } });
+});
+
+it("the latest read belongs to the owner across devices and renews for thirty days", async () => {
+  const g = await grove();
+  await read(g.who);
+  const other = { hub: g.who.hub, cookie: await signedCookie(g.who.hub) };
+  expect((await post(other)).status).toBe(200);
+  const store = other.hub.store;
+  const reads = () => store.db.prepare("SELECT key FROM settings WHERE key GLOB 'lane.chat.read.*'").all();
+  expect(reads()).toHaveLength(1);
+  g.advance(86_400_000);
+  other.cookie = await signedCookie(g.who.hub);
+  await read(other);
+  pruneOnce(store, Date.now() + 30.5 * 86_400_000);
+  expect(reads()).toHaveLength(1);
+  pruneOnce(store, Date.now() + 32 * 86_400_000);
+  expect(reads()).toEqual([]);
+});
+
+it("a refused retry survives a stale session and uses the next read", async () => {
+  const g = await grove();
+  await read(g.who);
+  g.typed.mockResolvedValueOnce({ problem: "menu_open", typedAt: Date.now() });
+  await post(g.who);
+  const [failed] = (await read(g.who)).messages;
+  const retryMessageId = failed!.id;
+  g.typed.mockResolvedValueOnce({ problem: "session_changed", typedAt: 0 });
+  expect(await post(g.who, "ash-stale", { retryMessageId })).toMatchObject({ status: 400, body: { detail: changed } });
+  await g.replace();
+  expect((await read(g.who)).messages).toMatchObject([
+    { id: retryMessageId, text: "Check the grove.", delivery: { state: "failed", reason: changed } },
+  ]);
+  expect((await post(g.who, "ash-fresh", { retryMessageId })).body).toMatchObject({ message: { id: retryMessageId, delivery: { state: "waiting" } } });
+  expect(g.typed.mock.calls.map(call => call.at(4))).toEqual(["ash-session", "ash-session", "cedar-session"]);
+});
+
+it("a rename keeps waiting words visible and accepts their marked echo", async () => {
+  const g = await grove();
+  await read(g.who);
+  await post(g.who);
+  await g.retitle();
+  expect((await read(g.who)).messages[0]?.delivery?.state).toBe("waiting");
+  g.add(g.typed.mock.calls[0]![1], "user");
+  await g.observation.poll();
+  expect((await read(g.who)).messages).toMatchObject([{ delivery: { state: "arrived" } }]);
+});
+
+it("a replay and an older page cannot renew the owner's read", async () => {
+  const g = await grove();
+  g.add("First.");
+  g.add("Second.");
+  await g.observation.poll();
+  const newest = await read(g.who, ash, "?limit=1");
+  expect((await post(g.who)).status).toBe(200);
+  g.advance(86_400_000);
+  g.who.cookie = await signedCookie(g.who.hub);
+  await read(g.who, ash, "?cursor=" + encodeURIComponent(newest.nextCursor!));
+  expect((await post(g.who)).status).toBe(200);
+  pruneOnce(g.who.hub.store, Date.now() + 30.5 * 86_400_000);
+  expect(await post(g.who, "ash-expired")).toMatchObject({ status: 400, body: { detail: changed } });
+  expect(g.typed).toHaveBeenCalledTimes(1);
 });

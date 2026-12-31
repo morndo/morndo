@@ -156,6 +156,21 @@ describe("sending (spec §4, §5.3)", () => {
     expect(fleet.node("pc").keys.has("hub:ep1:r2")).toBe(false);
   });
 
+  it.each(["closed", "renamed", "split"])("a pinned paste reports no pane for a %s window", async cause => {
+    const { ports, fleet } = await start();
+    await ports.tmux.listWorkers();
+    if (cause === "closed") delete pc.panes["%1"];
+    if (cause === "renamed") alpha.name = "elm";
+    if (cause === "split") alpha.problem = "no_pane";
+    const count = (op: string) => fleet.calls.filter(call => call.op === op).length;
+    const before = count("inventory.get");
+    const result = await ports.tmux.send(PC1, "Check the grove.", "grove-refusal", "alpha", "s-alpha");
+    expect(result.problem).toBe("no_pane");
+    expect(count("inventory.get")).toBe(before + 1);
+    expect(count("pane.send")).toBe(1);
+    expect(pc.typed).toEqual([]);
+  });
+
   it("a pinned send never follows a stale inventory into the next session", async () => {
     const { ports, fleet } = await start();
     await ports.tmux.listWorkers();
