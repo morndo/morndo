@@ -724,7 +724,7 @@ export class Relay {
     if (!send) return;
     const r = await this.post("lease", { stop: saved.stop, seen: saved.cursor, mark: saved.mark, issued, until });
     if (this.held()) return;
-    this.change((h) => {
+    this.change((h, now) => {
       const c = h.control;
       if (c.stop !== saved.stop || c.pendingStop) return;
       // Even a refusal acknowledges receipt of the rollback probe.
@@ -747,7 +747,7 @@ export class Relay {
       } else if (c.running) {
         c.renew = issued + 60;
         c.granted = until;
-        c.lastLease = issued;
+        c.lastLease = now;
         // A lease can write a recall after our read. Wait for its row before tap or work.
         if (r.recall !== c.recall) c.last = 0;
       }
