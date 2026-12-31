@@ -5,6 +5,8 @@ enum Page: Hashable, Sendable {
     case brief
     case earlierBriefs
     case earlierBrief(String)
+    case ownPages
+    case ownPage(Cockpit.PageSlug)
     case decide
     case decision(Cockpit.DecisionId)
     case drafts
@@ -47,7 +49,7 @@ enum Page: Hashable, Sendable {
             ChatPlace(threadId: Cockpit.ThreadId(thread), page: Cockpit.TargetInput(kind: kind, id: id))
         }
         switch self {
-        case .brief, .earlierBriefs, .earlierBrief: return place("general", .brief)
+        case .brief, .earlierBriefs, .earlierBrief, .ownPages, .ownPage: return place("general", .brief)
         case .decide: return place("general", .decision)
         case .decision(let id): return place("decision:\(id)", .decision, id.rawValue)
         case .drafts: return place("general", .drafts)
@@ -67,6 +69,8 @@ enum Page: Hashable, Sendable {
         switch self {
         case .brief: "Brief"
         case .earlierBriefs, .earlierBrief: "Earlier briefs"
+        case .ownPages: "Pages"
+        case .ownPage: "Page"
         case .decide: "Decide"
         case .decision: "Decision"
         case .drafts: "Drafts"

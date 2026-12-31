@@ -616,10 +616,12 @@ struct MessageRow: View {
     }
 
     var body: some View {
-        Group {
+        let attributed = words.map { PageLinkWords.plain($0) }
+        let hasLinks = attributed?.runs.contains { $0.link != nil } == true
+        return Group {
             if mine {
-                if let words {
-                    Text(verbatim: words)
+                if let attributed {
+                    Text(attributed)
                         .font(Fonts.sans(Tokens.FontSize.fsMd)).foregroundStyle(Palette.text)
                         .padding(.horizontal, 13).padding(.vertical, 9)
                         .background(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).fill(Palette.fill))
@@ -636,8 +638,8 @@ struct MessageRow: View {
                             }
                         }
                     }
-                    if let words {
-                        Text(verbatim: words)
+                    if let attributed {
+                        Text(attributed)
                             .font(Fonts.sans(Tokens.FontSize.fsMd)).foregroundStyle(Palette.prose)
                             .lineSpacing(Fonts.lineSpacing(size: Tokens.FontSize.fsMd, multiple: Tokens.LineHeight.lhBody))
                             .fixedSize(horizontal: false, vertical: true)
@@ -647,8 +649,8 @@ struct MessageRow: View {
                 }
             }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(spokenLabel)
+        .accessibilityElement(children: hasLinks ? .contain : .ignore)
+        .accessibilityLabel(hasLinks ? (mine ? "You" : authorName) : spokenLabel)
         .accessibilityIdentifier("chat.message.\(message.id)")
     }
 

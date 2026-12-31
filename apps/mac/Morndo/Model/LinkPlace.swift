@@ -21,6 +21,9 @@ struct LinkPlace: Equatable, Sendable {
         case 1 where parts[0] == "brief": return LinkPlace(module: module, page: .brief)
         case 1 where parts[0] == "decide": return LinkPlace(module: module, page: .decide)
         case 1 where parts[0] == "pulls": return LinkPlace(module: module, page: .pulls)
+        case 1 where parts[0] == "pages": return LinkPlace(module: module, page: .ownPages)
+        case 2 where parts[0] == "page" && parts[1].wholeMatch(of: /[a-z0-9][a-z0-9-]{0,63}/) != nil:
+            return LinkPlace(module: module, page: .ownPage(Cockpit.PageSlug(parts[1])))
         case 2 where isId(parts[1]):
             switch parts[0] {
             case "decision": return LinkPlace(module: module, page: .decision(Cockpit.DecisionId(parts[1])))
@@ -34,7 +37,7 @@ struct LinkPlace: Equatable, Sendable {
 
     /// `morndo://decision/d1`: the host and the path together are the place.
     static func parse(url: URL) -> LinkPlace? {
-        guard url.scheme == "morndo", let host = url.host() else { return nil }
+        guard url.scheme?.lowercased() == "morndo", let host = url.host() else { return nil }
         return parse(([host] + url.pathComponents.filter { $0 != "/" }).joined(separator: "/"))
     }
 

@@ -1154,7 +1154,7 @@ struct CommentMessageRow: View {
                     Text(CommentThreadWords.when(message.at, now: now)).font(Fonts.sans(Tokens.FontSize.fs2xs)).foregroundStyle(Palette.muted)
                 }
                 .padding(.top, 2)
-                Text(message.text)
+                Text(PageLinkWords.plain(message.text))
                     .font(Fonts.sans(Tokens.FontSize.fsMd)).foregroundStyle(mine ? Palette.text : Palette.prose)
                     .lineBox(size: Tokens.FontSize.fsMd, multiple: Tokens.LineHeight.lhBody)
                     .fixedSize(horizontal: false, vertical: true)

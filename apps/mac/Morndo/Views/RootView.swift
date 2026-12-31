@@ -51,6 +51,12 @@ struct RootView: View {
                 }
             }
         }
+        .environment(\.openURL, OpenURLAction { url in
+            guard url.scheme?.lowercased() == AppScheme.name else { return .systemAction }
+            guard let place = LinkPlace.parse(url: url) else { return .discarded }
+            Task { await model.open(place: place) }
+            return .handled
+        })
         .ignoresSafeArea()
         .background(WindowFrameColour(colour: Palette.frame))
         // Where SwiftUI's keyboard focus is among the comment mode's surfaces, for the mode's keys.
@@ -290,6 +296,8 @@ struct PagePane: View {
                              answer: { model.answerInChat() },
                              closeLane: { Task { await model.requestLaneClose(lane) } })
                         .id(lane.id)
+                } else if case .ownPage = model.page {
+                    PageContent(model: model).id(model.page)
                 } else {
                     otherPage
                 }
@@ -553,6 +561,8 @@ struct PageContent: View {
             case .brief: BriefPage(model: model)
             case .earlierBriefs: EarlierBriefsPage(model: model)
             case .earlierBrief(let slot): EarlierBriefPage(model: model, slot: slot)
+            case .ownPages: OwnPagesList(model: model)
+            case .ownPage: OwnPageView(model: model)
             case .decide: DecidePage(model: model)
             case .decision: if let decision = model.decision { DecisionPage(model: model, decision: decision) }
             case .manager: ManagerPage(model: model)

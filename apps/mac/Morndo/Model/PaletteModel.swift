@@ -5,7 +5,7 @@ import Observation
 /// topics (projects in development) with their agents, and the skills. Return files what was typed as its own lane with
 /// the chosen engine and topic, and the palette stays open for the next one; Escape closes it.
 enum PaletteSection: Int, Sendable, CaseIterable {
-    case engines, topics, skills, lane
+    case engines, topics, skills, places, lane
 
     var order: Int { rawValue }
 }
@@ -26,6 +26,7 @@ enum PaletteAction: Equatable, Sendable {
     /// Talk to one topic only: the lanes that follow are filed under it.
     case chooseTopic(Cockpit.TopicId)
     case runSkill(Cockpit.SkillId)
+    case openPages
     case closeLane
 }
 
@@ -84,13 +85,14 @@ struct PaletteWords: Equatable, Sendable {
         case .engines: engines
         case .topics: topics
         case .skills: "Skills"
+        case .places: "Go to"
         case .lane: "Current lane"
         }
     }
 }
 
 enum PaletteOutcome: Equatable, Sendable {
-    case filed, ranSkill, choseEngine, choseTopic, closeLane, needsWords, failed
+    case filed, ranSkill, choseEngine, choseTopic, openPages, closeLane, needsWords, failed
     /// A second Return while the first is still with the hub.
     case busy
     /// A row that cannot be chosen (an engine the lanes cannot run): nothing happened.
@@ -218,6 +220,7 @@ final class PaletteModel {
             built.append(PaletteRow(id: "skill-\(skill.id)", section: .skills, title: command, detail: Self.oneLine(skill.summary),
                                     action: .runSkill(skill.id)))
         }
+        built.append(PaletteRow(id: "open-pages", section: .places, title: "Pages", action: .openPages))
         if canCloseLane {
             built.append(PaletteRow(id: "close-lane", section: .lane, title: Self.closeLaneWords, action: .closeLane))
         }
@@ -421,6 +424,8 @@ final class PaletteModel {
             return .choseTopic
         case .runSkill(let id):
             return await runSkill(id)
+        case .openPages:
+            return .openPages
         case .closeLane:
             return .closeLane
         }
