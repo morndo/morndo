@@ -77,11 +77,11 @@ files beside the page do not load.
 
 The page reaches the owner as filed. Take out anything in its title or HTML
 that looks like an API key before filing. The hub refuses those shapes and
-skips embedded `data:` URLs in the HTML when it checks.
+skips embedded `data:` URLs with a media type in the HTML when it checks.
 
 Save this as `sample.html` and use the put command above. Each Copy button copies
-the text from the element named by its `data-copy-from` attribute, keeping
-paragraphs and line breaks.
+the text from the element named by its `data-copy-from` attribute. For a
+visible source, Copy keeps paragraphs and line breaks.
 
 ```html
 <!doctype html>

@@ -54,7 +54,7 @@ extension OwnPageBrowser {
         const id = button.getAttribute('data-copy-from');
         const source = id ? document.getElementById(id) : null;
         if (!source) return null;
-        return source.innerText || source.textContent || '';
+        return (source.innerText ?? '').trimEnd() || (source.textContent ?? '').trim();
     }
     (() => {
         const channel = window.webkit.messageHandlers.ownPage;

@@ -185,5 +185,8 @@ export function toLogFormat(value: unknown): string {
 
 // Fixed key shapes, for refusing content before storage without rewriting it.
 export function holdsKeyShape(text: string): boolean {
-  return KEY_MATERIAL.some(([pattern]) => text.search(pattern) >= 0);
+  const matches = (value: string) => KEY_MATERIAL.some(([pattern]) => value.search(pattern) >= 0);
+  if (matches(text)) return true;
+  const unwrapped = unwrapKeyLines(text);
+  return unwrapped !== text && matches(unwrapped);
 }

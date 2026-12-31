@@ -19,7 +19,7 @@ export function pageRefusal(error: unknown): string | undefined {
   }
 }
 
-const inert = new Set(["head", "script", "style", "template", "canvas", "iframe", "object", "embed", "frame",
+const inert = new Set(["head", "script", "style", "template", "noscript", "canvas", "iframe", "object", "embed", "frame",
   "defs", "title", "desc", "symbol", "clipPath", "mask", "pattern", "marker"]);
 const drawing = new Set(["path", "rect", "circle", "ellipse", "line", "polygon", "polyline", "use"]);
 const dataUrl = (value: string) => /^data:/i.test(value.trim());
@@ -60,7 +60,8 @@ export async function inspectPage(html: string): Promise<{ hasContent: boolean; 
   let hasContent = false;
   let scripts = false, handlers = false, pictures = false, styles = false, forms = false;
   const stack: { node: DefaultTreeAdapterTypes.Node; visible: boolean }[] = [
-    { node: parse(html, { scriptingEnabled: false }), visible: true },
+    // The closed view hides noscript, so keep its markup out of the scan.
+    { node: parse(html, { scriptingEnabled: true }), visible: true },
   ];
   for (let entry = stack.pop(); entry; entry = stack.pop()) {
     const { node, visible } = entry;
