@@ -483,29 +483,35 @@ for (const persisted of [false, true]) {
   });
 }
 
-void test("a lost lease reply still requires a second tap before Grok fetches", async (t) => {
-  const r = await rig(t);
-  await r.sendReport();
-  await r.pass();
-  await r.tap();
-  await r.pass();
-  await until("hub did not read the sent question", async () => !!(await r.talk())?.question || false);
+for (const drop of [false, true]) {
+  const turn = drop ? "after Drop" : "before a fresh tap";
+  void test(`a lost lease reply still requires a recall ${turn}`, async (t) => {
+    const r = await rig(t);
+    await r.sendReport();
+    await r.pass();
+    await r.tap();
+    await r.pass();
+    await until("hub did not read the sent question", async () => !!(await r.talk())?.question || false);
 
-  const lost = Promise.withResolvers<void>();
-  r.setHook({ name: "/v1/lease", when: "after", action: async () => {
-    r.disconnect(true);
-    lost.resolve();
-    return false;
-  } });
-  r.advance(60);
-  await lost.promise;
-  r.advance(580);
-  r.disconnect(false);
-  await r.waitLease();
-  assert.deepEqual(await r.grok.fetch(), { message: null }, "the hub's gap must fence the original tap");
-  await r.tap();
-  await r.pass();
-  assert.ok((await r.grok.fetch()).message);
-  assert.deepEqual(await r.grok.fetch(), { message: null });
-  assert.equal(r.generations.length, 1);
-});
+    const lost = Promise.withResolvers<void>();
+    r.setHook({ name: "/v1/lease", when: "after", action: async () => {
+      r.disconnect(true);
+      lost.resolve();
+      return false;
+    } });
+    r.advance(60);
+    await lost.promise;
+    r.advance(drop ? 545 : 580);
+    if (drop) await r.tap("drop");
+    r.disconnect(false);
+    await r.waitLease();
+    assert.deepEqual(await r.grok.fetch(), { message: null }, "the hub's gap must fence the original tap");
+    if (!drop) {
+      await r.tap();
+      await r.pass();
+      assert.ok((await r.grok.fetch()).message);
+      assert.deepEqual(await r.grok.fetch(), { message: null });
+    }
+    assert.equal(r.generations.length, 1);
+  });
+}
