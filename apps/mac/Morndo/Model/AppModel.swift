@@ -52,8 +52,11 @@ final class AppModel {
     private(set) var sidebar: SidebarModel
     private(set) var brief: BriefModel
     private(set) var attentionDecisions: [Cockpit.BriefDecision]?
+    @ObservationIgnored var onLaneAttentionChange: (() -> Void)?
+    @ObservationIgnored var onBriefAttentionChange: (() -> Void)?
     @ObservationIgnored var onQuestionAttentionChange: (() -> Void)?
     @ObservationIgnored var onQuestionQueueInvalidated: ((Cockpit.DecisionId?) -> Void)?
+    @ObservationIgnored var onQuestionSessionEnded: ((HubOrigin) -> Void)?
     private(set) var queue: QueueModel
     private(set) var manager: ManagerModel
     /// The open topic's or project's page, while one is open (look round 09).
@@ -325,6 +328,10 @@ final class AppModel {
             self.attentionDecisions = rows
             self.onQuestionAttentionChange?()
         }
+        brief.onWrittenChange = { [weak self] in
+            guard let self, self.session == session else { return }
+            self.onBriefAttentionChange?()
+        }
         queue = QueueModel(hub: next)
         manager = ManagerModel(hub: next)
         drafts = DraftsModel(hub: next)
@@ -357,6 +364,7 @@ final class AppModel {
         directionDraft = ""
         directionEngine = .auto
         chatDockedHere = nil
+        onLaneAttentionChange?()
         onQuestionAttentionChange?()
     }
 
@@ -655,6 +663,7 @@ final class AppModel {
         let address = url(for: module)
         stopHub()
         await auth.signOut(hub: ending, origin: origin)
+        onQuestionSessionEnded?(origin)
         onQuestionAttentionChange?()
         if let address { tellHubLater(origin, address: address) }
     }
@@ -743,6 +752,7 @@ final class AppModel {
         }
         auth.ended(origin)
         hub.clearToken()
+        onQuestionSessionEnded?(origin)
         stopHub()
     }
 
@@ -892,7 +902,10 @@ final class AppModel {
             async let members: Void = self.loadMembers()
             await self.lane?.load()
             await sidebar
-            if self.session == session { self.onQuestionAttentionChange?() }
+            if self.session == session {
+                self.onLaneAttentionChange?()
+                self.onQuestionAttentionChange?()
+            }
             // The roster may have moved the Manager between its window and its session.
             self.reconcileManagerLane()
             await self.managerLane?.load()

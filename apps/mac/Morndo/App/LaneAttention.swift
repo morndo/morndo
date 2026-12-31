@@ -28,12 +28,27 @@ enum AttentionLedger {
 }
 
 @MainActor final class LaneAttention: NSObject, UNUserNotificationCenterDelegate {
+    struct Delivery {
+        var add: @MainActor (UNNotificationRequest) async -> Void
+        var removePending: @MainActor ([String]) -> Void
+        var removeDelivered: @MainActor ([String]) -> Void
+
+        static let system = Self(
+            add: { try? await UNUserNotificationCenter.current().add($0) },
+            removePending: { UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: $0) },
+            removeDelivered: { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: $0) }
+        )
+    }
+
     private var waiting: [AppModel.Module: Set<String>] = [:]
     private weak var model: AppModel?
     private var permission: Task<Bool, Never>?
     private var dockPermissionRefreshQueued = false
     private let store: any SettingsStore
     private let authorize: @MainActor (UNAuthorizationOptions) async -> Bool
+    private let delivery: Delivery
+    private let windowInFront: @MainActor () -> Bool
+    private let activate: @MainActor () -> Void
     private lazy var questions = QuestionAttention(saved: store.string(for: .questionNotices))
     private var deferredQuestions: Set<String> = []
     private(set) var questionQueueRead: Task<Void, Never>?
@@ -43,29 +58,46 @@ enum AttentionLedger {
     init(store: any SettingsStore = DefaultsStore(),
          authorize: @escaping @MainActor (UNAuthorizationOptions) async -> Bool = { options in
              (try? await UNUserNotificationCenter.current().requestAuthorization(options: options)) == true
-         }) {
+         }, delivery: Delivery = .system, windowInFront: @escaping @MainActor () -> Bool = {
+             NSApp?.isActive == true && NSApp?.keyWindow?.isVisible == true
+         },
+         activate: @escaping @MainActor () -> Void = { NSApp?.activate() }) {
         self.store = store
         self.authorize = authorize
+        self.delivery = delivery
+        self.windowInFront = windowInFront
+        self.activate = activate
         super.init()
     }
 
     /// The notification delegate has to be in place before launch finishes, or a click that opens the app is missed.
     func prepare(_ model: AppModel) {
-        self.model = model
         UNUserNotificationCenter.current().delegate = self
         observe(model)
     }
 
     func observe(_ model: AppModel) {
+        self.model = model
+        model.onLaneAttentionChange = { [weak self, weak model] in
+            if let model { self?.updateLanes(model) }
+        }
+        model.onBriefAttentionChange = { [weak self, weak model] in
+            if let model { self?.updateBrief(model) }
+        }
         model.onQuestionAttentionChange = { [weak self, weak model] in
             guard let model else { return }
-            if !model.signedIn { self?.update(model) }
+            if !model.signedIn { self?.updateLanes(model) }
             self?.updateQuestions(model)
         }
         model.onQuestionQueueInvalidated = { [weak self] in self?.invalidateQuestionQueue($0) }
+        if model.options.defaultsSuite == nil {
+            model.onQuestionSessionEnded = { [weak self] origin in
+                self?.clearQuestionNotices { URL(string: $0).flatMap(HubOrigin.init) == origin }
+            }
+        }
     }
 
-    func update(_ model: AppModel) {
+    private func updateLanes(_ model: AppModel) {
         let module = model.module
         let lanes = model.waitingLanes
         let keys = Set(lanes.map { key(module, $0.id) })
@@ -75,13 +107,12 @@ enum AttentionLedger {
         updateDock(model)
 
         guard !change.removed.isEmpty || !change.added.isEmpty else { return }
-        let center = UNUserNotificationCenter.current()
-        if !change.removed.isEmpty { center.removeDeliveredNotifications(withIdentifiers: Array(change.removed)) }
+        if !change.removed.isEmpty { delivery.removeDelivered(Array(change.removed)) }
         guard !change.added.isEmpty else { return }
         let permission = requestPermission()
-        guard !NSApp.isActive else { return }
+        guard !windowInFront() else { return }
         Task {
-            guard await permission.value, !NSApp.isActive else { return }
+            guard await permission.value, !windowInFront() else { return }
             for lane in lanes {
                 let id = key(module, lane.id)
                 guard model.signedIn, change.added.contains(id), waiting[module, default: []].contains(id) else { continue }
@@ -89,9 +120,9 @@ enum AttentionLedger {
                 content.title = "Lane waiting for you"
                 content.body = LaneApproval.label(lane.title)
                 content.userInfo = ["morndoLane": lane.id.rawValue, "morndoModule": module.rawValue]
-                try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+                await delivery.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
                 if !model.signedIn || !waiting[module, default: []].contains(id) {
-                    center.removeDeliveredNotifications(withIdentifiers: [id])
+                    delivery.removeDelivered([id])
                 }
             }
         }
@@ -99,7 +130,7 @@ enum AttentionLedger {
 
     private func updateDock(_ model: AppModel) {
         let badge = dockBadge(model)
-        NSApp.dockTile.badgeLabel = badge.label
+        NSApp?.dockTile.badgeLabel = badge.label
         guard badge.requestsPermission, !dockPermissionRefreshQueued else { return }
         dockPermissionRefreshQueued = true
         let permission = requestPermission()
@@ -107,7 +138,7 @@ enum AttentionLedger {
             _ = await permission.value
             guard let self, let model else { return }
             // Authorization may have enabled badges since the label was first set.
-            NSApp.dockTile.badgeLabel = self.dockBadge(model).label
+            NSApp?.dockTile.badgeLabel = self.dockBadge(model).label
         }
     }
 
@@ -127,8 +158,6 @@ enum AttentionLedger {
         QuestionAttention.enabled(isolated: model.options.defaultsSuite != nil, signedIn: model.signInState == .signedIn)
     }
 
-    private var questionsInFront: Bool { NSApp.isActive && NSApp.keyWindow?.isVisible == true }
-
     private func invalidateQuestionQueue(_ id: Cockpit.DecisionId?) {
         questionQueueRevision &+= 1
         if let id {
@@ -142,7 +171,12 @@ enum AttentionLedger {
 
     private func updateQuestions(_ model: AppModel) {
         updateDock(model)
-        guard allowsQuestions(model), let rows = model.attentionDecisions, let address = model.briefNoticeAddress else { return }
+        guard model.options.defaultsSuite == nil, let address = model.briefNoticeAddress else { return }
+        guard model.signedIn else {
+            clearQuestionNotices { $0 == address }
+            return
+        }
+        guard let rows = model.attentionDecisions else { return }
         let missing = questions.missing(address: address, rows: rows)
         let firstMeeting = !questions.hasMet(address: address)
         if !firstMeeting { applyQuestions(model, address: address, rows: rows, deferred: missing) }
@@ -167,8 +201,6 @@ enum AttentionLedger {
                         .filter { $0.state == .open && $0.canDecide && $0.need != .task && $0.laterUntil != nil }
                         .map { QuestionAttention.identity($0.id) })
                     self.applyQuestions(model, address: address, rows: rows, deferred: self.deferredQuestions)
-                } else if firstMeeting {
-                    self.applyQuestions(model, address: address, rows: rows, deferred: [])
                 }
                 return
             }
@@ -177,17 +209,16 @@ enum AttentionLedger {
 
     private func applyQuestions(_ model: AppModel, address: String, rows: [Cockpit.BriefDecision], deferred: Set<String>) {
         let previous = questions
-        let change = questions.update(address: address, rows: rows, page: model.page, front: questionsInFront, deferred: deferred)
+        let change = questions.update(address: address, rows: rows, page: model.page, front: windowInFront(), deferred: deferred)
         if questions != previous { store.set(questions.saved, for: .questionNotices) }
-        let center = UNUserNotificationCenter.current()
-        removeQuestions(change.removed, center: center)
+        removeQuestions(change.removed)
         guard !change.notices.isEmpty else { return }
         let permission = requestPermission()
         let module = model.module.rawValue
         Task {
             guard await permission.value else { return }
             for notice in change.notices {
-                guard allowsQuestions(model), !questionsInFront, model.briefNoticeAddress == address,
+                guard allowsQuestions(model), !windowInFront(), model.briefNoticeAddress == address,
                       model.attentionDecisions != nil,
                       questions.contains(noticeID: notice.id, address: address) else { continue }
                 let content = UNMutableNotificationContent()
@@ -196,23 +227,29 @@ enum AttentionLedger {
                 var info = ["morndoQuestionAddress": address, "morndoQuestionModule": module]
                 if case .decision(let id) = notice.page { info["morndoQuestionDecision"] = id.rawValue }
                 content.userInfo = info
-                try? await center.add(UNNotificationRequest(identifier: notice.id, content: content, trigger: nil))
-                if !questions.contains(noticeID: notice.id, address: address) { removeQuestions([notice.id], center: center) }
+                await delivery.add(UNNotificationRequest(identifier: notice.id, content: content, trigger: nil))
+                if !questions.contains(noticeID: notice.id, address: address) { removeQuestions([notice.id]) }
             }
         }
     }
 
-    private func removeQuestions(_ ids: Set<String>, center: UNUserNotificationCenter) {
-        guard !ids.isEmpty else { return }
-        center.removePendingNotificationRequests(withIdentifiers: Array(ids))
-        center.removeDeliveredNotifications(withIdentifiers: Array(ids))
+    private func clearQuestionNotices(matching matches: (String) -> Bool) {
+        let removed = questions.dismissNotices(matching: matches)
+        guard !removed.isEmpty else { return }
+        store.set(questions.saved, for: .questionNotices)
+        removeQuestions(removed)
     }
 
-    func updateBrief(_ model: AppModel) {
+    private func removeQuestions(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        delivery.removePending(Array(ids))
+        delivery.removeDelivered(Array(ids))
+    }
+
+    private func updateBrief(_ model: AppModel) {
         guard model.options.defaultsSuite == nil, model.signedIn,
               let edition = model.brief.view?.written, let address = model.briefNoticeAddress,
               briefTitle(model, edition: edition, address: address) != nil else { return }
-        let center = UNUserNotificationCenter.current()
         let permission = requestPermission()
         Task {
             guard await permission.value, model.signedIn, model.briefNoticeAddress == address,
@@ -227,7 +264,7 @@ enum AttentionLedger {
             content.title = title
             content.userInfo = ["morndoBriefModule": model.module.rawValue]
             let id = "brief/\(address)/\(edition.slot)"
-            try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+            await delivery.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
         }
     }
 
@@ -238,7 +275,7 @@ enum AttentionLedger {
 
     private func briefTitle(_ model: AppModel, edition: Cockpit.WrittenBrief, address: String) -> String? {
         guard let now = model.brief.hubTime(at: Date()) else { return nil }
-        return ScheduledBriefWords.notice(edition, now: now, front: NSApp.isActive && model.page == .brief,
+        return ScheduledBriefWords.notice(edition, now: now, front: windowInFront() && model.page == .brief,
                                           last: briefNotices()[address])
     }
 
@@ -246,8 +283,8 @@ enum AttentionLedger {
                                             willPresent notification: UNNotification,
                                             withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void) {
         let info = notification.request.content.userInfo
-        if info["morndoQuestionAddress"] != nil {
-            Task { @MainActor in completionHandler(questionsInFront ? [] : [.banner, .list]) }
+        if info["morndoQuestionAddress"] != nil || info["morndoLane"] != nil {
+            Task { @MainActor in completionHandler(windowInFront() ? [] : [.banner, .list]) }
         } else {
             completionHandler(info["morndoBriefModule"] == nil ? [] : [.banner])
         }
@@ -259,40 +296,35 @@ enum AttentionLedger {
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                             withCompletionHandler completionHandler: @escaping @Sendable () -> Void) {
-        let info = response.notification.request.content.userInfo
-        if let address = info["morndoQuestionAddress"] as? String,
-           let name = info["morndoQuestionModule"] as? String, let module = AppModel.Module(rawValue: name),
-           response.actionIdentifier == UNNotificationDefaultActionIdentifier {
-            let id = response.notification.request.identifier
-            let page = (info["morndoQuestionDecision"] as? String).map { Page.decision(.init($0)) } ?? .decide
-            Task { @MainActor in
-                defer { completionHandler() }
-                guard let model, model.options.defaultsSuite == nil else { return }
-                questions.dismiss(noticeID: id, address: address)
-                store.set(questions.saved, for: .questionNotices)
-                removeQuestions([id], center: UNUserNotificationCenter.current())
-                NSApp.activate()
-                showWindow?()
-                await model.openQuestionNotice(place: LinkPlace(module: module, page: page), address: address)
-            }
-            return
-        }
-        if let module = info["morndoBriefModule"] as? String {
-            Task { @MainActor in
-                defer { completionHandler() }
-                NSApp.activate()
-                await model?.open(place: LinkPlace(module: AppModel.Module(rawValue: module), page: .brief))
-            }
-            return
-        }
-        guard let lane = info["morndoLane"] as? String, let module = info["morndoModule"] as? String else {
-            completionHandler()
-            return
-        }
+        let request = response.notification.request
+        let info = request.content.userInfo as? [String: String] ?? [:]
+        let id = request.identifier
+        let action = response.actionIdentifier
         Task { @MainActor in
             defer { completionHandler() }
-            guard let module = AppModel.Module(rawValue: module) else { return }
-            NSApp.activate()
+            await openNotification(id: id, info: info, action: action)
+        }
+    }
+
+    func openNotification(id: String, info: [String: String], action: String) async {
+        if let address = info["morndoQuestionAddress"],
+           let name = info["morndoQuestionModule"], let module = AppModel.Module(rawValue: name),
+           action == UNNotificationDefaultActionIdentifier {
+            guard let model, model.options.defaultsSuite == nil else { return }
+            let page = info["morndoQuestionDecision"].map { Page.decision(.init($0)) } ?? .decide
+            questions.dismiss(noticeID: id, address: address)
+            store.set(questions.saved, for: .questionNotices)
+            removeQuestions([id])
+            activate()
+            showWindow?()
+            await model.openQuestionNotice(place: LinkPlace(module: module, page: page), address: address)
+        } else if let module = info["morndoBriefModule"] {
+            activate()
+            showWindow?()
+            await model?.open(place: LinkPlace(module: AppModel.Module(rawValue: module), page: .brief))
+        } else if let lane = info["morndoLane"], let name = info["morndoModule"], let module = AppModel.Module(rawValue: name) {
+            activate()
+            showWindow?()
             await model?.open(place: LinkPlace(module: module, page: .lane(.init(lane))))
         }
     }
