@@ -71,7 +71,8 @@ capture() {
     xcrun simctl launch "$device" "$bundle_id" --hub-url "$address" --capture-screen "$screen"
     attempts=0
     until [ -f "$marker" ]; do
-        if [ "$attempts" -ge 30 ]; then echo "Screen $screen did not become ready." >&2; exit 1; fi
+        # The first launch on a new simulator can take half a minute on a busy Mac.
+        if [ "$attempts" -ge 120 ]; then echo "Screen $screen did not become ready." >&2; exit 1; fi
         attempts=$((attempts + 1))
         sleep 1
     done
