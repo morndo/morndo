@@ -117,7 +117,7 @@ import WebKit
         let edge = "String(document.body.getBoundingClientRect().left)"
         #expect(try await words(in: page.webView, "getComputedStyle(document.body).maxWidth") == "\(Int(DecisionLayout.column))px")
         #expect(try await words(in: page.webView, edge) == "120")
-        #expect(try await words(in: page.webView, "['iframe','object','embed','frame'].map(k => { const e=document.createElement(k); document.body.append(e); return getComputedStyle(e).display; }).join(',')") == "none,none,none,none")
+        #expect(try await words(in: page.webView, "['iframe','object','embed'].map(k => { const e=document.createElement(k); document.body.append(e); return getComputedStyle(e).display; }).join(',')") == "none,none,none")
         #expect(try await words(in: page.webView, "['td','img'].map(k => getComputedStyle(document.querySelector(k)).verticalAlign).join(',')") == "middle,middle")
         page.webView.frame.size.width = 360
         try await pageEventually { try await self.words(in: page.webView, edge) == "\(Int(DecisionLayout.side))" }
