@@ -232,6 +232,111 @@ import Testing
         #expect(app.decisionRows.isEmpty)
     }
 
+    @Test func anUnreachableOverdueAskStaysOpenAndRecovers() async {
+        let hub = TestHub(holdFirstChoice: false)
+        await hub.setDue("2026-12-30T00:59:00Z")
+        let app = PhoneWorkspace(hub: hub)
+        await app.refresh()
+        await hub.failDecisionRead(.unreachable("offline"))
+        let words = await app.answerQuickly("sample", shownLabel: "Ship the sample")
+        #expect(words == "The hub cannot be reached.")
+        #expect(app.decisionRows.first?.state == .open)
+        #expect(app.decisionRows.first?.canDecide == true)
+        #expect(app.quickAnswerRefusalTitle("sample") == nil)
+        #expect(app.quickAnswerFailure("sample") == words)
+        #expect(await hub.commands.isEmpty)
+        await hub.failDecisionRead(nil)
+        await app.refresh()
+        #expect(app.quickAnswerFailure("sample") == nil)
+        #expect(app.decisionRows.first?.canDecide == true)
+        #expect(app.brief.detail(for: "sample").flatMap(PhoneWorkspace.quickAnswerLabel) == "Ship the sample")
+    }
+
+    @Test(arguments: [HubFailure.stepUp(.cancelled), .stepUp(.failed),
+                      .http(status: 401, problem: nil), .http(status: 403, problem: nil), .http(status: 429, problem: nil)])
+    func aFailedSendCanLeaveTheRowOpenWithoutARefusal(failure: HubFailure) async {
+        let hub = TestHub(holdFirstChoice: false)
+        let app = PhoneWorkspace(hub: hub)
+        await app.refresh()
+        await hub.failSend(failure)
+        let words = await app.answerQuickly("sample", shownLabel: "Ship the sample")
+        #expect(words == failure.words(record: "decision"))
+        #expect(app.quickAnswerFailure("sample") == words)
+        #expect(app.quickAnswerRefusalTitle("sample") == nil)
+        #expect(app.decisionRows.first?.canDecide == true)
+    }
+
+    @Test(arguments: [HubFailure.unreachable("lost reply"), .http(status: 503, problem: nil)])
+    func anUnknownSendSettlesOnlyOnAGoodRead(failure: HubFailure) async {
+        for answered in [true, false] {
+            let hub = TestHub(holdFirstChoice: false)
+            let app = PhoneWorkspace(hub: hub)
+            await app.refresh()
+            await hub.failSend(failure, loseDetail: true)
+            let words = await app.answerQuickly("sample", shownLabel: "Ship the sample")
+            #expect(words == failure.words(record: "decision"))
+            #expect(app.quickAnswerRefusalTitle("sample") == nil)
+            #expect(app.decisionRows.first?.canDecide == true)
+            #expect(app.quickAnswerFailure("sample") == words)
+            await app.refresh()
+            #expect(app.quickAnswerFailure("sample") == words)
+            #expect(app.decisionRows.first?.state == .open)
+            await hub.resolveAnswer(answered, note: "Sent: Ship the sample")
+            await app.refresh()
+            #expect(app.quickAnswerFailure("sample") == nil)
+            #expect(app.decisionRows.first?.state == (answered ? .answered : .open))
+            #expect(app.decisionRows.first?.doneNote == (answered ? "Sent: Ship the sample" : ""))
+            #expect(app.canUndoQuickAnswer("sample") == answered)
+            #expect(await hub.commands == ["decision.choose"])
+        }
+    }
+
+    @Test func anUnconfirmedSendNeverInventsAReceipt() async {
+        let hub = TestHub(holdFirstChoice: false)
+        let app = PhoneWorkspace(hub: hub)
+        await app.refresh()
+        await hub.failSend(.unreachable("lost reply"), loseDetail: true)
+        _ = await app.answerQuickly("sample", shownLabel: "Ship the sample")
+        await hub.resolveAnswer(true, note: "")
+        await app.refresh()
+        #expect(app.decisionRows.first?.state == .answered)
+        #expect(app.decisionRows.first?.doneNote == "")
+    }
+
+    @Test func aNotFoundBeforeTheDeadlineIsARefusal() async {
+        let hub = TestHub(holdFirstChoice: false)
+        await hub.refuseChoice(as: .expired)
+        await hub.setDue("2026-12-30T18:00:00Z")
+        let app = PhoneWorkspace(hub: hub)
+        await app.refresh()
+        _ = await app.answerQuickly("sample", shownLabel: "Ship the sample")
+        await app.refresh()
+        #expect(app.quickAnswerRefusalTitle("sample") == "Answer refused")
+        #expect(app.decisionRows.first?.doneNote == "No decision with that id.")
+    }
+
+    @Test func aRefusedRowReopensOnlyAfterTheHubConfirmsIt() async {
+        let hub = TestHub(holdFirstChoice: false)
+        await hub.refuseChoice(as: .answered)
+        let app = PhoneWorkspace(hub: hub)
+        await app.refresh()
+        _ = await app.answerQuickly("sample", shownLabel: "Ship the sample")
+        await hub.showOlderOpenBrief()
+        await app.refresh()
+        #expect(app.quickAnswerRefusalTitle("sample") == "Answered elsewhere")
+
+        await hub.failDecisionRead(.unreachable("offline"))
+        await app.refresh()
+        #expect(app.quickAnswerRefusalTitle("sample") == "Answered elsewhere")
+
+        await hub.resolveAnswer(false)
+        await app.refresh()
+        #expect(app.quickAnswerRefusalTitle("sample") == nil)
+        #expect(app.quickAnswerFailure("sample") == nil)
+        #expect(app.decisionRows.first?.canDecide == true)
+        #expect(app.brief.detail(for: "sample").flatMap(PhoneWorkspace.quickAnswerLabel) == "Ship the sample")
+    }
+
     private func waitFor(_ condition: () -> Bool) async throws {
         for _ in 0..<100 {
             if condition() { return }
@@ -326,6 +431,11 @@ private actor TestHub: Hub {
     private var receipt = "Answer recorded."
     private var refusal: Cockpit.DecisionState?
     private var didRefuse = false
+    private var dueOverride: String?
+    private var detailError: HubFailure?
+    private var sendError: HubFailure?
+    private var loseDetailOnSend = false
+    private var olderOpenBrief = false
     private var options = #"[{"key":"ship","label":"Ship the sample","recommended":true}]"#
     private var approveLabel = "Ship the sample"
     private let holdFirstChoice: Bool
@@ -341,13 +451,28 @@ private actor TestHub: Hub {
     func setUndoRight(_ allowed: Bool) { undoRight = allowed }
     func setReceipt(_ note: String) { receipt = note }
     func refuseChoice(as state: Cockpit.DecisionState) { refusal = state }
+    func setDue(_ due: String) { dueOverride = due }
+    func failDecisionRead(_ error: HubFailure?) { detailError = error }
+    func failSend(_ error: HubFailure, loseDetail: Bool = false) {
+        sendError = error
+        loseDetailOnSend = loseDetail
+    }
+    func showOlderOpenBrief() { olderOpenBrief = true }
+    func resolveAnswer(_ delivered: Bool, note: String = "") {
+        answered = delivered
+        didRefuse = false
+        refusal = nil
+        olderOpenBrief = false
+        detailError = nil
+        receipt = note
+    }
     func requireWrittenAnswer() {
         approveLabel = ""
         options = "[]"
     }
 
     func get(_ path: String) async throws -> Data {
-        let due = refusal == .expired ? "2026-12-30T00:59:00Z" : "1970-01-01T00:00:00Z"
+        let due = dueOverride ?? (refusal == .expired ? "2026-12-30T00:59:00Z" : "1970-01-01T00:00:00Z")
         switch path {
         case "/sidebar":
             sidebarReads += 1
@@ -363,9 +488,10 @@ private actor TestHub: Hub {
         if path == "/brief" {
             briefReads += 1
             guard briefAvailable else { throw HubFailure.unreachable("fixture") }
-            return PhoneHubFixtures.brief(answered || didRefuse ? 0 : 1, dueAt: due)
+            return PhoneHubFixtures.brief(!olderOpenBrief && (answered || didRefuse) ? 0 : 1, dueAt: due)
         }
         decisionReads += 1
+        if let detailError { throw detailError }
         // The hub keeps recent answers readable, but does not serve the expired ask.
         if didRefuse && refusal == .expired { throw refusalError(expired: true) }
         let state = answered || didRefuse ? "answered" : "open"
@@ -386,6 +512,10 @@ private actor TestHub: Hub {
         case .decisionChoose(let choice):
             chosenOption = choice.option
             commands.append("decision.choose")
+            if let sendError {
+                if loseDetailOnSend { detailError = .unreachable("offline") }
+                throw sendError
+            }
             if let refusal {
                 didRefuse = true
                 throw refusalError(expired: refusal == .expired)

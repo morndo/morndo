@@ -7,6 +7,15 @@ import UIKit
 private final class PhoneTestBundle: NSObject {}
 
 @MainActor struct PhoneScreenTests {
+    @Test func anApprovalWrapsAnUnbrokenCommandWithinThePhoneWidth() {
+        let command = "workshop --source=" + String(repeating: "folder", count: 40) + " --check"
+        let view = PhoneDecisionCode(words: command, language: "sh")
+        let host = UIHostingController(rootView: view)
+        let fitting = host.sizeThatFits(in: CGSize(width: 300, height: 1000))
+        #expect(fitting.width <= 300)
+        #expect(fitting.height > 100)
+    }
+
     @Test func officeHeaderStaysOnThe24HourClock() throws {
         let office = try #require(TimeZone(identifier: "Europe/Berlin"))
         let device = try #require(TimeZone(identifier: "America/New_York"))

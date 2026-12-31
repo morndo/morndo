@@ -396,6 +396,19 @@ private actor ConversationHub: Hub {
         #expect(!manager.draft.isEmpty)
     }
 
+    @Test func aRefusedRetryWithAStillFailedRowKeepsTheReceiptAndHubWords() async {
+        let hub = ConversationHub()
+        let manager = await refusedWindow(hub)
+        let words = "The workshop is still waiting for a connection."
+        await hub.failRetry(with: .http(status: 409, problem: .init(
+            type: "about:blank", code: .conflict, detail: words, errors: [], status: 409, title: "Conflict"
+        )))
+        #expect(!(await manager.send()))
+        #expect(await hub.conversationReads == 1)
+        #expect(manager.chat.failedReceipt?.id == "last")
+        #expect(manager.chat.actionFailure == words)
+    }
+
     @Test(arguments: [false, true])
     func refusalOnTheBriefSettlesOnTheFirstGoodRead(loseRead: Bool) async {
         await checkRefusal(state: "arrived", notice: "This message was already sent.", loseRead: loseRead)
