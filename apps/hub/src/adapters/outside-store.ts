@@ -9,6 +9,7 @@ export const OUTSIDE_HISTORY_MS = 7 * DAY;
 export const OUTSIDE_KEEP_MS = 30 * DAY;
 
 const UNCONFIRMED = "outside.unconfirmed";
+const LAST_HANDOFF = "outside.last_handoff";
 const UNREADABLE = "This text can't be read any more.";
 type Level = OutsideMessage["level"];
 export type OutsideBody = { text: string; from?: string; level: Level; key?: string };
@@ -116,7 +117,10 @@ export class OutsideStore {
       if (!format) return { digest: null, retired };
       const { count, urgent, oldest } = db.prepare(`SELECT count(*) AS count, count(*) FILTER (WHERE level = 'now') AS urgent,
         min(at) AS oldest FROM outside_messages WHERE state = 'waiting'`).get() as { count: number; urgent: number; oldest: number | null };
-      if (unconfirmed === 0 && (oldest === null || (urgent === 0 && oldest > due))) return { digest: null, retired };
+      if (oldest === null) {
+        const lastHandoff = this.#store.setting<number>(LAST_HANDOFF);
+        if (unconfirmed === 0 || (lastHandoff !== null && lastHandoff > due)) return { digest: null, retired };
+      } else if (unconfirmed === 0 && urgent === 0 && oldest > due) return { digest: null, retired };
       const rows = db.prepare("SELECT * FROM outside_messages WHERE state = 'waiting' ORDER BY level DESC, at, rowid LIMIT 10").all() as Stored[];
       const text = format(rows.map(r => this.#open(r)), count, unconfirmed);
       const id = `outside:${randomUUID()}`;
@@ -128,7 +132,13 @@ export class OutsideStore {
   }
 
   bind(id: string, target: string, now: number): void {
-    this.#store.db.prepare("UPDATE outside_digest SET target = ?, bound_at = ? WHERE id = ? AND target = 'unbound'").run(target, now, id);
+    const { db } = this.#store;
+    db.transaction(() => {
+      const bound = db.prepare("UPDATE outside_digest SET target = ?, bound_at = ? WHERE id = ? AND target = 'unbound'")
+        .run(target, now, id);
+      // Remember the handoff before the reply, even if the fleet takes the digest and the hub stops.
+      if (bound.changes > 0) this.#store.saveSetting(LAST_HANDOFF, now);
+    }).immediate();
   }
 
   release(id: string, target: string): void {
