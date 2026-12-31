@@ -239,7 +239,7 @@ export class SteeringService {
     }
     const refused = this.#maySend(a, workerId, now, seen, name);
     if (refused) return refused;
-    return this.#stageAndType(a, key, workerId, text, uploads, now, createdAt, receipt);
+    return this.#stageAndType(a, key, workerId, text, uploads, now, createdAt, receipt, name);
   }
 
   // The checks every path runs before anything is typed: a recent verification, the question the command was written
@@ -323,15 +323,17 @@ export class SteeringService {
   }
 
   // A refusal from #prepare writes no row, so a retry may type it. To the manager with the queue on: queued, not typed.
-  async #stageAndType(a: Authenticated, key: string, workerId: string, text: string, uploads: string[], now: number, createdAt?: number, receipt?: string): Promise<SendResult> {
+  async #stageAndType(a: Authenticated, key: string, workerId: string, text: string, uploads: string[], now: number, createdAt?: number, receipt?: string, name?: string): Promise<SendResult> {
     const prepared = await this.#prepare(a, workerId, text, uploads, now);
     if (!prepared.ok) return prepared;
     const marked = markManagerSend(prepared.body, receipt);
     if (marked.length > MAX_TEXT) return { ok: false, problem: "too_long" };
-    if (this.#manager?.queue.on && (workerId === this.#absent || this.#manager.isManager(workerId))) return this.#queueCommand(a, key, workerId, prepared.body, uploads.length, now, createdAt, undefined, receipt);
+    // A marked send addressed to a particular window must never follow the Manager role.
+    const expectedName = receipt ? name : undefined;
+    if (expectedName === undefined && this.#manager?.queue.on && (workerId === this.#absent || this.#manager.isManager(workerId))) return this.#queueCommand(a, key, workerId, prepared.body, uploads.length, now, createdAt, undefined, receipt);
     if (!this.#store.startSend(key, now)) return { ok: false, problem: "uncertain" };
     const audit = (): AccessEvent => this.#commandSent(a, workerId, prepared.body, uploads.length, now);
-    return this.#type(key, workerId, marked, audit);
+    return this.#type(key, workerId, marked, audit, expectedName);
   }
 
   // A message to the manager through the fleet's queue (fleet-clients §9.1), under the key a direct send types it under

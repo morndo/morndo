@@ -21,7 +21,7 @@ type Followed = {
   evicted?: boolean; managerPage?: ManagerPage;
 };
 type ManagerTail = OlderResult & { before?: string };
-type ManagerPage = ManagerTail & { limit: number; inFlight: Promise<void> | null; retryAt: number };
+type ManagerPage = ManagerTail & { dropped?: boolean; limit: number; inFlight: Promise<void> | null; retryAt: number };
 const MANAGER_BACKFILL_RETRY_MS = 30_000;
 
 function joinManagerPage(older: readonly Message[], newer: readonly Message[], limit: number) {
@@ -129,13 +129,21 @@ export class ObservationService {
   get completeLook(): boolean { return this.#completeLook; }
 
   history(id: string, n = 150): Message[] { return this.#followed.get(id)?.conversation.latest(n) ?? []; }
-  // The newest Manager page shares one bounded tail across its two threads and all readers. A follow owns the
-  // tail so moving to another session or rebuilding the transcript drops the backfill and its retry deadline.
+
+  dropThreadPage(id: string) {
+    const follow = this.#followed.get(id);
+    if (!follow?.managerPage) return;
+    // A read already in flight can finish, but must not reopen an expired page.
+    follow.managerPage.dropped = true;
+    delete follow.managerPage;
+  }
+
+  // The Manager aliases share a page. An opened window uses the same bounded backfill until its reader expires.
   async managerTail(id: string, limit: number, words: number, weight: (entry: Message) => number): Promise<ManagerTail> {
     const follow = this.#followed.get(id);
     if (!follow) return { messages: [], done: true };
     const start = follow.cursor.skippedHeadAt;
-    const tail = follow.managerPage ??= {
+    const tail: ManagerPage = follow.managerPage ??= {
       messages: follow.conversation.latest(), done: start === undefined && !follow.evicted,
       ...(start === undefined ? {} : { before: `too-large-${start}` }),
       limit, inFlight: null, retryAt: 0,
@@ -145,7 +153,9 @@ export class ObservationService {
       tail.inFlight = this.#fillManagerTail(id, follow, tail, words, weight).finally(() => { tail.inFlight = null; });
     }
     await tail.inFlight;
-    if (this.#followed.get(id) !== follow || follow.managerPage !== tail) return this.managerTail(id, limit, words, weight);
+    if (!tail.dropped && (this.#followed.get(id) !== follow || follow.managerPage !== tail)) {
+      return this.managerTail(id, limit, words, weight);
+    }
     return tail;
   }
 
@@ -171,6 +181,10 @@ export class ObservationService {
   runOf(id: string): PaneRun | undefined { return this.#runs.get(id); }
   sessionOf(id: string): SessionLaneListing | null { return this.#sessionMeta.get(id) ?? null; }
   session(id: string): SessionInfo | undefined { return this.#panes.get(id); }
+  // The roster caches pane sessions between polls. Check the registry again before typing a marked message.
+  async currentSession(id: string): Promise<string | null> {
+    return (await this.#sessions?.byPane())?.get(id)?.sessionId ?? null;
+  }
 
   // An older page of a worker's conversation (ADR-0008 phase D, O9): read from its transcript on demand for the
   // Endpoint that asked, never kept here (O5's 300 is unchanged). The files those messages carry get the hub's copies.

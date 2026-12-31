@@ -49,6 +49,14 @@ export const needs = (c: Control, platform: NodeJS.Platform = process.platform):
   c.platform !== undefined && c.platform !== platform ? c.platform : null;
 
 export const CONTROLS: Control[] = [
+  { id: "lane-chat-owner", task: "lane-chat", file: "apps/hub/src/adapters/cockpit-routes.ts",
+    find: 'reader.kind !== "owner" || (!isManagerThread(id) && !http.hasLaneThread(id))',
+    replace: '!isManagerThread(id) && !http.hasLaneThread(id)',
+    run: ["apps/hub/test/cockpit-lane-chat.test.ts"], expect: "only the owner can open" },
+  { id: "lane-chat-name", task: "lane-chat", file: "apps/hub/src/adapters/http.ts",
+    find: "worker, text, key, uploads, undefined, place.name, undefined, false, undefined, receipt)",
+    replace: "worker, text, key, uploads, undefined, undefined, undefined, false, undefined, receipt)",
+    run: ["apps/hub/test/cockpit-lane-chat.test.ts"], expect: "refuses a renamed window" },
   // Relay owner consent and restored databases (docs/relay/hub.md).
   { id: "relay-money-normalize", task: "relay", file: "packages/relay/src/money.ts",
     find: '.normalize("NFKC")', replace: "", run: ["packages/relay/test/money.test.ts"] },
@@ -1832,7 +1840,7 @@ export const CONTROLS: Control[] = [
     find: "      if (m.author.kind !== \"principal\" || echoes.has(m.id)) continue;", replace: "      if (m.author.kind !== \"principal\") continue;",
     run: ["apps/hub/test/escalation-queue.test.ts"], expect: "ADR-0010 H1" },
   { id: "fc12-command-typed-directly", task: "fc12", file: "apps/hub/src/application/steering-service.ts",
-    find: "    if (this.#manager?.queue.on && (workerId === this.#absent || this.#manager.isManager(workerId))) return this.#queueCommand(a, key, workerId, prepared.body, uploads.length, now, createdAt, undefined, receipt);\n", replace: "",
+    find: "    if (expectedName === undefined && this.#manager?.queue.on && (workerId === this.#absent || this.#manager.isManager(workerId))) return this.#queueCommand(a, key, workerId, prepared.body, uploads.length, now, createdAt, undefined, receipt);\n", replace: "",
     run: ["apps/hub/test/steering-queue.test.ts"], expect: "is queued under the key" },
   { id: "fc12-off-command-in-doubt-typed", task: "fc12", file: "apps/hub/src/application/steering-service.ts",
     find: "    if (queued?.kind === \"command\" && queued.state === \"sending\" && this.#manager && !this.#manager.queue.on) {", replace: "    if (false) {",
