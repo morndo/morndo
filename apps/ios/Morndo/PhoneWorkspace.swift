@@ -7,6 +7,12 @@ final class PhoneWorkspace {
     let sidebar: SidebarModel
     let manager: PhoneManager
     let usage: UsageModel
+    private var draftFile: PhoneDraftFile?
+    @ObservationIgnored private var agents: [Cockpit.LaneId: PhoneAgent] = [:]
+    private(set) var currentAgent: PhoneAgent?
+    private(set) var currentAgentRow: PhoneAgents.Row?
+    private var agentAtFront = false
+    private var managerAtFront = false
     private(set) var office: Cockpit.WorkspaceView?
     var officeZone: TimeZone {
         TimeZone(identifier: office?.timezone ?? "") ?? .current
@@ -75,6 +81,18 @@ final class PhoneWorkspace {
         }
     }
 
+    var agentQuestionsPending: Bool { brief.view == nil && brief.readFailure == nil }
+
+    var agentsRoster: Cockpit.SidebarView? {
+        // The first Brief read supplies the open decisions that can change a roster row's state.
+        agentQuestionsPending ? nil : sidebar.view
+    }
+
+    var agentQuestionsFailure: String? {
+        guard brief.view == nil, let failure = brief.readFailure else { return nil }
+        return "\(failure.words(record: "brief")) Questions from the brief may be missing."
+    }
+
     var decisionRows: [Cockpit.BriefDecision] {
         var rows = brief.view?.decisions ?? []
         for answer in quickAnswers.values.sorted(by: { ($0.index, $0.row.id.rawValue) < ($1.index, $1.row.id.rawValue) }) {
@@ -89,6 +107,7 @@ final class PhoneWorkspace {
 
     init(hub: any Hub, draftFile: PhoneDraftFile? = nil) {
         self.hub = hub
+        self.draftFile = draftFile
         brief = BriefModel(hub: hub)
         sidebar = SidebarModel(hub: hub)
         manager = PhoneManager(hub: hub, draftFile: draftFile)
@@ -99,10 +118,12 @@ final class PhoneWorkspace {
         switch phase {
         case .inactive:
             manager.flushDraft()
+            currentAgent?.conversation.flushDraft()
         case .background:
             pause()
         case .active where needsForegroundRead:
             needsForegroundRead = false
+            updateChatVisibility()
             let (signals, continuation) = AsyncStream<FeedSignal>.makeStream()
             feed = hub.subscribe { signal in continuation.yield(signal) }
             feedTask = Task { [weak self] in
@@ -116,14 +137,16 @@ final class PhoneWorkspace {
             if !needsForegroundRead, hasConnected, connection == .connected, !failedReads.isEmpty {
                 await refresh(failedReads)
             }
+        case .active:
+            currentAgent?.requestRefresh()
         default:
             break
         }
     }
 
     func pause() {
-        manager.flushDraft()
         needsForegroundRead = true
+        updateChatVisibility()
         feedTask?.cancel()
         feedTask = nil
         feed?.cancel()
@@ -132,12 +155,24 @@ final class PhoneWorkspace {
         hasConnected = false
     }
 
+    // A replacement workspace may open the same files while this one's
+    // pending commands finish. The pending attempts stay on disk for replay.
+    func retire() {
+        pause()
+        manager.releaseDraftFile()
+        for agent in agents.values { agent.conversation.releaseDraftFile() }
+        draftFile = nil
+    }
+
     private func handle(_ signal: FeedSignal) async {
         switch signal {
         case .frame(let frame):
             var views = FeedRouter.affected(by: frame)
-            if case .event(let event) = frame, !PhoneManager.readsChat(event.body) {
-                views.remove(.thread)
+            if case .event(let event) = frame {
+                if !PhoneManager.readsChat(event.body) { views.remove(.thread) }
+                currentAgent?.requestRead(for: event.body)
+            } else {
+                currentAgent?.requestRefresh()
             }
             await refresh(views)
         case .unreadable:
@@ -158,7 +193,39 @@ final class PhoneWorkspace {
         }
     }
 
-    func refresh() async { await refresh(.all) }
+    func refresh() async {
+        currentAgent?.requestRefresh()
+        await refresh(.all)
+    }
+
+    func openAgent(_ row: PhoneAgents.Row) {
+        currentAgent?.updateVisibility(false)
+        agentAtFront = false
+        let id = row.lane.id
+        let agent = agents[id] ?? PhoneAgent(hub: hub, id: id, draftFile: draftFile)
+        agents[id] = agent
+        agent.prepareToOpen()
+        currentAgentRow = row
+        currentAgent = agent
+    }
+
+    func showChats(agent: Cockpit.LaneId?, manager: Bool) {
+        let showsAgent = agent != nil && agent == currentAgent?.id
+        let showsManager = manager || (showsAgent && currentAgent?.showsManager == true)
+        let openedAgent = showsAgent && !agentAtFront
+        let openedManager = showsManager && !managerAtFront
+        agentAtFront = showsAgent
+        managerAtFront = showsManager
+        updateChatVisibility()
+        guard !needsForegroundRead else { return }
+        if openedAgent { currentAgent?.requestRefresh() }
+        if openedManager { Task { await self.manager.refresh([]) } }
+    }
+
+    private func updateChatVisibility() {
+        manager.updateVisibility(managerAtFront && !needsForegroundRead)
+        currentAgent?.updateVisibility(agentAtFront && !needsForegroundRead)
+    }
 
     private func refresh(_ views: FeedRouter.Views) async {
         let affected = views.intersection([.brief, .decision, .sidebar, .usage, .workspace, .manager, .thread])
@@ -188,6 +255,14 @@ final class PhoneWorkspace {
         if batch.contains(.sidebar) {
             await sidebar.load()
             if let sidebar = sidebar.view {
+                if self.sidebar.readFailure == nil, let draftFile {
+                    let ids = sidebar.groups.flatMap(\.lanes).map(\.id) + sidebar.managerLanes.map(\.id)
+                    try? draftFile.reconcileAgents(Set(ids + [sidebar.manager?.laneId].compactMap { $0 }), now: .now) { name in
+                        if let agent = agents.values.first(where: { draftFile.agent($0.id).url.lastPathComponent == name }) {
+                            agent.conversation.chat.restoreDraft("", attempt: nil)
+                        }
+                    }
+                }
                 let wasWindow = manager.canWrite
                 manager.adopt(sidebar.manager)
                 if !wasWindow && manager.canWrite { reads.formUnion([.manager, .thread]) }

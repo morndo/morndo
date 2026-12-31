@@ -118,10 +118,10 @@ struct PhoneBrief: View {
                 capturePositioned = true
                 if session.captureScreen == 2 { jumpToDecisions = true }
                 if session.captureScreen == 7, let rows = workspace.brief.view?.decisions, rows.count > 1 {
-                    tabs.path = [rows[1].id]
+                    tabs.path = [.decision(rows[1].id)]
                 } else if [3, 4, 6].contains(session.captureScreen ?? 0),
                    let first = workspace.brief.view?.decisions.first {
-                    tabs.path = [first.id]
+                    tabs.path = [.decision(first.id)]
                 }
             }
         }
@@ -274,7 +274,7 @@ struct PhoneBrief: View {
             PhoneAnswerLayout {
                 if refusal == nil || row.state != .expired {
                     Button {
-                        tabs.path.append(row.id)
+                        tabs.path.append(.decision(row.id))
                     } label: {
                         PhoneOpenBriefLabel()
                     }

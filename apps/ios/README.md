@@ -1,11 +1,18 @@
 # Morndo for iPhone
 
 The iOS 26 target builds the Mac app's models, hub client, fonts and
-icons by path. The iPhone brief and decision views live in `Morndo/`.
+icons by path. The iPhone views live in `Morndo/`.
 Builds and tests run on the simulator with signing disabled.
 
 The Manager ignores the model choice, so the phone omits that menu.
-The “+” needs an upload step the phone client does not yet support.
+The phone composer takes text. Attachments can be opened in the Manager tab.
+
+Tap any row in Agents to open its page. A pending decision opens from
+the card in that conversation. Window agents show their transcript and
+keep a draft per agent and hub. The Manager switch, when available,
+shares the Manager tab's draft and sends with the agent's page as
+context. A structured session shows its heading and any pinned decision.
+Its relay conversation is available on the Mac.
 
 With XcodeGen, Node and the iOS 26.3 iPhone 17 Pro simulator installed,
 run from the repository root.
@@ -35,7 +42,7 @@ simulator. Set `MORNDO_IOS_DEVICE` to reuse a dedicated, shut-down
 device. Set `MORNDO_CALM_GATE` to run a host-specific load check before
 the scripts boot a simulator or invoke Xcode. The test script starts
 the interactive stand-in on loopback port 44271 and the plain hub
-projection on 44272. The capture script writes fourteen
+projection on 44272. The capture script writes nineteen
 images to the external directory in `$shots` and fixes both clocks.
 Images 05 through 07 use the plain hub brief, a written-answer decision,
 and a filed comparison at Options compared.
@@ -43,3 +50,6 @@ The 05-manager pair shows the design and plain threads. The third
 Manager capture focuses the field for the software keyboard.
 The 06-agents and 08-usage pairs use the design sample and the actual
 hub projections for a thin office (the files ending in -thin).
+The 07-agent capture shows a window agent with a decision. Its thin,
+keyboard, Manager and session variants use the same agent page.
+The existing 07 image still shows Options compared.

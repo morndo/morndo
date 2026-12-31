@@ -59,7 +59,7 @@ struct PhoneAgents: View {
     let decisions: [Cockpit.BriefDecision]
     let zone: TimeZone
     let now: Date
-    let open: (Cockpit.DecisionId) -> Void
+    let open: (Row) -> Void
 
     var body: some View {
         let groups = Self.sections(view, decisions: decisions)
@@ -72,14 +72,10 @@ struct PhoneAgents: View {
                 Text(group.name).phoneSerif(28, italic: true).accessibilityAddTraits(.isHeader)
                 VStack(spacing: 0) {
                     ForEach(group.rows, id: \.lane.id) { row in
-                        if let decision = row.decision {
-                            Button { open(decision) } label: { PhoneAgentRow(row: row, zone: zone, now: now) }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("agent-decision")
-                                .accessibilityHint("Opens the decision")
-                        } else {
-                            PhoneAgentRow(row: row, zone: zone, now: now)
-                        }
+                        Button { open(row) } label: { PhoneAgentRow(row: row, zone: zone, now: now) }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("agent-row-\(row.lane.id)")
+                            .accessibilityHint("Opens the agent")
                     }
                 }
             }

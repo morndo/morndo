@@ -93,7 +93,7 @@ import Testing
         #expect(after.first?.name == (state == .warn ? "Needs you" : state == .ok ? "Working" : "Quiet"))
     }
 
-    @Test func aWarningAloneIsStaticAndTheManagerIsExcluded() throws {
+    @Test func aWarningWithoutADecisionStillListsTheAgent() throws {
         var office = try thin()
         var lane = try #require(office.managerLanes.first)
         lane.state = .warn

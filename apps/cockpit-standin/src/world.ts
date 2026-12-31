@@ -78,6 +78,8 @@ const SESSION_STANDING = {
   failed: ["bad", "Failed", "The session could not start."],
 } as const satisfies Record<SessionState, readonly [LaneView["state"], string, string]>;
 
+export type PhoneAgentSeed = { lane: LaneView; thread: ThreadView };
+
 type FileResult = { lane: LaneView; receipt: Receipt; message: Message; events: Event[] };
 
 function requireRecord<T>(record: T | undefined | null, kind: string): T {
@@ -255,6 +257,7 @@ export class World {
   private readonly pulls: PullsView;
   private readonly topics = new Map<string, TopicView>();
   private readonly lanes = new Map<string, LaneView>();
+  private readonly phoneAgents = new Set<string>();
   private readonly removed = new Set<string>();
   private readonly closedLanes = new Set<string>();
   private readonly filed = new Map<string, Receipt>();
@@ -300,7 +303,7 @@ export class World {
 
   constructor(module: Module, origin = () => "https://status.example.test", newLaneId?: () => string,
     initialAt = DEMO_AT, seedDecision?: (decision: DecisionView) => DecisionView,
-    seedManager?: (view: ThreadView) => ThreadView,
+    seedManager?: (view: ThreadView) => ThreadView, phoneAgents: readonly PhoneAgentSeed[] = [],
   ) {
     this.now = initialAt;
     this.origin = origin;
@@ -351,6 +354,12 @@ export class World {
           break;
         }
       }
+    }
+    for (const { lane, thread } of phoneAgents) {
+      this.lanes.set(lane.id, structuredClone(lane));
+      this.threads.set(thread.id, structuredClone(thread));
+      this.phoneAgents.add(lane.id);
+      for (const message of thread.messages) this.messageSerial = Math.max(this.messageSerial, Number(message.id.slice(1)));
     }
     const manager = this.threads.get("manager");
     const general = this.threads.get("general");
@@ -3103,6 +3112,21 @@ export class World {
     if (actionId === "close") return this.closeLane(id, viewer);
     const lane = this.visibleLane(id, viewer);
     if (lane.topicId) this.writableTopic(lane.topicId, viewer, lane);
+    if (actionId === "stop" && this.phoneAgents.has(id)) {
+      this.requireOwner(viewer);
+      const base = requireRecord(this.lanes.get(id), "lane");
+      if (!base.acts.some(act => act.id === "stop")) throw new Problem("conflict", "This agent has already stopped.");
+      base.acts = [];
+      base.state = "parked";
+      base.stateWord = "offline";
+      if (base.session) base.session.state = "exited";
+      else {
+        const thread = requireRecord(this.threads.get(`lane:${id}`), "thread");
+        thread.sub = "This agent is offline. Try again when it reconnects.";
+      }
+      // This fixture has no session process for the transport to stop.
+      return done([{ type: "lane.changed", laneId: id }]);
+    }
     if (lane.session && (actionId === "stop" || actionId === "restart")) {
       if (!this.mayWorkLane(lane, viewer)) throw new Problem("forbidden", "This reader cannot change that work.");
       return done([], id);
@@ -3440,6 +3464,23 @@ export class World {
   private send(command: Extract<Command, { type: "message.send" }>, viewer: Actor): Effect {
     const { threadId, text } = command;
     const scope = requireRecord(threadScope(threadId), "thread");
+    if (scope.kind === "lane" && this.phoneAgents.has(scope.id)) {
+      const lane = this.visibleLane(scope.id, viewer);
+      const thread = this.writableThread(threadId, viewer);
+      if (lane.session) throw new Problem("badRequest", "This agent's conversation is on its own page.");
+      if (command.attachment || command.model) throw new Problem("badRequest", "This agent takes text only.");
+      const message = command.retryMessageId
+        ? requireRecord(thread.messages.find(item => item.id === command.retryMessageId && item.delivery?.state === "failed"), "message")
+        : this.message(viewer, text, null, { kind: "owner" });
+      message.delivery = lane.state === "parked"
+        ? { state: "failed", at: null, reason: "This agent’s node is offline.", echoId: null }
+        : { state: "arrived", at: this.now, reason: null, echoId: null };
+      if (!command.retryMessageId) thread.messages.push(message);
+      return {
+        ...done([{ type: "message.posted", threadId, message }], null, message),
+        ok: message.delivery.state === "arrived",
+      };
+    }
     const topicId = this.threadTopic(threadId);
     if (topicId && scope.kind === "topic" && (command.recipientId || this.role(topicId, viewer) === "view")) {
       if (command.stage) throw new Problem("badRequest", "A status conversation has no stage.");

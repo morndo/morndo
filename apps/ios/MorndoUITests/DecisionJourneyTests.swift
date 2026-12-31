@@ -93,12 +93,15 @@ final class DecisionJourneyTests: XCTestCase {
         XCTAssertTrue(agents.waitForExistence(timeout: 20))
         XCTAssertTrue(tab("Brief", in: app).isSelected)
         agents.tap()
-        let row = app.buttons["agent-decision"]
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "agent-row-"))
+            .matching(NSPredicate(format: "label CONTAINS %@", "Labels")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertTrue(row.label.contains("Labels"))
         XCTAssertTrue(row.label.localizedCaseInsensitiveContains("needs you"))
         XCTAssertFalse(row.label.localizedCaseInsensitiveContains("working"))
         row.tap()
+        XCTAssertTrue(app.buttons["agent-open-decision"].waitForExistence(timeout: 10))
+        app.buttons["agent-open-decision"].tap()
         XCTAssertTrue(app.buttons["decision-back"].waitForExistence(timeout: 10))
         let detail = app.descendants(matching: .any)["decision-title"]
         XCTAssertTrue(detail.waitForExistence(timeout: 10))
@@ -108,11 +111,13 @@ final class DecisionJourneyTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Factor"].exists)
         XCTAssertFalse(agents.exists)
         app.buttons["decision-back"].tap()
+        XCTAssertTrue(app.buttons["agent-back"].waitForExistence(timeout: 10))
+        app.buttons["agent-back"].tap()
         XCTAssertTrue(agents.waitForExistence(timeout: 10))
         XCTAssertTrue(agents.isSelected)
     }
 
-    @MainActor func testTabsScrollAndReturnFromALaneDecision() {
+    @MainActor func testTabsScrollAndReturnFromAnAgent() {
         continueAfterFailure = false
         let app = XCUIApplication()
         let address = ProcessInfo.processInfo.environment["MORNDO_IOS_STANDIN"] ?? "http://127.0.0.1:44271"
@@ -127,10 +132,10 @@ final class DecisionJourneyTests: XCTestCase {
             XCTAssertLessThanOrEqual(gap, 37)
         }
         agents.tap()
-        let row = app.buttons["agent-decision"].firstMatch
+        let row = app.buttons["agent-row-search-budget"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
-        let back = app.buttons["decision-back"]
+        let back = app.buttons["agent-back"]
         XCTAssertTrue(back.waitForExistence(timeout: 10))
         XCTAssertFalse(agents.exists)
         back.tap()
@@ -166,6 +171,72 @@ final class DecisionJourneyTests: XCTestCase {
             abs(first.frame.minY - top) < 2
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [returned], timeout: 4), .completed)
+    }
+
+    @MainActor func testAgentSendKeepsRosterPositionAndAnotherDraft() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let address = ProcessInfo.processInfo.environment["MORNDO_IOS_STANDIN"] ?? "http://127.0.0.1:44271"
+        app.launchArguments = ["--hub-url", address, "--clear-manager-draft"]
+        app.launch()
+        let agents = tab("Agents", in: app)
+        XCTAssertTrue(agents.waitForExistence(timeout: 20))
+        agents.tap()
+        let first = app.buttons["agent-row-search-budget"]
+        let other = app.buttons["agent-row-sequence-b"]
+        let back = app.buttons["agent-back"]
+        let draft = app.descendants(matching: .any)["agent-draft"]
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        other.tap()
+        XCTAssertTrue(draft.waitForExistence(timeout: 10))
+        draft.tap()
+        if let existing = draft.value as? String, existing != draft.placeholderValue, !existing.isEmpty {
+            draft.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count))
+        }
+        draft.typeText("Check the blue cover.")
+        back.tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+
+        // Open a row below the top of the roster and come back to that offset.
+        app.swipeUp()
+        let lower = app.buttons["agent-row-archive-12"]
+        for _ in 0..<3 where !lower.isHittable { app.swipeUp() }
+        XCTAssertTrue(lower.isHittable)
+        let offset = lower.frame.minY
+        lower.tap()
+        XCTAssertTrue(draft.waitForExistence(timeout: 10))
+        XCTAssertFalse((draft.value as? String ?? "").contains("Check the blue cover."))
+        draft.tap()
+        draft.typeText("Check the page count.")
+        app.buttons["agent-send"].tap()
+        XCTAssertTrue(app.staticTexts["Check the page count."].waitForExistence(timeout: 10))
+        back.tap()
+        XCTAssertTrue(lower.waitForExistence(timeout: 10))
+        XCTAssertEqual(lower.frame.minY, offset, accuracy: 3)
+        for _ in 0..<4 where !other.isHittable { app.swipeDown() }
+        other.tap()
+        XCTAssertTrue(draft.waitForExistence(timeout: 10))
+        XCTAssertEqual(draft.value as? String, "Check the blue cover.")
+    }
+
+    @MainActor func testAgentShowsAnOpenableFileWithAndWithoutACaption() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let address = ProcessInfo.processInfo.environment["MORNDO_IOS_STANDIN"] ?? "http://127.0.0.1:44271"
+        app.launchArguments = ["--hub-url", address]
+        app.launch()
+        let agents = tab("Agents", in: app)
+        XCTAssertTrue(agents.waitForExistence(timeout: 20))
+        agents.tap()
+        let row = app.buttons["agent-row-sequence-b"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let captioned = app.buttons["offer-notes.txt"]
+        XCTAssertTrue(captioned.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["The draft for review."].exists)
+        XCTAssertTrue(app.buttons["offer-counts.txt"].exists)
+        captioned.tap()
+        XCTAssertTrue(app.textViews["Review the yearly offer before sending."].waitForExistence(timeout: 10))
     }
 
     @MainActor func testReadAnswerTakeBackAndReturn() {

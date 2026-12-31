@@ -84,6 +84,10 @@ for screen in 2 3 4 1; do capture "$screen"; done
 capture 15 05-manager
 capture 35 05-manager-keyboard
 capture 16 06-agents
+capture 17 07-agent
+capture 37 07-agent-keyboard
+capture 47 07-agent-manager
+capture 57 07-agent-session
 capture 18 08-usage
 
 kill "$server_pid"
@@ -93,4 +97,5 @@ start_standin --plain
 for screen in 5 6 7; do capture "$screen"; done
 capture 25 05-manager-thin
 capture 26 06-agents-thin
+capture 27 07-agent-thin
 capture 28 08-usage-thin
