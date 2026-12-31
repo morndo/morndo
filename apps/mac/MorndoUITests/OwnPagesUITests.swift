@@ -1,0 +1,29 @@
+import XCTest
+
+final class OwnPagesUITests: XCTestCase {
+    override func setUp() { continueAfterFailure = false }
+
+    @MainActor func testOpensBothPagesFromTheBriefAndCopiesAnOrderCode() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let app = launchApp(gtm: gtm)
+        waitExists(app.el("brief.page"))
+        let inventory = app.links["Juniper shed inventory"].firstMatch
+        for _ in 0..<18 where !inventory.isHittable { app.el("shell.content").scroll(byDeltaX: 0, deltaY: -450) }
+        waitExists(inventory)
+        inventory.click()
+        waitExists(app.el("page.view"))
+        waitText(app.el("page.title"), contains: "Juniper shed inventory")
+        let copy = app.webViews.buttons["Copy"].firstMatch
+        waitExists(copy)
+        copy.click()
+        waitExists(app.webViews.buttons["Copied"].firstMatch, timeout: 1.4)
+
+        app.el("toolbar.back").click()
+        let hostile = app.links["hostile sample page"].firstMatch
+        for _ in 0..<18 where !hostile.isHittable { app.el("shell.content").scroll(byDeltaX: 0, deltaY: -450) }
+        waitExists(hostile)
+        hostile.click()
+        waitText(app.el("page.title"), contains: "Hostile sample page")
+        waitExists(app.webViews.staticTexts["Hostile sample page"].firstMatch)
+    }
+}
