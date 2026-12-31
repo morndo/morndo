@@ -11,7 +11,7 @@ import { readVncPassword, type DesktopTarget } from "./rfb.ts";
 export function legacyPorts(config: Config, deps: { files: Pick<Files, "register"> }): HubPorts {
   const registry = config.claudeDir ? sessionRegistry(config.claudeDir) : null;
   return {
-    tmux: localTmux(tmuxAdapter({ socket: config.tmuxSocket, session: config.tmuxSession })),
+    tmux: localTmux(tmuxAdapter({ socket: config.tmuxSocket, session: config.tmuxSession }), registry),
     terminal: terminalAdapter({ socket: config.tmuxSocket }),
     sessions: registry ? localSessions(registry) : null,
     transcripts: registry ? localTranscripts(registry) : null,

@@ -1,5 +1,5 @@
 import {
-  ManagerChat, managerThreads, managerMessageCount, laneMessageCount, MANAGER_PAGE_ENTRIES,
+  ManagerChat, managerThreads, managerMessageCount, MANAGER_PAGE_ENTRIES,
   MANAGER_PAGE_MESSAGES, SESSION_MANAGER_POINTER, isManagerThread, newConversation, SESSION_LANE_POINTER, type ChatLane,
 } from "../application/manager-chat.ts";
 // HTTP + WebSocket adapter. Translates requests into application-service calls; holds no domain rules itself.
@@ -1977,19 +1977,26 @@ export function startHttp(p: {
   const forget = (id: string, open: OpenLane) => {
     clearTimeout(open.timer);
     open.chat.stop();
-    if (open.worker !== windowManager()) observation.dropThreadPage(open.worker);
+    if (open.opened && open.worker !== windowManager()) observation.dropThreadPage(open.worker);
     openLanes.delete(id);
   };
   const activeLane = (id: string) => {
     const open = openLanes.get(id);
-    if (!open || clock() < open.expires) return open;
+    if (!open || (open.opened && clock() < open.expires)) return open;
+    // A waiting receipt uses the existing transcript listener, never a kept page or a feed lease.
+    if (open.opened) {
+      open.opened = false;
+      if (open.worker !== windowManager()) observation.dropThreadPage(open.worker);
+    }
+    if (open.chat.waitingForEcho) return open;
     forget(id, open);
     return undefined;
   };
   const laneChat = (id: string, entry: NonNullable<ReturnType<typeof threadLane>>, reading: boolean) => {
     const worker = entry.id;
-    const place = { id: id.slice(5), name: entry.name, session: observation.session(worker)?.sessionId ?? null };
     let open = activeLane(id);
+    const session = observation.session(worker)?.sessionId ?? (entry.offline ? open?.place.session : null) ?? null;
+    const place = { id: id.slice(5), name: entry.name, session };
     if (open && (open.place.name !== place.name || open.place.session !== place.session)) {
       if (!reading) return newConversation();
       forget(id, open);
@@ -2000,14 +2007,19 @@ export function startHttp(p: {
       lane: place, store: p.store, queue: null, now: clock,
       changed: () => { if (activeLane(id)?.opened) threadsChanged(id); },
       attachmentURL: fileId => `${config.origin}/api/files/${encodeURIComponent(fileId)}`,
-      sendToManager: (caller, text, key, uploads, receipt) =>
-        steering.send(caller, worker, text, key, uploads, undefined, place.name, undefined, false, undefined, receipt),
+      sendToManager: async (caller, text, key, uploads, receipt) => {
+        const current = threadLane(id);
+        if (!current || current.offline) return { ok: false, problem: "node_offline" };
+        if (observation.conflicted(worker)) return { ok: false, problem: "lane_conflict" };
+        if (!place.session) return { ok: false, problem: "session_changed" };
+        return steering.send(caller, worker, text, key, uploads, undefined, place.name, undefined, false, undefined, receipt, place.session);
+      },
     });
     if (open) clearTimeout(open.timer);
     const ttl = 10 * 60_000;
     const timer = setTimeout(() => {
       const current = openLanes.get(id);
-      if (current?.timer === timer) forget(id, current);
+      if (current?.timer === timer) activeLane(id);
     }, ttl).unref();
     openLanes.set(id, { worker, place, chat, opened: reading, expires: clock() + ttl, timer });
     return chat;
@@ -2020,11 +2032,13 @@ export function startHttp(p: {
     const manager = namedManager();
     const worker = lane ? lane.id : windowManager();
     const session = worker ? observation.session(worker)?.sessionId ?? null : null;
-    const sub = lane ? null : manager ? "Your chief of staff. It knows every topic and every lane." : "The Manager is not running.";
+    const managerSub = manager ? "Your chief of staff. It knows every topic and every lane." : "The Manager is not running.";
+    const laneSub = lane?.offline ? "This agent is offline. Try again when it reconnects." : null;
+    const sub = lane ? laneSub : managerSub;
     const count = Math.min(limit ?? MANAGER_PAGE_MESSAGES, MANAGER_PAGE_MESSAGES);
     if (lane && parseSessionLaneId(lane.id)) return cursor === null ? chat.view(id, [], SESSION_LANE_POINTER, null, false) : null;
     if (!worker || !session) {
-      if (lane) return cursor === null ? chat.view(id, [], null, null, true, count) : null;
+      if (lane) return cursor === null ? chat.view(id, [], sub, null, true, count) : null;
       if (cursor !== null) return null;
       const sessionManager = manager && parseSessionLaneId(manager.id);
       if (sessionManager && id === "general") return chat.view(id, [], SESSION_MANAGER_POINTER, null, false);
@@ -2032,10 +2046,9 @@ export function startHttp(p: {
     }
     const conversation = lane ? id : worker;
     const encode = (before: string | undefined) => before ? Buffer.from(JSON.stringify([conversation, session, before])).toString("base64url") : null;
-    const weight = lane ? laneMessageCount : managerMessageCount;
     let page: Awaited<ReturnType<ObservationService["managerTail"]>>;
     if (cursor === null) {
-      page = await observation.managerTail(worker, MANAGER_PAGE_ENTRIES, MANAGER_PAGE_MESSAGES, weight);
+      page = await observation.managerTail(worker, MANAGER_PAGE_ENTRIES, MANAGER_PAGE_MESSAGES, managerMessageCount);
       if (observation.session(worker)?.sessionId !== session) return readThread(id, null, limit);
     } else {
       try {
@@ -2050,7 +2063,7 @@ export function startHttp(p: {
     let done = page.done;
     const emptyAnchor = page.before;
     let earlierBudget = MANAGER_PAGE_ENTRIES - entries.length;
-    let words = entries.reduce((sum, entry) => sum + weight(entry), 0);
+    let words = entries.reduce((sum, entry) => sum + managerMessageCount(entry), 0);
     while (cursor !== null && !done && words <= count && earlierBudget > 0) {
       const before = entries[0]?.id ?? emptyAnchor;
       if (!before) break;
@@ -2058,7 +2071,7 @@ export function startHttp(p: {
       if (older.missing || !older.messages.length) break;
       entries = [...older.messages, ...entries];
       done = older.done;
-      words += older.messages.reduce((sum, entry) => sum + weight(entry), 0);
+      words += older.messages.reduce((sum, entry) => sum + managerMessageCount(entry), 0);
       earlierBudget -= older.messages.length;
     }
     if (lane && (observation.session(worker)?.sessionId !== session || threadLane(id)?.name !== lane.name)) return null;
@@ -2067,7 +2080,7 @@ export function startHttp(p: {
     let shown = 0;
     while (first > 0) {
       const entry = entries[first - 1]!;
-      const wordsInEntry = weight(entry);
+      const wordsInEntry = managerMessageCount(entry);
       if (shown + wordsInEntry > count - reserve && first < entries.length) break;
       shown += wordsInEntry;
       first--;
@@ -2226,12 +2239,16 @@ export function startHttp(p: {
     apiKeys: config.fleetSocket ? apiKeyFleet(new FleetClient(config.fleetSocket), principalSigner(identity)) : null,
     comments, feed: cockpitFeed, prefs: cockpitPrefs, work, rights, access: topicAccess,
     escalations, decisionLater, managerChat,
-    laneChat: async id => {
+    laneChat: async (command, key) => {
+      const id = command.threadId;
+      const previous = (openLanes.get(id)?.chat ?? managerChat).replayLane(command, key);
+      if (previous) return previous;
       const entry = threadLane(id);
-      if (!entry || entry.offline || observation.conflicted(entry.id) || parseSessionLaneId(entry.id)) return null;
+      if (!entry || parseSessionLaneId(entry.id)) return null;
+      if (entry.offline || observation.conflicted(entry.id)) return laneChat(id, entry, false);
       const session = await observation.currentSession(entry.id);
       const current = threadLane(id);
-      if (!current || current.name !== entry.name || session !== (observation.session(entry.id)?.sessionId ?? null)) return newConversation();
+      if (!session || !current || current.name !== entry.name || session !== observation.session(entry.id)?.sessionId) return newConversation();
       return laneChat(id, current, false);
     },
     laneAvailabilityChanged: () => accountsChanged(),
@@ -2337,12 +2354,13 @@ export function startHttp(p: {
       } else {
         const thread = "lane:" + cockpitLaneId(id);
         const open = activeLane(thread);
-        if (open?.opened) {
+        if (open) {
           if (open.place.session === observation.session(id)?.sessionId && open.place.name === observation.nameOf(id)) {
             open.chat.observe(messages);
+            if (!open.opened && !open.chat.waitingForEcho) forget(thread, open);
           }
           // A replacement session needs a refresh too, but cannot settle the previous one's receipts.
-          threadsChanged(thread);
+          if (open.opened) threadsChanged(thread);
         }
       }
       const lane = observation.snapshot().workers.find(worker => worker.id === id);

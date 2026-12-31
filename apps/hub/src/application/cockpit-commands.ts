@@ -126,7 +126,7 @@ export type CockpitCommandsOptions = {
   escalations?: Pick<EscalationService, "board" | "answer" | "takeBack"> & Partial<Pick<EscalationService, "poll">>;
   decisionLater?: DecisionLater;
   managerChat?: Pick<ManagerChat, "send">;
-  laneChat?: (threadId: string) => Promise<ManagerChat | Answer | null>;
+  laneChat?: (command: Extract<Command, { type: "message.send" }>, key: string | null) => Promise<ManagerChat | Answer | null>;
   signin?: SignInService | null;
   /** Null when the hub has no fleet: an API-key command is then reported as not having reached a node. */
   apiKeys?: ApiKeyFleet | null;
@@ -204,7 +204,7 @@ export class CockpitCommands {
       if (command.recipientId != null || command.stage != null) return problem(400, "badRequest", manager ? "This thread sends to the Manager." : "This thread sends to one agent.");
       const end = this.#o.begin({ kind: "cockpit", id: type });
       try {
-        const chat = manager ? this.#o.managerChat : await this.#o.laneChat?.(command.threadId);
+        const chat = manager ? this.#o.managerChat : await this.#o.laneChat?.(command, key);
         if (!chat) return problem(400, "badRequest", "This thread cannot receive messages.");
         if ("status" in chat) return chat;
         return await chat.send(caller, command, key);

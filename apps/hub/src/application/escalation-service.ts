@@ -52,7 +52,7 @@ export type Board = { items: EscalationView[]; ledger: { configured: boolean; ok
 // `message`: the refusal in the person's words, when the hub has some for it.
 export type AnswerResult =
   | { ok: true; item: EscalationView | null; duplicate?: true; at?: number }
-  | { ok: false; problem: AnswerRefusal | SendProblem | SendRefused | "node_offline" | "lane_conflict" | "step_up" | "in_progress" | "too_long" | "changed" | "uncertain" | "answer_in_doubt" | "not_delivered"; item: EscalationView | null; rpcCode?: number; message?: string };
+  | { ok: false; problem: AnswerRefusal | SendProblem | "session_changed" | SendRefused | "node_offline" | "lane_conflict" | "step_up" | "in_progress" | "too_long" | "changed" | "uncertain" | "answer_in_doubt" | "not_delivered"; item: EscalationView | null; rpcCode?: number; message?: string };
 export type TakeBackResult =
   | { ok: true }
   | { ok: false; problem: TakeBackRefusal | "step_up" | "in_progress" | "changed" | "not_withdrawn" | "not_told" | "in_doubt"; message: string };

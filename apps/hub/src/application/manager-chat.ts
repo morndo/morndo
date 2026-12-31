@@ -23,12 +23,13 @@ type Send = Extract<Command, { type: "message.send" }>;
 type Delivery = ManagerChatDelivery & { state: "waiting" | "arrived" | "failed" | "uncertain" };
 type Row = {
   lane?: ChatLane;
+  sessionChanged?: boolean;
   id: string; receipt: string; endpoint: string; request: string; text: string; uploads: string[];
   at: number; attemptedAt: number; confirmedAt?: number; delivery: Delivery;
 };
 const MANAGER = "manager.chat.";
 const LANE = "lane.chat.";
-const messagePrefix = (lane?: ChatLane) => lane ? LANE + "message." + lane.id + "." : MANAGER + "message.";
+const messagePrefix = (lane?: Pick<ChatLane, "id">) => lane ? LANE + "message." + lane.id + "." : MANAGER + "message.";
 const ECHO_WAIT_MS = 60_000;
 const CONFIRMED_WAIT_MS = 15 * ECHO_WAIT_MS;
 export const MANAGER_PAGE_MESSAGES = 50;
@@ -41,6 +42,7 @@ const wireId = (id: string) => "m" + BigInt("0x" + createHash("sha256").update(i
 const waiting: Delivery = { state: "waiting", at: null, reason: null, echoId: null };
 const uncertain: Delivery = { ...waiting, state: "uncertain" };
 const failed = (reason: string): Delivery => ({ ...waiting, state: "failed", reason });
+const SESSION_CHANGED = "This agent has started a new conversation. Read it before you send.";
 const reasons: Readonly<Record<string, string>> = {
   no_pane: "The Manager has no window for this message.",
   draft_present: "There is a draft in the Manager’s window.",
@@ -61,18 +63,11 @@ const reasons: Readonly<Record<string, string>> = {
 const slashCommand = /^\/[\p{L}\p{N}_:-]+(?:\s|$)/u;
 const noteKind = (entry: ObservedMessage) => managerChatSource(entry)?.kind
   ?? (entry.author.kind === "system" || entry.author.kind === "peer" || entry.kind === "activity" ? entry.kind : null);
-// The terminal reader derives questions from tool inputs and files from tool results.
-// A lane shows the call alone. File sends already have an activity entry for the tool.
-function laneEntries(entry: ObservedMessage): ObservedMessage[] {
-  if (entry.kind === "file") return [];
-  if (entry.kind !== "question") return [entry];
-  return [{ id: entry.id, at: entry.at, author: entry.author, kind: "activity", text: "AskUserQuestion" }];
-}
-
 export const managerMessageCount = (entry: ObservedMessage) =>
   noteKind(entry) ? 0 : entry.kind === "file" ? entry.attachments?.length ?? 0 : 1;
-export const laneMessageCount = (entry: ObservedMessage) => entry.kind === "question" || entry.kind === "file" ? 0 : managerMessageCount(entry);
 function reasonOf(problem: string, lane?: ChatLane) {
+  if (problem === "session_changed") return SESSION_CHANGED;
+  if (lane && problem === "lane_conflict") return "Two windows have this agent’s name. Resolve the conflict before you try again.";
   const reason = reasons[problem] ?? "The Manager could not receive the message.";
   return lane ? reason.replace("Manager", "agent") : reason;
 }
@@ -89,7 +84,7 @@ const response = (row: Row): Answer => ({
 const refuse = (status: 400 | 403 | 409, code: "badRequest" | "step_up_required" | "idempotencyKeyReused", words: string): Answer =>
   ({ status, body: cockpitProblem(status, code, words) });
 
-export const newConversation = () => refuse(400, "badRequest", "This agent has started a new conversation. Read it before you send.");
+export const newConversation = () => refuse(400, "badRequest", SESSION_CHANGED);
 
 type ManagerChatOptions = {
   lane?: ChatLane;
@@ -127,14 +122,19 @@ export class ManagerChat {
     this.#stopped = true;
   }
 
-  async send(caller: PersonSession, command: Send, key: string | null): Promise<Answer> {
-    if (!key) return refuse(400, "badRequest", "This message needs an Idempotency-Key.");
+  get waitingForEcho() { return this.#echoTimers.size > 0 || this.#running.size > 0; }
+
+  /** Repeating a key asks for delivery status, even after the original window goes away. */
+  replayLane(command: Send, key: string | null) {
+    return key ? this.#replay(command, key, LANE) : null;
+  }
+
+  #replay(command: Send, key: string, prefix: string): Answer | Promise<Answer> | null {
     const body = command as Record<string, unknown>;
-    const lane = this.#o.lane;
-    const index = requestKey(key, this.#indexes);
+    const index = requestKey(key, prefix);
     const previous = this.#o.store.setting<{ id: string; fingerprint: string; receipt: string }>(index);
     // The device request key is shared by all windows. A replay must resolve to the original destination.
-    const other = requestKey(key, lane ? MANAGER : LANE);
+    const other = requestKey(key, prefix === MANAGER ? LANE : MANAGER);
     const reused = previous
       ? this.#commands.compare(previous, body) !== "same"
       : this.#o.store.setting(other) !== null;
@@ -144,15 +144,28 @@ export class ManagerChat {
     if (previous) {
       const running = this.#running.get(previous.receipt);
       if (running) return running;
-      const row = this.#read(previous.id);
-      if (lane && !row) return newConversation();
+      const row = prefix === LANE
+        ? readRow(this.#o.store, messagePrefix({ id: command.threadId.slice(5) }) + previous.id)
+        : this.#read(previous.id);
       if (!row || row.receipt !== previous.receipt) {
         return refuse(409, "idempotencyKeyReused", "This message has since been tried again.");
       }
-      return response(this.#current(row));
+      return row.sessionChanged ? newConversation() : response(this.#current(row));
     }
+    return null;
+  }
+
+  async send(caller: PersonSession, command: Send, key: string | null): Promise<Answer> {
+    if (!key) return refuse(400, "badRequest", "This message needs an Idempotency-Key.");
+    const body = command as Record<string, unknown>;
+    const lane = this.#o.lane;
+    const index = requestKey(key, this.#indexes);
+    // Two sends can pass the roster check together. Check the index again in the turn that seals the row.
+    const replay = this.#replay(command, key, this.#indexes);
+    if (replay) return replay;
     const retry = command.retryMessageId ? this.#read(command.retryMessageId) : null;
-    if (lane && command.retryMessageId && !retry) return newConversation();
+    if (lane && command.retryMessageId && (!retry || retry.sessionChanged)) return newConversation();
+
     if (command.retryMessageId && (!retry || this.#current(retry).delivery.state !== "failed" || this.#running.has(retry.receipt))) {
       return refuse(400, "badRequest", "Only a message that could not be sent can be tried again.");
     }
@@ -178,7 +191,10 @@ export class ManagerChat {
     this.#running.set(receipt, running);
     this.#o.changed();
     try { return await running; }
-    finally { this.#running.delete(receipt); }
+    finally {
+      this.#running.delete(receipt);
+      if (this.#o.lane && !this.waitingForEcho) this.#o.changed();
+    }
   }
 
   async #deliver(row: Row, caller: PersonSession): Promise<Answer> {
@@ -194,12 +210,18 @@ export class ManagerChat {
         ? uncertain : failed(reasonOf(result.problem, row.lane));
     }
     const confirmedAt = "at" in result && !result.delivery ? result.at : current.confirmedAt;
-    const saved: Row = { ...current, delivery, ...(confirmedAt === undefined ? {} : { confirmedAt }) };
+    const saved: Row = {
+      ...current, delivery,
+      ...(!result.ok && result.problem === "session_changed" ? { sessionChanged: true } : {}),
+      ...(confirmedAt === undefined ? {} : { confirmedAt }),
+    };
     this.#write(saved);
     this.#awaitEcho(saved);
     this.#o.changed();
     if (!result.ok && result.problem === "step_up") return refuse(403, "step_up_required", "This command needs a fresh passkey.");
-    return response(saved);
+    // A changed target requires a fresh read. Keep the refusal for replays while the
+    // composer keeps the draft and the page offers no retry into a different session.
+    return saved.sessionChanged ? newConversation() : response(saved);
   }
 
   observe(messages: readonly ObservedMessage[]) {
@@ -252,7 +274,7 @@ export class ManagerChat {
 
   #current(row: Row, event?: QueueChange["view"]): Row {
     if (row.delivery.state === "arrived" || row.delivery.state === "failed") return row;
-    const queued = this.#o.queue?.byRequest(row.endpoint, row.request);
+    const queued = row.lane ? null : this.#o.queue?.byRequest(row.endpoint, row.request);
     const view = event ?? (queued && this.#o.queue?.view(queued.deliveryId));
     const submission = this.#o.store.send(`${row.endpoint}:${row.request}`);
     const confirmedAt = row.confirmedAt ?? (submission?.state === "done" ? submission.typedAt ?? submission.at : undefined)
@@ -272,7 +294,7 @@ export class ManagerChat {
 
   #echoDeadline(row: Row): number | null {
     if (row.confirmedAt !== undefined) return row.confirmedAt + CONFIRMED_WAIT_MS;
-    const queued = this.#o.queue?.byRequest(row.endpoint, row.request);
+    const queued = row.lane ? null : this.#o.queue?.byRequest(row.endpoint, row.request);
     return queued ? null : row.attemptedAt + ECHO_WAIT_MS;
   }
 
@@ -293,12 +315,12 @@ export class ManagerChat {
       .all(this.#prefix + "*") as { key: string }[];
     return recent.reverse().flatMap(({ key }) => {
       const row = this.#read(key.slice(this.#prefix.length));
-      return row ? [row] : [];
+      return row && !row.sessionChanged ? [row] : [];
     });
   }
 
   #write(row: Row) {
-    const key = this.#prefix + row.id;
+    const key = messagePrefix(row.lane) + row.id;
     this.#o.store.saveSetting(key, this.#o.store.seals.seal(JSON.stringify(row), seal(key)));
   }
 
@@ -318,15 +340,6 @@ export class ManagerChat {
     // At most the same number of send rows as recent transcript entries. Older matched rows travel with their echo.
     const recent = includeSends ? this.#recent() : [];
     const rows = new Map<string, Row>();
-    if (this.#o.lane) {
-      // A pasted receipt from another conversation must not reproduce its owner's send here.
-      entries = entries.flatMap(laneEntries).filter(entry => {
-        const receipt = managerChatSource(entry)?.receipt;
-        if (!receipt) return true;
-        const id = this.#o.store.setting<string>(receiptKey(receipt, this.#indexes));
-        return !id || this.#read(id)?.receipt === receipt;
-      });
-    }
     for (const entry of entries) {
       const receipt = managerChatSource(entry)?.receipt;
       const row = receipt && this.#join(receipt, entry.id, entry.at);
