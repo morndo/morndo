@@ -12,7 +12,6 @@ struct ChatDraftAttempt: Codable, Equatable {
     let key: String
     let page: Cockpit.TargetInput
     let retryMessageId: Cockpit.MessageId?
-    var uncertainMessageId: Cockpit.MessageId? = nil
 }
 
 @MainActor @Observable
@@ -117,23 +116,6 @@ final class ChatModel {
         onDraftAttemptChange?()
     }
 
-    private func keepUncertainDraftAttempt(_ attempt: ChatDraftAttempt?, message: Cockpit.Message?) -> Bool {
-        guard var attempt, let message, message.delivery?.state == "uncertain" else { return false }
-        if draftAttempt == attempt, attempt.uncertainMessageId != message.id {
-            attempt.uncertainMessageId = message.id
-            draftAttempt = attempt
-            onDraftAttemptChange?()
-        }
-        return true
-    }
-
-    private func confirmDraftAttempt(in messages: [Cockpit.Message]) {
-        guard let attempt = draftAttempt, let id = attempt.uncertainMessageId,
-              messages.contains(where: { $0.id == id && $0.delivery?.state == "arrived" }) else { return }
-        if draft.trimmingCharacters(in: .whitespacesAndNewlines) == attempt.text { draft = "" }
-        finishDraftAttempt(attempt)
-    }
-
     private static func refusedDraftAttempt(_ error: any Error) -> Bool {
         switch error as? HubFailure {
         case .stepUp: return true
@@ -231,7 +213,6 @@ final class ChatModel {
                     }
                 }
                 keep(loaded, earlier: false, replacing: replacesHistory)
-                confirmDraftAttempt(in: loaded.messages)
                 readFailure = nil
             }
         } catch {
@@ -417,7 +398,6 @@ final class ChatModel {
             let result = try await hub.send(.messageSend(command), key: key)
             if self.place == place { rememberSessionSend(result?.message, session: managerSession) }
             retryKeys[message.id] = nil
-            if keepUncertainDraftAttempt(attempt, message: result?.message) { return false }
             accepted = result?.message?.delivery?.state != "failed"
             if accepted {
                 if failedReceipt?.id == message.id { failedReceipt = nil }
@@ -552,7 +532,6 @@ final class ChatModel {
                     rememberSessionSend(result?.message, session: managerSession)
                 }
                 sendAttempts[place.threadId] = nil
-                if keepUncertainDraftAttempt(draftAttempt, message: result?.message) { return false }
                 // A failed receipt is still a successful HTTP response. The phone
                 // keeps its single draft available for a retry from either tab.
                 if keepFailedDraft, let row = result?.message, row.delivery?.state == "failed" {

@@ -196,7 +196,7 @@ final class PhoneChat {
         } else {
             flushDraft()
         }
-        if accepted || chat.failedReceipt != nil || chat.draftAttempt?.uncertainMessageId != nil || needsNewRead {
+        if accepted || chat.failedReceipt != nil || needsNewRead {
             await refresh(.thread)
         }
         return accepted
@@ -209,7 +209,7 @@ final class PhoneChat {
         defer { posting = false }
         let accepted = await chat.retryReporting(row, source: source?.chatPlace.page, deferRefusalRead: isAgent)
         guard accepted else {
-            if isAgent || chat.draftAttempt?.uncertainMessageId != nil { await refresh(.thread) }
+            if isAgent { await refresh(.thread) }
             flushDraft()
             return false
         }
