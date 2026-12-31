@@ -366,3 +366,128 @@ fn a_new_question_rejects_an_approval_from_before_restart() {
         "approval"
     );
 }
+
+fn small() -> morndo_relay::Settings {
+    morndo_relay::Settings {
+        database_bytes: 128 * 1024,
+        ..settings()
+    }
+}
+
+#[test]
+fn serving_starts_on_a_full_database_and_can_stop_and_prune() {
+    let t = Talk::with(small(), true);
+    let path = t.dir.path().join("relay");
+    let last = fill_audit(&path);
+    let restarted = Relay::open(
+        &path,
+        small(),
+        signer(1).verifying_key(),
+        signer(2).verifying_key(),
+        Hooks::new(
+            || AM + 91 * 86400,
+            |bytes| {
+                bytes.fill(75);
+                Ok(())
+            },
+            |_| {},
+        ),
+    )
+    .expect("serve must open at the page limit");
+    let page = restarted.read(&read(last, restarted.now())).unwrap();
+    assert_eq!(page["recall"], last + 1);
+    restarted.stop(&stop(2, restarted.now())).unwrap();
+    let page = restarted.read(&read(last, restarted.now())).unwrap();
+    assert_eq!(
+        page["recall"],
+        last + 1,
+        "Stop overwrites the reserved row, not the recall number"
+    );
+    assert_eq!(latest(&page)["event"], "stopped");
+    assert!(recalls(&page).is_empty());
+    restarted.maintain().expect("prune at the page limit");
+}
+
+#[test]
+fn a_full_database_accepts_the_first_lease_after_a_gap() {
+    let t = Talk::with(small(), true);
+    let path = t.dir.path().join("relay");
+    let previous = t.rows()["highest"].as_i64().unwrap();
+    let last = fill_audit(&path);
+    t.time.store(AM + 601, SeqCst);
+    let grant = t
+        .relay
+        .lease(&lease(1, 0, t.now(), 120))
+        .expect("lease after gap must work at the page limit");
+    assert_eq!(grant["recall"], last + 1);
+    assert_eq!(
+        latest(&t.relay.read(&read(last, t.now())).unwrap())["reason"],
+        "gap"
+    );
+    t.relay.stop(&stop(2, t.now())).unwrap();
+    remove_audit_fill(&path, previous, last);
+    t.relay.maintain().unwrap();
+    assert_eq!(
+        t.relay.read(&read(last, t.now())).unwrap()["recall"],
+        last + 1
+    );
+}
+
+fn repeat_after_recall(confirm: bool) {
+    let t = queued();
+    let receipt = send(&t, &original()).unwrap();
+    let fetched = t.relay.fetch(&t.grok).unwrap();
+    if confirm {
+        t.relay
+            .ack(
+                &t.grok,
+                fetched["message"]["delivery"].as_str().unwrap(),
+                false,
+            )
+            .unwrap();
+    }
+    t.advance(601);
+    assert_eq!(
+        send(&t, &original()).expect("a question Grok already had keeps its receipt"),
+        receipt
+    );
+}
+
+#[test]
+fn a_lent_question_accepts_its_original_retry_after_recall() {
+    repeat_after_recall(false);
+}
+
+#[test]
+fn a_confirmed_question_accepts_its_original_retry_after_recall() {
+    repeat_after_recall(true);
+}
+
+#[test]
+fn a_hub_gap_wish_fences_delivery_and_repeated_leases_make_one_recall() {
+    let t = queued();
+    let seen = t.rows();
+    let number = latest(&seen)["row"].as_i64().unwrap();
+    let mark = latest(&seen)["mark"].as_str().unwrap();
+    let now = t.now();
+    let lease = lease_with_mark(1, number, mark, now, 120);
+    let wished = signed(
+        lease
+            .document
+            .replace("issued=", "recall=0\ngap=1\nissued="),
+        1,
+    );
+    let result = t
+        .relay
+        .lease(&wished)
+        .expect("Relay accepts the signed gap wish");
+    let recall = result["recall"].as_i64().unwrap();
+    assert!(
+        recall > number,
+        "a hub gap wish fences an otherwise live lease"
+    );
+    assert_eq!(t.relay.fetch(&t.grok).unwrap()["message"], Value::Null);
+    assert_eq!(t.relay.lease(&wished).unwrap()["recall"], recall);
+    assert_eq!(recalls(&t.rows()).len(), 1);
+    assert_eq!(latest(&t.rows())["reason"], "gap");
+}

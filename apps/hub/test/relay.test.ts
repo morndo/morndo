@@ -1336,3 +1336,110 @@ test("the local outage clock starts when the hub confirms the lease", async () =
   advance(5);
   expect(relay.status(talk).state).toBe("waiting");
 });
+
+test.each([605, 640, 660])("a lost lease reply leaves a durable gap request at %s seconds", async (elapsed) => {
+  const { relay, open, advance, peer } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+
+  advance(60);
+  peer.reply.mockResolvedValueOnce({ ...peer.page, after_mark: mark(1), rows: [] })
+    .mockRejectedValueOnce(new Error("lease reply lost"));
+  await relay.tick();
+  advance(elapsed - 60);
+  const reopened = open();
+  expect(reopened.status(talk).state).toBe("waiting");
+  await reopened.tick();
+  expect(peer.reply.mock.calls.filter(([op]) => op === "lease").at(-1)?.[1]).toMatchObject({ recall: "0", gap: "1" });
+  expect(reopened.view().talks[0]!.pending).toMatchObject({ checking: true });
+  expect(() => reopened.tap(pageTap(reopened))).toThrow();
+});
+
+test("dropping a recalled question requests a lease fence even after hub restart", async () => {
+  const { relay, open, peer, advance } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+  const recall = addRecall(peer, "restart");
+  await relay.tick();
+  relay.tap({ ...pageTap(relay), action: "drop" });
+  advance(60);
+  await open().tick();
+  expect(peer.reply.mock.calls.filter(([op]) => op === "lease").at(-1)?.[1]).toMatchObject({
+    recall: String(recall), gap: "1",
+  });
+});
+
+test("a late fetched row explains what happened to a dropped question", async () => {
+  const { relay, peer } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+  const m = question(free, 1);
+  peer.page.rows.push({ ...row, row: 2, mark: mark(2), id: talk + "/question", kind: "question", from: "asker", body: m.body, hash: m.hash });
+  peer.page.highest = 2;
+  addRecall(peer, "restart");
+  await relay.tick();
+  relay.tap({ ...pageTap(relay), action: "drop" });
+  peer.page.rows.push({ event: "fetched", row: 4, mark: mark(4), time: now, id: talk + "/question", by: "grok" });
+  peer.page.highest = 4;
+  await relay.tick();
+  expect(relay.view().talks[0]).toMatchObject({ question: { fetched: now }, fetchedAfterDrop: true });
+});
+
+test("the read receipt carries a recall whose row was overwritten", async () => {
+  const { relay, peer } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+  peer.page.highest = 3;
+  peer.reply.mockResolvedValueOnce({
+    ...peer.page, after_mark: mark(1), recall: 2, recall_reason: "gap",
+    rows: [{ row: 3, mark: mark(3), time: now, event: "key", agent: "grok", serial: 3 }],
+  });
+  await relay.tick();
+  expect(relay.view()).toMatchObject({ recall: 2, talks: [{ pending: { state: "waiting", reason: "gap" } }] });
+});
+
+test.each(["revoked", "passkey expired"])("a tap signs nothing when the session is %s during the read", async (failure) => {
+  const { relay, peer, owner, cookie, advance } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  if (failure === "passkey expired") {
+    advance(599);
+    await relay.tick();
+  }
+  const started = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<unknown>();
+  peer.reply.mockImplementationOnce(() => {
+    started.resolve();
+    return response.promise;
+  });
+  const result = owner("tap", pageTap(relay));
+  await started.promise;
+  if (failure === "revoked") hub.access.revoke(hub.access.authenticate(cookie, false)!.endpoint.id);
+  else advance(2);
+  response.resolve({ ...peer.page, after_mark: mark(1), rows: [] });
+  expect((await result).status).toBe(failure === "revoked" ? 401 : 403);
+  expect(relay.status(talk)).not.toHaveProperty("approval");
+});
+
+test("a slow Relay read refuses the tap without waiting for the poll to finish", async () => {
+  const { relay, peer, owner } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  const response = Promise.withResolvers<unknown>();
+  peer.reply.mockReturnValueOnce(response.promise);
+  const tap = owner("tap", pageTap(relay));
+  const deadline = AbortSignal.timeout(3500);
+  const result = await Promise.race([
+    tap,
+    new Promise<null>((resolve) => deadline.addEventListener("abort", () => resolve(null), { once: true })),
+  ]);
+  response.resolve({ ...peer.page, after_mark: mark(1), rows: [] });
+  await tap;
+  expect(result?.status, "the owner request must finish while the read is still pending").toBe(503);
+  expect(await result?.json()).toEqual({ error: "relay_unreachable" });
+  expect(relay.status(talk)).not.toHaveProperty("approval");
+});
