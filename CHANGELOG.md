@@ -1,5 +1,52 @@
 # Changelog
 
+## [0.11.0](https://github.com/morndo/morndo/compare/v0.10.0...v0.11.0) (2026-12-31)
+
+
+### Features
+
+* **board:** show lanes what their account has left ([#330](https://github.com/morndo/morndo/issues/330)) ([1b88d5e](https://github.com/morndo/morndo/commit/1b88d5ebef956949c95ea192883f6c981e78f450))
+* **briefs:** say who checked a number and where ([#338](https://github.com/morndo/morndo/issues/338)) ([cd3bbda](https://github.com/morndo/morndo/commit/cd3bbda9ff0800e72fe29d991cab8cbf0e09d948))
+* **briefs:** show earlier answers before asking again ([#335](https://github.com/morndo/morndo/issues/335)) ([11ffba5](https://github.com/morndo/morndo/commit/11ffba5b857315ed96d925d466259234bd8abbca))
+* **brief:** write the brief at fixed times ([#323](https://github.com/morndo/morndo/issues/323)) ([3dc82a2](https://github.com/morndo/morndo/commit/3dc82a21b8cc7f3f4537886cfdb0f3ae2932cb24))
+* **chat:** write to the Manager and see that it arrived ([#325](https://github.com/morndo/morndo/issues/325)) ([5305acc](https://github.com/morndo/morndo/commit/5305acce92d8f2438facd07c1334ac56b759321b))
+* **cockpit:** list the changes agents made with keryx ([#341](https://github.com/morndo/morndo/issues/341)) ([9ff5ae0](https://github.com/morndo/morndo/commit/9ff5ae0478671f83fe343efdd35b8ad4a029ba57))
+* **cockpit:** show a number under Today and After ([#347](https://github.com/morndo/morndo/issues/347)) ([1e6be01](https://github.com/morndo/morndo/commit/1e6be01cd2bd66478350d5df1312a99636e1272f))
+* **decisions:** add tasks for the owner and a timed Later ([#322](https://github.com/morndo/morndo/issues/322)) ([be0e7c7](https://github.com/morndo/morndo/commit/be0e7c780fda48adbb9a5557241f2cf735adf116))
+* **decisions:** choose any option, ask back and take it back ([#318](https://github.com/morndo/morndo/issues/318)) ([7b6b649](https://github.com/morndo/morndo/commit/7b6b64961ffdfdd4765e3953a83ccb962c8e8d79))
+* **decisions:** show the whole case, examples and pictures ([#321](https://github.com/morndo/morndo/issues/321)) ([fbecf2b](https://github.com/morndo/morndo/commit/fbecf2bfc0938b83f59786c7b922dd720377bed9))
+* **hub:** let the owner chat with one agent in a window ([#352](https://github.com/morndo/morndo/issues/352)) ([7c37573](https://github.com/morndo/morndo/commit/7c3757364e70a2b501ad75137822f253c878f2b2))
+* **hub:** let the owner control talks between two agents ([#345](https://github.com/morndo/morndo/issues/345)) ([c94c51d](https://github.com/morndo/morndo/commit/c94c51df428febdb95ac2f407b9ddaaa2fd53745))
+* **ios:** bring the brief, chat, agents and usage to the iPhone ([#350](https://github.com/morndo/morndo/issues/350)) ([7a90121](https://github.com/morndo/morndo/commit/7a90121d4b2bca87c375f5d6e0d15b7921801463))
+* **ios:** read and write to one agent on the iPhone ([#355](https://github.com/morndo/morndo/issues/355)) ([bd4c491](https://github.com/morndo/morndo/commit/bd4c491cbbb2ec40b627305149e3dc27a99808b9))
+* **lanes:** show a tmux lane's plan, checks and review ([#336](https://github.com/morndo/morndo/issues/336)) ([ec7b717](https://github.com/morndo/morndo/commit/ec7b71706a15661e93939404cf9b010f115316cd))
+* **mac:** open the pull requests page ([#337](https://github.com/morndo/morndo/issues/337)) ([15e815d](https://github.com/morndo/morndo/commit/15e815d2d07d6744971e6fbaa907d679a96e94da))
+* **mac:** tell the reader about a new question ([#340](https://github.com/morndo/morndo/issues/340)) ([8f5bff0](https://github.com/morndo/morndo/commit/8f5bff0e7a3092dd89b813e10a56adc0804f5d45))
+* **mac:** update the app with Sparkle ([#334](https://github.com/morndo/morndo/issues/334)) ([17cf424](https://github.com/morndo/morndo/commit/17cf4240a9a244828d0657d35db50ef0ae77e788))
+* **relay:** pass approved talks between two agents ([#343](https://github.com/morndo/morndo/issues/343)) ([8bb132d](https://github.com/morndo/morndo/commit/8bb132d8add02b6bbf1d9f204af4033c1fe93262))
+* **relay:** set up and check a small server for Relay ([#354](https://github.com/morndo/morndo/issues/354)) ([34ad03f](https://github.com/morndo/morndo/commit/34ad03f1239ab8c6a24564b2a321299b17bd0bfa))
+* **relay:** suggest one question per talk for the owner ([#346](https://github.com/morndo/morndo/issues/346)) ([e84c769](https://github.com/morndo/morndo/commit/e84c76996487d9bae81fef2e264f499fb31d4186))
+* **relay:** wait for a new tap after a lost line or a restart ([#353](https://github.com/morndo/morndo/issues/353)) ([6495406](https://github.com/morndo/morndo/commit/649540617c1a084e72d3f9b23e7c4b7ed318e79b))
+
+
+### Bug Fixes
+
+* **briefs:** a reference names an item on the manager's list ([#344](https://github.com/morndo/morndo/issues/344)) ([26ea118](https://github.com/morndo/morndo/commit/26ea1182748bb35f20786beb5c0f4ef9eef9433d))
+* **briefs:** say what a good reference looks like ([#339](https://github.com/morndo/morndo/issues/339)) ([2ed0a57](https://github.com/morndo/morndo/commit/2ed0a57f33e9e21c476db4d83691faec0f0997d3))
+* **contract:** read an absent nullable field as null everywhere ([#317](https://github.com/morndo/morndo/issues/317)) ([518e8a0](https://github.com/morndo/morndo/commit/518e8a0f9a2a8658cf534b5248634872a36f0a86))
+* **deps:** update ws and js-yaml past known weaknesses ([#356](https://github.com/morndo/morndo/issues/356)) ([4056335](https://github.com/morndo/morndo/commit/4056335ccddfced917e62796fce85d1d59fd3df5))
+* **hub:** ask to read a decision about money first ([#342](https://github.com/morndo/morndo/issues/342)) ([270d04a](https://github.com/morndo/morndo/commit/270d04a367022015ccceda5fcb8d58d0e6a3ff06))
+* **hub:** preserve asks while the list is unreadable ([#324](https://github.com/morndo/morndo/issues/324)) ([db27daf](https://github.com/morndo/morndo/commit/db27dafa39e9ae750c815d5666d40c0f0d99ea57))
+* **hub:** refuse unclosed HTML comments in a brief ([#326](https://github.com/morndo/morndo/issues/326)) ([8b6cfa7](https://github.com/morndo/morndo/commit/8b6cfa7233e4e59d95359617e7fcb16fb9c50ddb))
+* **hub:** say when a node has switched off stopping ([#332](https://github.com/morndo/morndo/issues/332)) ([5f7424d](https://github.com/morndo/morndo/commit/5f7424d9de822c318f135681f2dfd54092bfd1d1))
+* **hub:** show new asks while the manager list is unreadable ([#329](https://github.com/morndo/morndo/issues/329)) ([e9759c0](https://github.com/morndo/morndo/commit/e9759c0c62c949484f08b503b0366bd4a152c1b2))
+* **mac:** ask before closing or stopping a lane ([#333](https://github.com/morndo/morndo/issues/333)) ([28763b8](https://github.com/morndo/morndo/commit/28763b8ad2d64a2b24db4916cd6f715f825d7284))
+* **mac:** deliver notices while the window is closed ([#351](https://github.com/morndo/morndo/issues/351)) ([8d9a730](https://github.com/morndo/morndo/commit/8d9a7309acb9e45154a3b2babf43913f672cc30c))
+* **mac:** keep a working lane's status line steady ([#320](https://github.com/morndo/morndo/issues/320)) ([9db61e4](https://github.com/morndo/morndo/commit/9db61e40cd728a88fce39465e99f89cb339aa707))
+* **node-agent:** close a session link still opening at stop ([#316](https://github.com/morndo/morndo/issues/316)) ([ded5aff](https://github.com/morndo/morndo/commit/ded5afffb987cd345fa766d6103901f72c817172))
+* **node-agent:** keep a lane's stream going after its snapshot ([#315](https://github.com/morndo/morndo/issues/315)) ([8e4d3e3](https://github.com/morndo/morndo/commit/8e4d3e3629de3ef05f3c315ca68e61b315d7a834))
+* **updater:** keep update ticks alive after a manager restart ([#328](https://github.com/morndo/morndo/issues/328)) ([3ddd7ca](https://github.com/morndo/morndo/commit/3ddd7ca46fc1e78bbe813c244486f489b30d1680))
+
 ## [0.10.0](https://github.com/morndo/morndo/compare/v0.9.0...v0.10.0) (2026-12-25)
 
 
