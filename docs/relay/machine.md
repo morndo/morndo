@@ -3,7 +3,9 @@
 Use one x86-64 Ubuntu 26.04 LTS cloud server, two CPUs, 4 GB of RAM and
 one public address. Choose a quiet time for any install, key change or
 reboot. Talks run from 07:30 to 11:30 and 15:00 to 19:00 in Berlin.
-A restart closes Relay. The hub must get a fresh tap. Security updates
+An open Relay stays open across a restart. A restart takes back every
+tap Grok has not used. Nothing is lent until the hub supplies a fresh
+lease. To close Relay, press **Stop** at the hub. Security updates
 run automatically. When Ubuntu needs a restart it schedules it for
 03:30 Berlin time. Check the clock after boot.
 
@@ -21,7 +23,10 @@ checking the first login. Compare the host key with the provider console.
    any API credential outside this tree.
 2. Paste [first-boot.yaml](../../deploy/relay/first-boot.yaml) into user
    data after replacing the single marker with your SSH public key.
-   Leave the provider key list empty. Check that the image has a static
+   Attach that same owner public key to the server at the provider.
+   With an empty key list the provider generates and mails a root
+   password. The last first-boot command locks root. The inside check
+   rejects any account with a usable or empty password. Check that the image has a static
    public address. Set the A record to that address. Publish AAAA only
    if IPv6 works. Use DNS only, so the machine sees each caller's address.
 3. On the hub, use [the hub setup](hub.md) to create the work and stop
@@ -125,11 +130,26 @@ Each line has a time, status, path class and caller network. The last
 eight IPv4 bits or eighty IPv6 bits are zero. Caddy discards its
 diagnostic stream because errors can include requests. It keeps three
 rolled files of 4 MiB each. The journal has a 128 MiB budget.
-The firewall counts new TCP connections per address. The HTTPS allowance
-is 20 per second with a burst of 64. One maker's customers behind one
-address share that allowance. One busy customer can make the others
-wait. Existing connections keep working. The provider layer admits the
-same ports. Only the machine counts the connections. DNS uses TCP and
+After each reply the front closes the HTTP/1.1 connection. Each new
+request therefore needs a TCP connection and a TLS handshake. The
+firewall allows 20 HTTPS connections per second with a burst of 64.
+At most 12 can stay open at once. A hub, asker and maker can each use
+four in parallel while 52 of Relay's 64 places stay available to other
+networks. SSH allows 10 new connections per minute with a burst of 10.
+Both limits group customers by IPv4 address or by IPv6 /64. People who
+share a maker's address share the allowance. One busy customer can
+make the others wait. The provider admits the same ports. The machine
+counts the connections.
+
+The loopback rehearsal ran one list and one free talk through Caddy
+with the real hub and agent calls. Including readiness probes and the
+lease traffic it recorded 86 requests in all, about 43 handshakes per
+talk. The busiest one-second interval had 45 requests. That fits the
+burst allowance even with the test clock advancing by hours in seconds.
+The rate of 20 per second applies once that burst is spent. The rig
+prints these counts again on each run.
+
+DNS uses TCP and
 UDP 53. Ubuntu uses TCP 4460 for NTS key exchange and UDP 123 for
 time. Chrony has no fallback if key exchange is blocked. Both firewalls
 allow those ports. The inside check requires a synchronised clock before
@@ -141,7 +161,7 @@ the network working.
 
 Relay has 512 MiB of memory and a preallocated 512 MiB filesystem. Its
 64 MiB database cap leaves room for the write log and control records.
-A full store refuses writes. Investigate disk errors before reopening.
+On a full disk Relay refuses writes, so nothing gets out and the open flag can stay set.
 Leave the image, the live database and its side files together. Never
 replace them with a snapshot. A separate mount check prevents startup
 on an empty directory when the volume fails.
@@ -163,13 +183,13 @@ bash "$KIT/check.sh" "$RELAY"
 1. Stop everything at the hub and confirm the stop. Disable the asker
    timer. Remove the Relay keys from Grok and the asker. Rotate the
    hub's asker token and remove Relay from the hub settings.
-2. Remove DNS and detach the address from clients. Keep SSH available.
+2. Keep the name and SSH working until the removal script finishes.
    Run `bash "$KIT/remove-key.sh" "$RELAY"` once. It stops both processes,
    removes the data image, certificate store and login key. If interrupted
    before login removal, repeat it. Disconnection can mean the last step
    succeeded.
-3. Power off and delete the server, disks, backups and snapshots at the
-   provider. Remove any saved SSH key, user data and firewall there, then
+3. Remove DNS. Power off and delete the server, disks and backups at the
+   provider, including snapshots. Remove the saved SSH key, user data and firewall there, then
    release the address. Remove the old host entry on the Mac with
    `ssh-keygen -R "$RELAY"`. Retire the machine's login identity.
    Delete the two hub signing files if retiring this Relay permanently.

@@ -1,0 +1,24 @@
+name: Relay machine
+on:
+  pull_request:
+    paths:
+      - 'deploy/relay/**'
+      - 'test/relay-machine/**'
+      - 'test/relay-e2e/**'
+      - 'crates/relay/**'
+permissions:
+  contents: read
+jobs:
+  machine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          shellcheck deploy/relay/*.sh test/relay-machine/*.sh
+          bash test/relay-machine/install.sh
+          python3 test/relay-machine/check.py
+          bash test/relay-machine/package.sh
+          python3 test/relay-machine/ubuntu.py

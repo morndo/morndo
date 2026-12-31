@@ -25,6 +25,8 @@ write_files:
       MaxSessions 2
   - path: /etc/apt/apt.conf.d/99relay
     content: |
+      Dpkg::Options:: "--force-confdef";
+      Dpkg::Options:: "--force-confold";
       APT::Periodic::Update-Package-Lists "1";
       APT::Periodic::Unattended-Upgrade "1";
       Unattended-Upgrade::Automatic-Reboot "true";
@@ -51,3 +53,4 @@ runcmd:
     systemctl reload-or-restart ssh
   - [systemctl, restart, systemd-journald]
   - [systemctl, enable, --now, apt-daily.timer, apt-daily-upgrade.timer]
+  - passwd -l root

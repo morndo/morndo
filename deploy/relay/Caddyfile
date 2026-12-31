@@ -20,8 +20,8 @@
 	}
 }
 
-https://relay.example.invalid {
-	# test certificate
+(relay) {
+	# test bind
 	log {
 		output file /var/log/caddy/relay.log {
 			roll_size 4MiB
@@ -65,12 +65,14 @@ https://relay.example.invalid {
 	log_append class {class}
 	handle_errors {
 		header -Server
+		header Connection close
 		respond "" {err.status_code}
 	}
 	header -Server
 	header -Via
+	header Connection close
 
-	@relay path /healthz /mcp /v1/lease /v1/read /v1/stop
+	@relay expression `{host} == "relay.example.invalid" && {http.request.orig_uri}.matches("^/(healthz|mcp|v1/(lease|read|stop))([?].*)?$")`
 	handle @relay {
 		route {
 			@large expression `{http.request.header.Content-Length} != "" && int({http.request.header.Content-Length}) > 32768`
@@ -90,16 +92,22 @@ https://relay.example.invalid {
 			respond @browser 403
 			request_header -*
 			request_header Host relay.example.invalid
+			@auth expression `{vars.auth} != ""`
+			request_header @auth Authorization {vars.auth}
+			@accept expression `{vars.accept} != ""`
+			request_header @accept Accept {vars.accept}
+			@content expression `{vars.content} != ""`
+			request_header @content Content-Type {vars.content}
+			@version expression `{vars.version} != ""`
+			request_header @version Mcp-Protocol-Version {vars.version}
+			@method expression `{vars.method} != ""`
+			request_header @method Mcp-Method {vars.method}
+			@name expression `{vars.name} != ""`
+			request_header @name Mcp-Name {vars.name}
 			reverse_proxy 127.0.0.1:8765 {
 				header_up Host relay.example.invalid
 				header_up -X-Forwarded-*
 				header_up -Via
-				header_up Authorization {vars.auth}
-				header_up Accept {vars.accept}
-				header_up Content-Type {vars.content}
-				header_up Mcp-Protocol-Version {vars.version}
-				header_up Mcp-Method {vars.method}
-				header_up Mcp-Name {vars.name}
 
 				transport http {
 					compression off
@@ -110,4 +118,13 @@ https://relay.example.invalid {
 		}
 	}
 	respond 404
+}
+
+https://relay.example.invalid {
+	# test certificate
+	import relay
+}
+
+https:// {
+	import relay
 }

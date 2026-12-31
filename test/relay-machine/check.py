@@ -20,7 +20,7 @@ class Front(http.server.BaseHTTPRequestHandler):
             status = 200 if fault == "host" else 404
         elif self.path == "/healthz":
             status = 200
-        elif self.path == "/mcp":
+        elif self.path == "/mcp" and self.command == "POST":
             length = int(self.headers["Content-Length"])
             self.rfile.read(length)
             status = 413 if length > 32768 and fault != "size" else 401
@@ -28,8 +28,8 @@ class Front(http.server.BaseHTTPRequestHandler):
                 status = 400
             if fault == "auth":
                 status = 200
-        elif self.path in ["/MCP", "/%2Fmcp", "//mcp", "/mcp/", "/%6dcp"]:
-            status = 200 if fault == self.path else 404
+        elif self.path in ["/MCP", "/%2Fmcp", "/mcp", "/mcp/", "/%6dcp"]:
+            status = 200 if fault == self.path or fault == "/" + self.path and self.path == "/mcp" else 404
         else:
             status = 200 if fault == "unknown" else 404
         self.send_response_only(status)

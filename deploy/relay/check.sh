@@ -16,6 +16,7 @@ if [[ ${1:-} == --on-machine ]]; then
         test "$(systemctl show "$account" -p User --value)" = "$account"
         passwd -S "$account" | grep -E '^[^ ]+ L '
     done
+    passwd -Sa | awk '$2 != "L" {bad=1} END {exit (bad || !NR)}'
     sshd -t
     for rule in 'allowusers operator' 'permitrootlogin no' 'disableforwarding yes' 'authenticationmethods publickey' 'passwordauthentication no'; do
         sshd -T | grep -Fx "$rule"
@@ -50,15 +51,20 @@ if curl -q --noproxy '*' -s --max-time 5 "http://$host/" -o /dev/null; then exit
 probe() {
     local path=$1 expected=$2 status
     shift 2
-    status=$(curl -q --noproxy '*' -sS --max-time 15 -D "$dir/head" -o "$dir/body" \
+    status=$(curl -q --path-as-is --noproxy '*' -sS --max-time 15 -D "$dir/head" -o "$dir/body" \
         -w '%{http_code}' "$@" "https://$host/$path")
     test "$status" = "$expected"
     if grep -Eiq '^(server|via|x-powered-by):|caddy|openssh|ubuntu|morndo/[0-9]' "$dir/head" "$dir/body"; then exit 1; fi
 }
 probe healthz 200
-probe missing 404
+for path in missing MCP %2Fmcp /mcp mcp/ %6dcp; do
+    probe "$path" 404
+    test ! -s "$dir/body"
+done
+probe healthz 404 -H 'Host: other.example.invalid'
 test ! -s "$dir/body"
-probe mcp 401 -X POST -d '{}'
+probe mcp 401 -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"sample","version":"1"}}}'
 head -c 32769 /dev/zero > "$dir/large"
 probe mcp 413 --data-binary "@$dir/large"
 echo "Public checks passed."

@@ -182,10 +182,12 @@ export async function rig(t: TestContext, start = true, initialTime = day) {
     const template = readFileSync(join(root, "deploy/relay/Caddyfile"), "utf8");
     writeFileSync(config, template
       .replaceAll("relay.example.invalid", "127.0.0.1")
+      .replace("https:// {", "https://:" + tlsPort + " {")
       .replace("https://127.0.0.1", "https://127.0.0.1:" + tlsPort)
       .replace("127.0.0.1:8765", "127.0.0.1:" + relayPort)
       .replace("/var/log/caddy/relay.log", access)
-      .replace("# test certificate", `bind 127.0.0.1\n tls ${front}/site.crt ${front}/site.key`));
+      .replace("# test bind", "bind 127.0.0.1")
+      .replace("# test certificate", `tls ${front}/site.crt ${front}/site.key`));
     const proxy = run("caddy", ["run", "--config", config], process.env, logs);
     relayURL = "https://127.0.0.1:" + tlsPort;
     cleanup.push(async () => {
@@ -203,7 +205,9 @@ export async function rig(t: TestContext, start = true, initialTime = day) {
       }
       assert.ok(classes.has("health"));
       if (requests.includes("relay_send") && requests.includes("relay_fetch")) {
-        t.diagnostic("TLS requests in this scenario: " + lines.length);
+        const times = lines.map((line) => Number(JSON.parse(line).ts)).sort((a, b) => a - b);
+        const peak = Math.max(...times.map((ts, i) => times.filter((v, j) => j >= i && v < ts + 1).length));
+        t.diagnostic("TLS requests in this scenario: " + times.length + ", peak per second: " + peak);
       }
       if (requests.includes("relay_send")) assert.ok(classes.has("mcp"));
       for (const action of ["lease", "read", "stop"]) {
