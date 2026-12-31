@@ -6,6 +6,7 @@ import { startWeb } from "./harness.ts";
 
 const PAGE = `<!doctype html><html><head><meta charset="utf-8"></head><body><script type="module">
   import { mount } from "svelte";
+  document.body.style.margin = "0";
   const scenario = new URLSearchParams(location.search).get("s") ?? "";
   const b64u = u => btoa(String.fromCharCode(...u)).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/, "");
   const fromB64u = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
@@ -21,6 +22,7 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"></head><body><scr
   const MEMBER = { id: "p-a1b2c3d4e5f6", name: "Rin Alder", membershipState: "invited" };
   const me = person => ({ person, endpoint: { name: "Field phone" }, office: "Copper Annex", session: { verifiedAt: Date.now() }, policy: { stay: "7d", stepUp: "1h" } });
   const device = (id, name, over = {}) => ({ id, name, kind: "phone", approvedBy: null, pairedAt: 1_000, lastSeenAt: 2_000, revokedAt: null, current: false, ...over });
+  if (scenario === "changed") localStorage.setItem("morndo.pin", JSON.stringify({ fingerprint: "ab".repeat(32) }));
   let devices = scenario.startsWith("member")
     ? [device("dev-phone", "Field phone", { current: true }), device("dev-mac", "Field Mac")]
     : [device("dev-own", "Desk phone", { current: true }), device("dev-own-2", "Kitchen iPad"), device("dev-rin", "iPhone", { person: { id: MEMBER.id, name: MEMBER.name } })];
@@ -46,6 +48,7 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"></head><body><scr
     }
     if (url === "/api/pair/check") return (checks[scenario] ?? checks["pair-ok"])();
     if (url === "/api/pair/options") return answer(400, { error: "wrong_code" });
+    if (url === "/api/me" && scenario === "locked") return answer(401, {});
     if (url === "/api/me") return answer(200, scenario.startsWith("member") ? me(MEMBER) : me({ id: "owner", name: "Copper Annex" }));
     if (url === "/api/devices") return answer(200, devices);
     if (url === "/api/policy") return scenario.startsWith("member") ? answer(403, { error: "forbidden" }) : answer(200, { policy: { stay: "7d", stepUp: "1h" } });
@@ -79,6 +82,40 @@ describe("the pair page, the member's page and the Devices page", () => {
     return { page, errors };
   }
   const calls = (page: Awaited<ReturnType<typeof open>>["page"]) => page.evaluate(() => (window as unknown as { __calls: string[] }).__calls);
+
+  it("keeps the identity warning plain", async () => {
+    const { page } = await open("changed");
+    try {
+      await page.getByText("The hub's identity changed").waitFor();
+      expect(await page.locator("[data-dawn], img[src*=seaport]").count()).toBe(0);
+    } finally { await page.close(); }
+  });
+
+  it("fits the passkey and reveals linking on request with motion reduced", async () => {
+    const { page } = await open("locked");
+    try {
+      const unlock = page.getByRole("button", { name: "Unlock with passkey" });
+      await unlock.waitFor();
+      expect(await page.locator("h1").innerText()).toBe("By morning, it's done.");
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      for (const [width, height] of [[320, 600], [390, 664], [1240, 600]] as const) {
+        await page.setViewportSize({ width, height });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+        const box = await unlock.boundingBox();
+        expect(box && box.y + box.height).toBeLessThanOrEqual(height);
+      }
+      await page.setViewportSize({ width: 320, height: 600 });
+      await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+      await unlock.scrollIntoViewIfNeeded();
+      expect(await page.evaluate(() => document.getAnimations().map(a => a.id))).toEqual([]);
+      const link = page.getByRole("button", { name: "Link with a signed-in device" });
+      expect(await link.isVisible()).toBe(false);
+      await page.getByRole("button", { name: "Link a new device" }).click();
+      expect(await link.isVisible()).toBe(true);
+      expect(await page.locator("main").innerText()).toContain("New device?");
+    } finally { await page.close(); }
+  });
 
   it("the pair page names the workspace and the person and asks for the code the owner gave; a member signed in on the web sees the page that sends them to the Mac app", async () => {
     const pair = await open("pair-ok");

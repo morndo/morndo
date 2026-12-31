@@ -6,6 +6,33 @@ import Testing
 @testable import Morndo
 
 @MainActor struct FirstRunTests {
+    @Test func dawnUsesTheLocalHour() {
+        #expect(PhoneSignIn.greeting(hour: 11) == "Good morning.")
+        #expect(PhoneSignIn.greeting(hour: 12) == "Good afternoon.")
+        #expect(PhoneSignIn.greeting(hour: 17) == "Good afternoon.")
+        #expect(PhoneSignIn.greeting(hour: 18) == "Good evening.")
+    }
+
+    @Test func signInReadsInOrderAndEditsTheAddressOnRequest() {
+        let address = "https://hub.example.test"
+        var form = SignInForm(address: address, message: "Check again")
+        #expect(form.host == "hub.example.test")
+        #expect(!form.editing)
+        #expect(form.lines == [.heading, .detail, .message("Check again"), .button, .address])
+        form.editing = true
+        #expect(form.showsField)
+        #expect(SignInForm(address: "").showsField)
+        #expect(!SignInForm(address: "").canSubmit)
+    }
+
+    @Test func passkeyButtonAndReturnToTheBrief() {
+        #expect(SignInForm.button(busy: false, checking: false) == "Sign in with your passkey")
+        #expect(SignInForm.button(busy: true, checking: false) == "Waiting for your passkey…")
+        #expect(SignInForm.button(busy: false, checking: true) == "Try again")
+        #expect(PhoneSession.greetingDuration(presentSignIn: false) == .zero)
+        #expect(PhoneSession.greetingDuration(presentSignIn: true) == .milliseconds(900))
+    }
+
     #if DEBUG
     @Test func aJourneyClearsOnlyItsFirstLaunchAddress() throws {
         let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
