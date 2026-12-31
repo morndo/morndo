@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Step-up for the Mac app. The session that asked already has a flow. This page runs that passkey prompt and
+  // Step-up for Morndo. The session that asked already has a flow. This page runs that passkey prompt and
   // opens morndo://step-up itself.
   import { startAuthentication } from "@simplewebauthn/browser";
   import { api, explain } from "#lib/api.ts";
@@ -33,8 +33,8 @@
 </script>
 
 <main class="page">
-  <h1>Confirm it's you for Morndo for Mac?</h1>
-  <p class="muted">A command on the Mac needs a fresh passkey check. Face ID, Touch ID or a device PIN.</p>
+  <h1>Confirm it's you for Morndo?</h1>
+  <p class="muted">Your last press in Morndo needs a fresh passkey check. Face ID, Touch ID or a device PIN.</p>
   <button class="btn" onclick={confirm} disabled={busy}>{busy ? "Waiting for your passkey…" : "Confirm"}</button>
   <button class="btn quiet" onclick={cancel} disabled={busy}>Cancel</button>
   {#if problem}<p class="error" role="alert">{problem}</p>{/if}

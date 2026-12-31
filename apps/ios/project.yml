@@ -54,6 +54,8 @@ targets:
         buildPhase: resources
       - path: ../mac/Morndo/Resources/Icons.xcassets
         buildPhase: resources
+      - path: ../mac/Morndo/Resources/AppIcon.icon
+        buildPhase: resources
       - path: ../../docs/design/cockpit/hero-art
         includes: ["*-960.webp"]
         buildPhase: resources
@@ -63,11 +65,15 @@ targets:
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.morndo.Morndo.ios
       TARGETED_DEVICE_FAMILY: "1"
-      ASSETCATALOG_COMPILER_APPICON_NAME: ""
+      ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      MARKETING_VERSION: "0.0.0"
+      CURRENT_PROJECT_VERSION: "1"
     info:
       path: .build/Info.plist
       properties:
         CFBundleDisplayName: Morndo
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UIUserInterfaceStyle: Dark
         UISupportedInterfaceOrientations:
