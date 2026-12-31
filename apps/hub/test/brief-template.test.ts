@@ -63,6 +63,14 @@ describe("the brief template", () => {
     expect(lint.brief).toMatchObject({ topic: "Support inbox triage", recommend: "b", minutes: 4 });
   });
 
+  const figureLine = "Figure: see the table below.";
+  it.each([figureLine, ["```", figureLine, "```"].join("\n")])("keeps literal text in Why now: %s", text => {
+    const { draft } = parseBriefMarkdown(example());
+    const parsed = parseBriefMarkdown(example().replace("## Why now\n", "## Why now\n" + text + "\n"));
+    expect(parsed.problems).toEqual([]);
+    expect(parsed.draft).toEqual({ ...draft, whyNow: text + "\n" + draft.whyNow });
+  });
+
   it("an unknown heading is refused, and a missing column is table_columns", () => {
     const renamed = parseBriefMarkdown(example().replace("## Why now", "## Why soon"));
     const lint = lintBrief(renamed.draft, NOW);
@@ -76,6 +84,36 @@ describe("the brief template", () => {
 describe("the last Examples section", () => {
   const fenced = (text: string) => ["```", text, "```"].join("\n");
   const read = (body: string) => parseBriefMarkdown(example() + "\n## Examples\n" + body);
+  it("reads the guide's comparison figures", () => {
+    const body = doc.slice(doc.indexOf("Today: The first line"), doc.indexOf("Copy:", doc.indexOf("Today: The first line")));
+    const parsed = read(body);
+    expect(parsed.problems).toEqual([]);
+    expect(parsed.draft.blocks).toMatchObject([{ today: { figure: { value: "52 of 100 leave", note: "Last 14 days" } },
+      after: { figure: { value: "About 38 leave", note: "Estimate, small test" } } }]);
+  });
+
+  for (const content of [fenced("Figure: literal"), "Picture: sample.png | One dot | A circle"]) {
+    for (const suffix of ["", " | Trial \\| day one"]) {
+      it("round trips figures on " + content + suffix, () => {
+        const parsed = read(["Today:", content, "Figure: 2 \\| 3" + suffix, "After:", content, "Figure: 4" + suffix].join("\n"));
+        expect(parsed.problems).toEqual([]);
+        expect(parsed.draft.blocks).toMatchObject([{ today: { figure: { value: "2 | 3" } }, after: { figure: { value: "4" } } }]);
+        const brief = lintBrief(parsed.draft, NOW).brief!;
+        const again = parseBriefMarkdown(example().split("# ")[0] + briefMarkdown(brief));
+        expect(again.problems).toEqual([]);
+        expect(lintBrief(again.draft, NOW).brief).toEqual(brief);
+      });
+    }
+  }
+
+  it("explains where a stray figure belongs", () => {
+    const pair = ["Today:", fenced("A"), "Figure: 2", "After:", fenced("B"), "Figure: 3"].join("\n");
+    expect(read(pair.replace("Figure: 3", "Figure: 3 | a | b")).problems[0]?.text).toContain("Figure: value | note");
+    for (const body of ["Figure: 1\n" + pair, pair + "\nFigure: 4"]) {
+      expect(read(body).problems[0]?.text).toMatch(/Figure:.*Today:.*After:/);
+    }
+  });
+
   it("round trips headings, markdown, blank lines, spaces, tabs and fences as words", () => {
     const sample = "\n ## An ask\n## Evidence\n\t[raw](http://sample.example)\n```\n**yes**  \n";
     const blocks = [{ kind: "example", text: sample }, { kind: "copy", title: "Notice", text: "Done." },

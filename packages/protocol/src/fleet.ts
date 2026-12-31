@@ -7,6 +7,7 @@
 // What a node is asked to do (op arguments) is strict, with limits: the agent acts on it. What a node reports (results,
 // events) is checked for shape; each message is bounded by maxMessageBytes anyway.
 import { JOB_ID, NOTICE_MAX, RUN_PHASES, parseEngine, type PendingTask, type PendingWake, type Run } from "@morndo/domain";
+import { EvChanges } from "./changes.ts";
 import { EvJob } from "./jobs.ts";
 import * as z from "./z.ts";
 import { NarrowCommand, PriorityCommand, RevokeCommand, RoleCommand } from "./connections.ts";
@@ -864,6 +865,8 @@ export const CAP_UPDATE = "update";
 export const CAP_SESSIONS = "sessions";
 // A frame over the budget is cut into part frames. A fleet names it on the welcome; a node names it on the hello.
 export const CAP_PARTS = "parts";
+// The fleet accepts ev.changes when its welcome names this.
+export const CAP_CHANGES = "changes";
 
 // The Rollout as the fleet carries it (updates §4.2, §4.3, §7): the one Version in flight, when the control plane
 // committed it (null: not yet — a Version nobody committed), how long a Version soaks before the next follows (§4.5),
@@ -979,7 +982,7 @@ export const Part = z.object({
 }).check(z.refine(p => p.n < p.of, "n below of"));
 
 export const AgentMessage = z.discriminatedUnion("t", [
-  Join, Hello, Proof, Res, EvHook, EvInventory, EvHealth, EvDelivery, EvJob, EvSessionSnapshot, EvSession, EvSessionEnd, Part,
+  Join, Hello, Proof, Res, EvHook, EvInventory, EvHealth, EvDelivery, EvJob, EvChanges, EvSessionSnapshot, EvSession, EvSessionEnd, Part,
 ]);
 export const FleetMessage = z.discriminatedUnion("t", [Challenge, Welcome, Req, Ack, EvRollout, SessionSub, SessionCredit, SessionUnsub]);
 export type AgentMessage = z.output<typeof AgentMessage>;
@@ -988,7 +991,7 @@ export type FleetMessage = z.output<typeof FleetMessage>;
 // it is answered with an error (§5), never ignored.
 export const AgentFrames = {
   join: Join, hello: Hello, proof: Proof, res: Res, "ev.hook": EvHook, "ev.inventory": EvInventory, "ev.health": EvHealth, "ev.delivery": EvDelivery,
-  job: EvJob, "ev.session.snapshot": EvSessionSnapshot, "ev.session": EvSession, "ev.session.end": EvSessionEnd, part: Part,
+  job: EvJob, "ev.changes": EvChanges, "ev.session.snapshot": EvSessionSnapshot, "ev.session": EvSession, "ev.session.end": EvSessionEnd, part: Part,
 };
 export const FleetFrames = {
   challenge: Challenge, welcome: Welcome, req: Req, ack: Ack, rollout: EvRollout,

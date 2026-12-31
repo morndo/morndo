@@ -19,8 +19,8 @@ import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { WebSocket } from "ws";
 import {
-  CLIENT_API, DeliverySchema, JobsListSchema, LaneEventSchema, LIMITS, parseBody, PRINCIPAL_HEADER, readOpError, redactText, RolloutWireSchema, RunViewSchema, SEMVER, toLogFormat, UpdateHealthSchema, UsageTapBody,
-  type Alert, type AlertKind, type Delivery, type DeliveryState, type FleetNode, type JobsList, type LaneEvent, type LaneWatchEntry, type OpArgs, type OpError,
+  ChangesSchema, CLIENT_API, DeliverySchema, JobsListSchema, LaneEventSchema, LIMITS, parseBody, PRINCIPAL_HEADER, readOpError, redactText, RolloutWireSchema, RunViewSchema, SEMVER, toLogFormat, UpdateHealthSchema, UsageTapBody,
+  type Alert, type AlertKind, type Change, type Delivery, type DeliveryState, type FleetNode, type JobsList, type LaneEvent, type LaneWatchEntry, type OpArgs, type OpError,
   type OpName, type OpResult, type RolloutWire, type RunView,
 } from "@morndo/protocol";
 
@@ -39,7 +39,8 @@ export type FleetLane = { name: string; node: string; workerId: string | null; c
 // `alert`: its body is an Alert, and `node` is the alert's node or "". `delivery`, `lane` (fleet clients §4.4, §7),
 // `run` (a lane's Run, ADR-0032), `rollout` (the Rollout as it stands, updates §7) and `usage` (the usage tap, plan
 // 4.5 item 4): their bodies are checked here, so they come typed.
-export type FleetEvent = { t: "inventory" | "health" | "status" | "conflict" | "alert" | "job"; node: string; body: unknown }
+export type FleetEvent = { t: "changes"; node: string; body: Change[] }
+  | { t: "inventory" | "health" | "status" | "conflict" | "alert" | "job"; node: string; body: unknown }
   | { t: "delivery"; node: string; body: Delivery & { stale: boolean } }
   | { t: "lane"; node: string; body: LaneEvent }
   | { t: "run"; node: string; body: RunView }
@@ -115,7 +116,7 @@ const CLIENT_NAME = /^[a-z]{1,16}$/;
 const FILE_IDLE_MS = 30_000;
 const RECONNECT_MS = [1000, 2000, 5000, 10_000, 30_000] as const;
 const STATUSES = new Set<string>(["online", "stale", "offline"]);
-const EVENTS = new Set<string>(["inventory", "health", "status", "conflict", "alert", "delivery", "lane", "job", "run", "rollout", "usage"]);
+const EVENTS = new Set<string>(["inventory", "health", "status", "conflict", "alert", "delivery", "lane", "job", "changes", "run", "rollout", "usage"]);
 // The alert kinds this client knows, a copy of the protocol's own list (packages/protocol ALERT_KINDS) so a read of
 // GET /v1/alerts can filter what it doesn't know without importing the set at call time. "unrouted_hook": hook events
 // for a script path no subscriber takes (ADR-0012 decision 8; detail { path, events }). "delivery_waiting" and
@@ -430,7 +431,7 @@ export class FleetClient {
   // The fleet's events (spec §5.6: inventory, health, node status, conflicts, alerts; deliveries, lane events, jobs and
   // runs), until the returned function is called.
   // A closed socket is opened again after 1, 2, 5, 10, then every 30 s, each with jitter. The fleet replays only each
-  // node's status, inventory and health, the jobs and every lane's Run on a new subscription; an `alert` or `conflict`
+  // node's status, inventory and health, the jobs, changes and every lane's Run on a new subscription; an `alert` or `conflict`
   // event sent meanwhile is not replayed. `onOpen` runs after every successful open, the first and each reconnect, so a
   // consumer can read nodes(), lanes() and alerts() again.
   events(on: (e: FleetEvent) => void, o: { onOpen?: () => void | Promise<void> } = {}): () => void {
@@ -460,6 +461,10 @@ export class FleetClient {
           const body = v.t === "delivery" ? (isRecord(v.body) ? fleetDelivery(v.body, v.body.stale) : null) : parseBody(LaneEventSchema, v.body);
           if (!body) { this.#log.warn(`fleet events: a ${v.t} event of an unknown shape, ignored`); return; }
           e = v.t === "delivery" ? { t: "delivery", node: v.node, body: body as FleetDelivery } : { t: "lane", node: v.node, body: body as LaneEvent };
+        } else if (v.t === "changes") {
+          const body = parseBody(ChangesSchema, v.body);
+          if (!body) return;
+          e = { t: "changes", node: v.node, body };
         } else if (v.t === "run") {
           const body = parseBody(RunViewSchema, v.body);
           if (!body) { this.#log.warn("fleet events: a run event of an unknown shape, ignored"); return; }

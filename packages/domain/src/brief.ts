@@ -27,7 +27,8 @@ export const TABLE_PIPE = /(?<!\\)(?:\\\\)*\|/;
 type Picture = { kind: "picture"; caption: string; alt: string };
 export type PictureFile = Picture & { file: string };
 export type BriefPicture = Picture & { id: string; width: number; height: number };
-export type BriefSide<P = BriefPicture> = { kind: "text"; text: string } | P;
+type BriefFigure = { value: string; note?: string };
+export type BriefSide<P = BriefPicture> = ({ kind: "text"; text: string } | P) & { figure?: BriefFigure };
 export type BriefBlock<P = BriefPicture> =
   | P
   | { kind: "example" | "copy"; title?: string; text: string }
@@ -77,6 +78,7 @@ const CAPS = {
 
 // A control character (C0 or DEL, minus tab and newline): refused everywhere a string is read (§4.3). A newline is
 // prose and allowed in the multi-line fields; the one-line fields refuse it as one.
+const CONTROL_MESSAGE = "control characters, or a line break in a one-line field";
 const CONTROL = /[\u0000-\u0008\u000B\u000C\u000D-\u001F\u007F]/;
 // A block that opens where a list item's own content starts (up to three leading spaces still leave it one): an ATX
 // heading, a block quote, a code fence, a thematic break as the whole item, or a list marker — bullet or ordered —
@@ -132,7 +134,7 @@ class Lint {
     if (!isText(v)) { this.error("missing_section", where, `the section is missing; every section of the template is required`); return null; }
     if (blank(v)) { this.error("empty_section", where, `the section is empty; write it or drop it from the brief`); return null; }
     if (v.length > cap) { this.error("too_long", where, `${v.length} characters; the cap is ${cap}`); return null; }
-    if (CONTROL.test(v) || (!multiline && v.includes("\n"))) { this.error("control_char", where, "control characters, or a line break in a one-line field"); return null; }
+    if (CONTROL.test(v) || (!multiline && v.includes("\n"))) { this.error("control_char", where, CONTROL_MESSAGE); return null; }
     return v;
   }
 
@@ -232,6 +234,27 @@ function readBlocks(raw: unknown, lint: Lint, redact?: (words: string) => string
     }
     return { kind: "picture", file, caption, alt };
   }
+  function readFigure(raw: unknown, path: string): BriefFigure | null {
+    if (!isObj(raw) || Object.keys(raw).some(k => k !== "value" && k !== "note")) {
+      lint.error("bad_block", path, "give only a value and an optional note");
+      return null;
+    }
+    for (const field of ["value", "note"]) {
+      const text = raw[field];
+      if (isText(text) && /[\u0085\u2028\u2029]/.test(text)) {
+        lint.error("control_char", path + "." + field, CONTROL_MESSAGE);
+        return null;
+      }
+    }
+    const value = lint.string(path + ".value", raw.value, 32);
+    const note = raw.note === undefined ? undefined : lint.string(path + ".note", raw.note, 60);
+    if (!value || note === null) return null;
+    if (redact && (redact(value) !== value || (note && redact(note) !== note))) {
+      lint.error("bad_block", path, "remove sensitive words from the figure");
+      return null;
+    }
+    return note === undefined ? { value } : { value, note };
+  }
   for (const [i, block] of raw.entries()) {
     const path = `blocks[${i}]`;
     const fail = (why: string) => lint.error("bad_block", path, why);
@@ -249,18 +272,30 @@ function readBlocks(raw: unknown, lint: Lint, redact?: (words: string) => string
     const heading = title === undefined ? {} : { title };
     if (kind === "comparison") {
       const side = (name: "today" | "after"): BriefSide<PictureFile> | null => {
-        const part = block[name];
-        if (isObj(part) && part.kind === "picture") return picture(part, path + "." + name);
-        if (!isObj(part) || part.kind !== "text" || Object.keys(part).some(k => k !== "kind" && k !== "text")) {
+        const input = block[name];
+        if (!isObj(input)) { fail("give the " + name + " side words or a picture"); return null; }
+        const { figure: rawFigure, ...part } = input;
+        const where = path + "." + name;
+        const figure = rawFigure === undefined ? undefined : readFigure(rawFigure, where + ".figure");
+        if (figure === null) return null;
+        const fields = figure ? { figure } : {};
+        if (part.kind === "picture") {
+          const image = picture(part, where);
+          return image && { ...image, ...fields };
+        }
+        if (part.kind !== "text" || Object.keys(part).some(k => k !== "kind" && k !== "text")) {
           fail("the " + name + " side needs a text block");
           return null;
         }
-        const text = lint.string(path + "." + name + ".text", part.text, 2000, true);
-        return text === null ? null : { kind: "text", text };
+        const text = lint.string(where + ".text", part.text, 2000, true);
+        return text === null ? null : { kind: "text", text, ...fields };
       };
       const today = side("today");
       const after = side("after");
-      if (today && after) blocks.push({ kind, ...heading, today, after });
+      if (today && after) {
+        if (!!today.figure !== !!after.figure) fail("give both sides a figure or neither");
+        else blocks.push({ kind, ...heading, today, after });
+      }
     } else if (kind === "copy" || kind === "example") {
       const text = lint.string(path + ".text", block.text, 2000, true);
       if (text === null) continue;
@@ -810,10 +845,15 @@ export function readableBlocks<P extends Picture>(brief: Pick<DecisionBrief<P>, 
         const after = known(block.after);
         if (today && after) blocks.push(block);
         else if (today || after) {
-          const label = today ? "Today" : "After";
+          let label = today ? "Today" : "After";
           const part = today ? block.today : block.after;
+          if (part.figure) label = [label, part.figure.value, part.figure.note].filter(Boolean).join(", ");
           if (part.kind === "text") blocks.push({ kind: "example", title: label, text: part.text });
-          else blocks.push({ ...part, caption: label + ": " + part.caption });
+          else {
+            const image = { ...part, caption: label + ": " + part.caption };
+            delete image.figure;
+            blocks.push(image);
+          }
         }
         break;
       }
@@ -851,12 +891,17 @@ export function briefMarkdown(brief: FiledBrief<BriefPicture | PictureFile>): st
     return [label + ":" + (title ? " " + title : ""), fence, text, fence].join("\n");
   }
   let n = 0;
+  const escape = (s: string) => s.replaceAll("|", "\\|");
   function picture(p: BriefPicture | PictureFile) {
-    const escape = (s: string) => s.replaceAll("|", "\\|");
     return "Picture: " + ("file" in p ? escape(p.file) : pictureName(++n, p)) + " | " + escape(p.caption) + " | " + escape(p.alt);
   }
   function side(label: string, part: BriefSide<BriefPicture | PictureFile>, title?: string) {
-    return part.kind === "picture" ? label + ":" + (title ? " " + title : "") + "\n" + picture(part) : literal(label, part.text, title);
+    const content = part.kind === "picture"
+      ? label + ":" + (title ? " " + title : "") + "\n" + picture(part)
+      : literal(label, part.text, title);
+    const figure = part.figure;
+    if (!figure) return content;
+    return content + "\nFigure: " + escape(figure.value) + (figure.note ? " | " + escape(figure.note) : "");
   }
   const examples = readableBlocks(brief).map(b => {
     if (b.kind === "picture") return picture(b);

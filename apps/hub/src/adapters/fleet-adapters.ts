@@ -10,7 +10,8 @@ import { mkdirSync, rmSync } from "node:fs";
 import { open, readFile, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { Frame, SendProblem, SessionInfo } from "@morndo/node-ops";
-import { JobViewSchema, LIMITS, SEND_PROBLEMS, parsePaneRun, parseWorkerId, type Expect, type JobView, type OpArgs, type OpResult, type Pane } from "@morndo/protocol";
+import { JobViewSchema, LIMITS, SEND_PROBLEMS, parsePaneRun, parseWorkerId, type Change, type Expect, type JobView, type OpArgs, type OpResult, type Pane } from "@morndo/protocol";
+import type { ChangesSource } from "../application/cockpit-views/pulls.ts";
 import { NoticeOutbox, type NoticeDelivery } from "../application/job-notice-outbox.ts";
 import { JobResync } from "../application/job-resync.ts";
 import {
@@ -43,6 +44,7 @@ export type FleetPorts = HubPorts & {
   sessions: Sessions; transcripts: TranscriptSource; sendStatus: SendStatus; nodeStates: NodeStates;
   nodeStatus(node: string): NodeStatus | null;              // null: not heard of yet
   conflicted(name: string): boolean;                        // the view's word on a lane name: the registry's, kept current by conflict events
+  changes: ChangesSource;
   start(): Promise<void>;                                   // subscribe to the events, and a first look at the nodes
   stop(): void;
 };
@@ -142,6 +144,9 @@ export type AlertSink = { load(list: readonly unknown[]): void; add(raw: unknown
 export function fleetPorts(client: FleetClient, o: { files: LocalFileStore | null; stagingDir: string; timeouts?: Partial<FleetTimeouts>; jobs?: JobSink; alerts?: AlertSink }): FleetPorts {
   const t: FleetTimeouts = { ...FLEET_TIMEOUTS, ...o.timeouts };
   const view = new NodeView();
+  const changes = new Map<string, Change[]>();
+  const changeListeners = new Set<() => void>();
+  const publishChanges = () => { for (const listener of changeListeners) listener(); };
   let unsubscribe = () => {};
   let noticeTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -502,10 +507,14 @@ export function fleetPorts(client: FleetClient, o: { files: LocalFileStore | nul
 
   return {
     tmux, terminal, sessions, transcripts, files, uploads, sendStatus, nodeStates,
+    changes: {
+      list: () => [...changes].sort(([a], [b]) => a.localeCompare(b)).flatMap(([, rows]) => rows),
+      subscribe(listener) { changeListeners.add(listener); return () => { changeListeners.delete(listener); }; },
+    },
     nodeStatus: node => view.status(node),
     conflicted: name => view.conflicted(name),
     async start() {
-      // The fleet replays only status, inventory and health on a new subscription: an `alert` or `conflict` event sent
+      // The fleet replays snapshots on a new subscription. An `alert` or `conflict` event sent
       // while the hub was disconnected (a 1013 backpressure close, say) is not replayed. So every open, the first and each
       // reconnect, reads the nodes and the lane registry again. A failed read is logged; the next poll asks again.
       // Events that land while GET /v1/jobs is in flight. The answer and the socket are two channels, so the answer can
@@ -530,7 +539,15 @@ export function fleetPorts(client: FleetClient, o: { files: LocalFileStore | nul
       noticeTimer.unref?.();
       const jobsSync = new JobResync<JobView>();
       const resync = () => jobsSync.run(async () => {
-        try { const nodes = await client.nodes(); view.retain(new Set(nodes.map(n => n.name))); for (const n of nodes) view.setStatus(n.name, n.status); }
+        try {
+          const nodes = await client.nodes();
+          const names = new Set(nodes.map(n => n.name));
+          view.retain(names);
+          for (const n of nodes) view.setStatus(n.name, n.status);
+          const revoked = [...changes.keys()].filter(node => !names.has(node));
+          for (const node of revoked) changes.delete(node);
+          if (revoked.length) publishChanges();
+        }
         catch (e) { log.warn(`fleet: reading the nodes failed (${(e as Error).message}); each poll asks again`); }
         try { view.setLanes(await client.lanes()); }
         catch (e) { log.warn(`fleet: reading the lanes failed (${(e as Error).message}); each poll asks again`); }
@@ -546,6 +563,13 @@ export function fleetPorts(client: FleetClient, o: { files: LocalFileStore | nul
       };
       unsubscribe = client.events(e => {
         view.apply(e);
+        if (e.t === "changes") {
+          if (JSON.stringify(changes.get(e.node) ?? []) === JSON.stringify(e.body)) return;
+          if (e.body.length > 0) changes.set(e.node, e.body);
+          else changes.delete(e.node);
+          publishChanges();
+          return;
+        }
         if (e.t === "alert") { o.alerts?.add(e.body); return; }
         if (e.t !== "job" || !o.jobs) return;
         const parsed = JobViewSchema.safeParse(e.body);

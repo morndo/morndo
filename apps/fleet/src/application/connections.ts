@@ -18,7 +18,7 @@
 // Status: online after a welcome, stale in the moment the connection is ended for missed pongs, offline once closed.
 // The same sweep re-checks that each node is still registered, so a revocation made while the service runs (the console
 // writes fleet.db directly) takes effect within one interval, for a node that is offline too (its lanes go: `onRevoked`).
-import { CAP_LONG_TEXT, CAP_ROLLOUT, CAP_UPDATE, CLOSE, LIMITS, type FleetMessage, type Health, type NodeUpdateHealth, type OpName, type Pane, type RolloutWire } from "@morndo/protocol";
+import { CAP_LONG_TEXT, CAP_ROLLOUT, CAP_UPDATE, CLOSE, LIMITS, parseWorkerId, type Change, type FleetMessage, type Health, type NodeUpdateHealth, type OpName, type Pane, type RolloutWire } from "@morndo/protocol";
 import type { Audit } from "../adapters/audit.ts";
 import type { Logger } from "../adapters/log.ts";
 import type { NodesStore } from "../adapters/nodes-store.ts";
@@ -237,6 +237,7 @@ export class Connections {
     }
     this.forget(node);
     this.#onRevoked(node);
+    this.#events.emit({ t: "changes", node, body: [] });
   }
 
   status(node: string): NodeStatus {
@@ -355,6 +356,11 @@ export class Connections {
   inventory(node: string, panes: Pane[], invVersion: number, sessions?: unknown): void {
     this.#latestOf(node).inventory = { panes, invVersion, ...(sessions === undefined ? {} : { sessions }) };
     this.#events.emit({ t: "inventory", node, body: { panes, invVersion, ...(sessions === undefined ? {} : { sessions }) } });
+  }
+
+  changes(node: string, changes: Change[]): void {
+    const own = changes.filter(change => change.workerId === null || parseWorkerId(change.workerId)?.node === node);
+    if (this.#nodes.replaceChanges(node, own)) this.#events.emit({ t: "changes", node, body: own });
   }
 
   capsOf(node: string): readonly string[] { return this.#live.get(node)?.caps ?? []; }

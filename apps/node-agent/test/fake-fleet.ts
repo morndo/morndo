@@ -16,7 +16,7 @@ export type Script = {
   // After a good proof, or a close code. `controlPlane`, `rollout` and `offer` (updates §7) ride the welcome as
   // the fleet's own would; absent, they stay absent — a fleet from before the updates design says neither.
   welcome: {
-    connEpoch: number; ackSeq: number; streamKnown: boolean;
+    connEpoch: number; ackSeq: number; streamKnown: boolean; caps?: string[];
     controlPlane?: { version: string; commit: string | null };
     rollout?: RolloutWire | null;
     offer?: { version: string; attempt: string } | null;

@@ -187,6 +187,24 @@ import Testing
         #expect(!DecisionMarkdown.allows(URL(string: "file:///sample")!))
     }
 
+    @Test func comparisonFiguresStayWithTheirSide() throws {
+        let data = Data(#"""
+        {"today":{"kind":"text","text":"Start","figure":{"value":"52 of 100 leave","note":"Last 14 days"}},
+         "after":{"kind":"picture","id":"dot","caption":"Finish","alt":"One dot","width":1,"height":1,
+                  "figure":{"value":"About 38 leave"}}}
+        """#.utf8)
+        let pair = try JSONDecoder().decode(Cockpit.DecisionBlockComparison.self, from: data)
+        let today = try #require(pair.today.figure)
+        #expect(today.value == "52 of 100 leave")
+        #expect(today.note == "Last 14 days")
+        #expect(today.label(for: "Today") == "Today, 52 of 100 leave, Last 14 days")
+        let after = try #require(pair.after.figure)
+        #expect(after.note == nil)
+        #expect(after.label(for: "After") == "After, About 38 leave")
+        let plain = Cockpit.DecisionSide.text(.init(text: "Start"))
+        #expect(plain.figure == nil)
+    }
+
     @Test func examplesKeepThePlaceOfEachUnknownPart() async {
         let hub = MockHub.gtm()
         hub.reply(Path.decision("d1"), fixture: "decision-d1") {

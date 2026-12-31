@@ -9,7 +9,7 @@
 // poll; the deliverer and the lane state events read it from here too.
 // RECONCILIATION.md ruling 13: each pane also carries its session's `topic` and `lastPrompt`, its transcript's latest
 // ai-title and last-prompt entries (`titles`: transcript-titles.ts); each is absent when unknown (ruling 46).
-import { formatWorkerId, type Pane, type SessionStatus } from "@morndo/protocol";
+import { formatWorkerId, type Change, type Pane, type SessionStatus } from "@morndo/protocol";
 import type { PanePids, SessionInfo } from "@morndo/node-ops";
 import type { RunSummaries } from "./run-summary.ts";
 import type { Titles } from "./transcript-titles.ts";
@@ -26,11 +26,11 @@ export type InventoryDeps = {
 };
 export type Lane = { workerId: string; pane: string; windowId: string; window: string; sessionId: string | null; status: SessionStatus | null; pid: number | null;
   engine?: string };   // set when the pane runs a lane of the engine layer, not Claude Code: the engine's name (engine-sessions.ts)
-export type Snapshot = { invVersion: number; stamp: string | null; panes: Pane[]; lanes: Lane[]; rows: PaneRow[] };
+export type Snapshot = { invVersion: number; stamp: string | null; panes: Pane[]; lanes: Lane[]; rows: PaneRow[]; changes: Change[] };
 
 export class Inventory {
   #d: InventoryDeps;
-  #snap: Snapshot = { invVersion: 0, stamp: null, panes: [], lanes: [], rows: [] };
+  #snap: Snapshot = { invVersion: 0, stamp: null, panes: [], lanes: [], rows: [], changes: [] };
   #reported = "[]";
   #chain: Promise<unknown> = Promise.resolve();
   #readAt = Number.NEGATIVE_INFINITY;                    // performance.now() when the snapshot was last read
@@ -68,11 +68,12 @@ export class Inventory {
     const lanes: Lane[] = [];
     const panes: Pane[] = [];
     const reportable = rows.filter(r => r.windowPanes === 1 && r.stamp);
-    const runs = await d.runs?.read(reportable, sessions).catch(() => undefined);
+    const workers = new Map(rows.filter(r => r.stamp).map(r => [r.pane, formatWorkerId({ node: d.node, server: r.stamp, pane: r.paneNum })]));
+    const summaries = await d.runs?.read(rows, sessions, workers).catch(() => undefined);
     for (const r of reportable) {
       const s = sessions.get(r.pane);
-      const workerId = formatWorkerId({ node: d.node, server: r.stamp, pane: r.paneNum });
-      const run = runs?.get(r.pane);
+      const workerId = workers.get(r.pane)!;
+      const run = summaries?.runs.get(r.pane);
       const state = { status: s?.status ?? null, pid: s?.pid ?? null };
       const titles = s && d.titles ? await d.titles(s.sessionId) : { topic: null, lastPrompt: null };
       lanes.push({ workerId, pane: r.pane, windowId: r.windowId, window: r.window, sessionId: s?.sessionId ?? null, ...state, ...(s?.engine !== undefined ? { engine: s.engine } : {}) });
@@ -93,7 +94,7 @@ export class Inventory {
     const reported = JSON.stringify(panes);
     const invVersion = reported === this.#reported ? this.#snap.invVersion : this.#snap.invVersion + 1;
     this.#reported = reported;
-    this.#snap = { invVersion, stamp, panes, lanes, rows };
+    this.#snap = { invVersion, stamp, panes, lanes, rows, changes: summaries?.changes ?? this.#snap.changes };
     this.#readAt = performance.now();
     return this.#snap;
   }

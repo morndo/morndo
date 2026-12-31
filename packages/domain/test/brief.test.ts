@@ -914,6 +914,56 @@ describe("literal blocks", () => {
   });
 });
 
+describe("comparison figures", () => {
+  const words = { kind: "text", text: "Open" };
+  const picture = { kind: "picture", file: "dot.png", caption: "Status", alt: "One dot" };
+  const figure = { value: "52 of 100 leave", note: "Last 14 days" };
+  const draft = (today: unknown, after: unknown) => ({ ...example(), blocks: [{ kind: "comparison", today, after }] });
+
+  it("keeps both figures or neither", () => {
+    for (const input of [draft(words, picture), draft({ ...words, figure }, { ...picture, figure: { value: "38" } })]) {
+      expect(lintBrief(input, NOW).brief?.blocks).toEqual(input.blocks);
+    }
+    for (const input of [draft(words, { ...picture, figure }), draft({ ...words, figure }, picture)]) {
+      expect(lintBrief(input, NOW).problems).toContainEqual(expect.objectContaining({
+        code: "bad_block", where: "blocks[0]", text: expect.stringContaining("give both sides a figure or neither"),
+      }));
+    }
+  });
+
+  it.each(["value", "note"])("rejects Unicode line breaks in the figure %s", field => {
+    for (const separator of ["\u2028", "\u2029", "\u0085"]) {
+      const broken = { ...figure, [field]: "one" + separator + "two" };
+      const input = draft({ ...words, figure: broken }, { ...picture, figure });
+      const result = lintBrief(input, NOW);
+      expect(result.brief).toBeNull();
+      expect(result.problems).toContainEqual(expect.objectContaining({
+        code: "control_char", where: "blocks[0].today.figure." + field,
+      }));
+    }
+  });
+
+  it("checks each field and refuses sensitive figures on either kind of side", () => {
+    for (const invalid of [null, {}, { value: " " }, { value: "x".repeat(33) }, { value: "x\ny" },
+      { ...figure, note: "" }, { ...figure, note: "x".repeat(61) }, { ...figure, note: "x\ry" }, { ...figure, extra: 1 }]) {
+      expect(lintBrief(draft({ ...words, figure: invalid }, { ...picture, figure }), NOW).brief).toBeNull();
+    }
+    const input = draft({ ...words, figure }, { ...picture, figure: { value: "38", note: "Trial" } });
+    expect(lintBrief(input, NOW).brief?.blocks).toEqual(input.blocks);
+    for (const sensitive of [figure.value, figure.note, "38", "Trial"]) {
+      expect(lintBrief(input, NOW, s => s === sensitive ? "hidden" : s).brief).toBeNull();
+    }
+  });
+
+  it("keeps the value and note when a newer side cannot be read", () => {
+    const brief = lintBrief(example(), NOW).brief!;
+    for (const part of [words, picture]) {
+      Object.assign(brief, draft({ ...part, figure }, { kind: "future" }));
+      expect(briefMarkdown(brief)).toContain("Today, 52 of 100 leave, Last 14 days");
+    }
+  });
+});
+
 it("skips newer example kinds while keeping the readable case", () => {
   const brief = lintBrief(example(), NOW).brief!;
   const newer = { kind: "later" };

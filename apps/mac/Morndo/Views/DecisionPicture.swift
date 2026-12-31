@@ -97,6 +97,7 @@ extension Cockpit.DecisionSidePicture: Illustrated {}
 struct DecisionPicture: View {
     private let item: any Illustrated
     private let label: String?
+    private let figure: Cockpit.DecisionFigure?
     private let number: Int
     private let hub: any Hub
     private let decision: Cockpit.DecisionId
@@ -114,9 +115,10 @@ struct DecisionPicture: View {
         model.open()
     }
 
-    init(_ item: some Illustrated, label: String?, number: Int, hub: any Hub, decision: Cockpit.DecisionId) {
+    init(_ item: some Illustrated, label: String?, figure: Cockpit.DecisionFigure? = nil, number: Int, hub: any Hub, decision: Cockpit.DecisionId) {
         self.item = item
         self.label = label
+        self.figure = figure
         self.number = number
         self.hub = hub
         self.decision = decision
@@ -175,6 +177,7 @@ struct DecisionPicture: View {
             }
             .frame(maxWidth: .infinity, minHeight: box.height, alignment: .leading)
             caption
+            if let figure, let label { ComparisonFigure(figure: figure, side: label) }
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { column = $0 }

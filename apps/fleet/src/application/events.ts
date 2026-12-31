@@ -3,7 +3,7 @@
 // events (§7; body: LaneEvent), a job view (design §4), a lane's Run (ADR-0032; body: RunView, runs.ts), the Rollout
 // as it stands, on every change of it (updates §7; body: RolloutWire, node: ""), and the usage tap (plan 4.5 item 4;
 // body: UsageTapBody). One subscriber that throws never keeps the others from hearing an event.
-export type FleetEvent = { t: "inventory" | "health" | "status" | "conflict" | "alert" | "delivery" | "lane" | "job" | "run" | "rollout" | "usage"; node: string; body: unknown };
+export type FleetEvent = { t: "inventory" | "health" | "status" | "conflict" | "alert" | "delivery" | "lane" | "job" | "changes" | "run" | "rollout" | "usage"; node: string; body: unknown };
 
 export class EventHub {
   #subscribers = new Set<(e: FleetEvent) => void>();

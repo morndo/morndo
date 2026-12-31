@@ -95,6 +95,7 @@ export async function startInProcessHub(o: {
   // `fleetSocket`: this hub's fleet, the absolute path MORNDO_FLEET_SOCKET is for the process. A test with a fleet
   // passes it, and it is set on the config. Without one, the property stays off the config.
   fleetSocket?: string;
+  changes?: NonNullable<Parameters<typeof startHttp>[0]["changes"]>;
   // `deferNotificationBoard`: skip the empty first board. A test that polls and then takes that look itself, as the
   // process does after its first poll, passes true. The default still takes the empty board, so a later decision pushes.
   deferNotificationBoard?: boolean;
@@ -229,6 +230,7 @@ export async function startInProcessHub(o: {
     steering: o.steering ? o.steering(store) : new SteeringService(store, tmux, o.now ?? Date.now, () => access.policy(), inbox, undefined, undefined, undefined, null,
       queue ? { queue, isManager: id => id === o.manager } : null, () => o.manager ?? null),
     escalations, remote, inbox, reading: new ReadingService(store), presence: new PresenceService(store, o.now), queue, ...(o.alerts ? { alerts: o.alerts } : {}),
+    ...(o.changes ? { changes: o.changes } : {}),
     push: { publicKey: vapid.publicKey, notifications },
     board: { service: board, agents, proof }, usage, jobs, briefs,
     engines: o.engines ? new EnginesService({ cli: enginesCli(o.engines.bin, o.engines.env), store, policy: () => access.policy(), ...(o.now ? { now: o.now } : {}) }) : null,

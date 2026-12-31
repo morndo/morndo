@@ -54,6 +54,7 @@ export const parts = [
     "PullsPageTests",
     "Round3Tests",
     "SignInUITests",
+    "SingleMainWindowTests",
     "TopicPageTests",
   ],
 ];

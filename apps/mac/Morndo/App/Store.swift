@@ -17,6 +17,8 @@ enum StoreKey: String, CaseIterable {
     case pinnedSignIns
     /// Latest brief notice by hub address, kept across app restarts.
     case briefNotices
+    /// Currently open questions already seen, by hub address.
+    case questionNotices
 }
 
 extension StoreKey {

@@ -52,6 +52,11 @@ How to write well within the rules:
 
 ## The template
 
+If the item named by `ref` is missing from the manager's list, the hub marks the request settled ten minutes
+after it opens unless the manager adds the item by then. A draft opens when the manager forwards it.
+Restating an open request starts a fresh ten minutes. To remove a reference, withdraw the request or draft
+and file it again without the `ref` line.
+
 `morndo-decide template` prints it.
 
 ````markdown
@@ -63,7 +68,7 @@ recommend: <the key of the option you recommend>
 blocking: <true or false; optional>
 project: <optional>
 task: <a board task such as T-12; optional>
-ref: <ny- and your own id, such as ny-742; optional>
+ref: <the id of an item already on the manager's list, such as ny-742, or leave this line out>
 ---
 
 # <Verb> option <KEY>: <what it does>
@@ -253,7 +258,7 @@ done: <button words, optional, defaults to Done>
 blocking: <true or false, optional>
 project: <optional>
 task: <a board task such as T-12, optional>
-ref: <ny- and your own id, such as ny-742, optional>
+ref: <the id of an item already on the manager's list, such as ny-742, or leave this line out>
 ---
 
 # <What to do, starting with a verb>
@@ -343,15 +348,22 @@ Today: The first line
 ```
 Your parcel is ready.
 ```
+Figure: 52 of 100 leave | Last 14 days
 After:
 ```
 Shelf C · Pickup code 4821
 ```
+Figure: About 38 leave | Estimate, small test
 Copy: The message to the depot
 ```
 Please hold box 4 on shelf C until Friday.
 ```
 ````
+
+Only `## Examples` treats `Figure:` as a label. Inside a fence it stays literal.
+If the change has a number, give both sides a `Figure:`. Put it directly below the closing fence or the
+`Picture:` line. Write a value of 1–32 characters and optionally add `|` and a note of 1–60 characters.
+Keep each on one line. Write `\|` for a literal bar. The hub refuses figures that redaction would change.
 
 Write one to six blocks in order. A pair counts as one. Use one optional title of up to 80 characters per block.
 Put a fence of at least three backticks on its own line before and after each text. Close with the same count.
@@ -367,8 +379,10 @@ For JSON add an optional top-level `blocks` array to the brief. The same three b
 [
   { "kind": "example", "title": "A pickup notice", "text": "  Shelf C    Box 4" },
   { "kind": "comparison", "title": "The first line",
-    "today": { "kind": "text", "text": "Your parcel is ready." },
-    "after": { "kind": "text", "text": "Shelf C · Pickup code 4821" } },
+    "today": { "kind": "text", "text": "Your parcel is ready.",
+      "figure": { "value": "52 of 100 leave", "note": "Last 14 days" } },
+    "after": { "kind": "text", "text": "Shelf C · Pickup code 4821",
+      "figure": { "value": "About 38 leave", "note": "Estimate, small test" } } },
   { "kind": "copy", "title": "The message to the depot", "text": "Please hold box 4 on shelf C until Friday." }
 ]
 ```

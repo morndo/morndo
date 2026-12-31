@@ -26,19 +26,27 @@ private final class Round4Hub: Hub, Sendable {
 }
 
 private actor ReadGate {
+    private let blockAt: Int
     private var blocked: CheckedContinuation<Void, Never>?
     private var entries = 0
+    private var released = false
     private(set) var callbackReturned = false
+
+    init(blockAt: Int = 2) { self.blockAt = blockAt }
 
     func enter(_ path: String) async {
         guard path == Path.brief else { return }
         entries += 1
-        if entries == 2 { await withCheckedContinuation { blocked = $0 } }
+        if entries == blockAt, !released { await withCheckedContinuation { blocked = $0 } }
     }
 
     func count() -> Int { entries }
     func markCallbackReturned() { callbackReturned = true }
-    func release() { blocked?.resume(); blocked = nil }
+    func release() {
+        released = true
+        blocked?.resume()
+        blocked = nil
+    }
 }
 
 @MainActor
@@ -89,6 +97,35 @@ struct Round4Tests {
         hub.reply(Path.decision("d1"), "decision-d1")
         #expect(await until { model.page == .decision("d1") })
         #expect(model.pendingLink == nil)
+    }
+
+    @Test func aVerifiedCrossHubLinkOpensWhileTheTargetBriefIsStillLoading() async {
+        let gtm = MockHub.gtm()
+        let dev = MockHub.gtm()
+        let gate = ReadGate(blockAt: 1)
+        let target = Round4Hub(dev, observeRead: { await gate.enter($0) })
+        let options = LaunchOptions.parse(["--hub-url", "https://orchard.example",
+                                           "--hub-url-dev", "https://meadow.example"])
+        let model = AppModel(options: options, store: MemoryStore(),
+                             makeHub: {
+                                 if $0.url.host() == "meadow.example" { return target }
+                                 return gtm
+                             },
+                             linkRetryDelays: [.milliseconds(40)], display: .plain)
+        dev.fail(Path.decision("d1"), HubFailure.http(status: 503, problem: nil))
+        await model.start()
+        await model.open(url: URL(string: "morndo://dev/decision/d1")!)
+        #expect(model.linkCheckNotice != nil)
+        #expect(model.module == .gtm)
+
+        dev.reply(Path.decision("d1"), "decision-d1")
+        let briefIsLoading = await until { await gate.count() == 1 }
+        #expect(briefIsLoading)
+        #expect(model.module == .dev)
+        #expect(model.page == .decision("d1"))
+        #expect(model.linkCheckNotice == nil)
+        await gate.release()
+        #expect(await until { model.decision?.view != nil })
     }
 
     @Test func repeatedFailuresDropTheLinkAfterAFewChecks() async {

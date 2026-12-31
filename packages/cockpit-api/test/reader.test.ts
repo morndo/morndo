@@ -25,6 +25,18 @@ it("keeps the hub strict and maps new event and enum values for installed reader
   expect(parseFeedFrame({ type: "feed.reset" })).toEqual({ ok: true, value: { type: "feed.reset" } });
 });
 
+it("reads comparison sides with and without a figure", () => {
+  for (const side of [{ kind: "text", text: "Open" },
+    { kind: "picture", id: "dot", caption: "Status", alt: "One dot", width: 1, height: 1 }]) {
+    expect(validate("DecisionSide", { ...side, figure: { note: "Missing value" } }).ok).toBe(false);
+    for (const fields of [{}, { figure: { value: "30" } }, { figure: { value: "30", note: "Trial" } }]) {
+      const sample = { ...side, ...fields };
+      expect(validate("DecisionSide", sample).ok).toBe(true);
+      expect(parseResponse("DecisionSide", sample)).toMatchObject({ ok: true, value: sample });
+    }
+  }
+});
+
 it("skips a new decision block and a new side while retaining the other words", () => {
   const copy = { kind: "copy", title: "Receipt", text: "  **Two** days  " };
   const newer = { kind: "later", value: 7 };

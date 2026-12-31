@@ -94,16 +94,18 @@ it("restricts PNG GET and HEAD to the owner of the exact decision version", asyn
   async function file(path: string) {
     const encoded = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
     const part = { kind: "picture", file: "dot", caption: "First pass", alt: "A dot" };
+    const today = { ...part, figure: { value: "12 steps", note: "Trial" } };
+    const after = { kind: "text", text: "Finish", figure: { value: "3 steps" } };
     const response = await fetch(hub.base + "/api/agent/decisions" + path, {
       method: path ? "PUT" : "POST", headers: { authorization: "Bearer " + token, "content-type": "application/vnd.morndo.brief+json" },
-      body: JSON.stringify({ brief: { json: { ...briefJson(), blocks: [part, { kind: "comparison", today: part, after: part }] } }, pictures: { dot: encoded } }),
+      body: JSON.stringify({ brief: { json: { ...briefJson(), blocks: [part, { kind: "comparison", today, after }] } }, pictures: { dot: encoded } }),
     });
     expect(response.status).toBe(201);
     hub.escalations.poll();
     const queue = await readCockpit(hub, "/api/cockpit/decisions", owner);
     const id = (queue.body as { items: { id: string }[] }).items.find(i => i.id.startsWith((path.slice(1) || "d-1") + "--"))!.id;
     const detail = await readCockpit(hub, "/api/cockpit/decisions/" + id, owner);
-    expect(detail.body).toMatchObject({ blocks: [{ kind: "picture" }, { today: { kind: "picture" }, after: { kind: "picture" } }] });
+    expect(detail.body).toMatchObject({ blocks: [{ kind: "picture" }, { today: { kind: "picture", figure: today.figure }, after }] });
     const first = (detail.body as { blocks: { id: string }[] }).blocks[0]!;
     return { base: hub.base + "/api/cockpit/decisions/" + id + "/pictures/", picture: first.id };
   }
@@ -128,7 +130,7 @@ it("restricts PNG GET and HEAD to the owner of the exact decision version", asyn
   const head = await get(path, "HEAD");
   expect(head.status).toBe(200);
   expect(head.headers.get("content-type")).toBe("image/png");
-  expect(head.headers.get("cockpit-contract")).toBe("1.20.0");
+  expect(head.headers.get("cockpit-contract")).toBe("1.21.0");
   expect(head.headers.get("cache-control")).toBe("private, no-store");
   expect(head.headers.get("x-content-type-options")).toBe("nosniff");
   expect(head.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");

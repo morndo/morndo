@@ -28,6 +28,7 @@ import { fleetDeliveries } from "./fleet-deliveries.ts";
 import { DecisionLater } from "../application/decision-later.ts";
 import { askForDecision, decisionIdOf, openAskCount, watchDecisions } from "../application/cockpit-views/decisions.ts";
 import { membersView } from "../application/cockpit-views/members.ts";
+import { pullsView, type ChangesSource, type PullsReadView } from "../application/cockpit-views/pulls.ts";
 import { draftsView } from "../application/cockpit-views/lists.ts";
 import { laneLead } from "../application/cockpit-views/lane.ts";
 import { watchLaneTasks } from "../application/lane-board-watch.ts";
@@ -292,6 +293,7 @@ export function startHttp(p: {
   board?: { service: BoardService; agents: AgentAccess; proof?: ProofService } | null;   // ADR-0015: the board (proof: ADR-0035, B13; absent: briefs are not seeded); null: off
   usage?: UsageService | null;                                              // ADR-0016: the accounts' usage; null: off
   queue?: ManagerQueue | null;                                              // the manager's delivery queue (fleet-clients §9.1); null without a fleet
+  changes?: ChangesSource;
   jobs?: JobsService | null;                                                // the fleet's job mirror; null: off
   alerts?: AlertsService | null;                                            // the fleet's alerts in the app; null: no fleet
   transcription?: TranscriptionService | null;                              // ADR-0021; null: the plugin is not wired
@@ -1100,6 +1102,7 @@ export function startHttp(p: {
         members: () => membersView(principal.name, p.store.people(), p.store.pendingInvitations(clock()), rights.grants.held()),
         accounts: () => readAccountViews().accounts,
         usage: () => readAccountViews().usage,
+        pulls: readPulls,
         rights,
         access: topicId => topicAccess.view(topicId),
         person: who => cockpitPersonOf(who),
@@ -2194,6 +2197,26 @@ export function startHttp(p: {
       "", body,
     ].join("\r\n"));
   };
+  function readPulls(): PullsReadView {
+    return pullsView(p.changes?.list() ?? [], observation.snapshot().workers);
+  }
+
+  const pullItems = () => new Map(readPulls().items.map(item => [item.id, JSON.stringify(redactFeed(item))]));
+  let previousPulls = pullItems();
+  function pullsChanged(): void {
+    const next = pullItems();
+    const ids = new Set([...previousPulls.keys(), ...next.keys()]);
+    const changed = [...ids].filter(id => previousPulls.get(id) !== next.get(id));
+    // A changed timestamp can move the same rendered item without changing any of its fields.
+    if (changed.length === 0) {
+      const priorOrder = [...previousPulls.keys()];
+      changed.push(...[...next.keys()].filter((id, i) => id !== priorOrder[i]));
+    }
+    previousPulls = next;
+    cockpitFeed.publish(changed.map(pullId => ({ type: "pull.changed", pullId })), { actor: OWNER_ID, audience: [OWNER_ID] });
+  }
+  const stopPulls = p.changes?.subscribe(pullsChanged);
+
   const stopCockpitRoster = observation.subscribe({
     events: (events) => {
       try {
@@ -2207,6 +2230,7 @@ export function startHttp(p: {
         }
         if (stopAccountWatch && events.some(({ body }) => body.type === "WorkerAppeared" || body.type === "WorkerGone"
           || body.type === "WorkerOfflineChanged" || body.type === "WorkerRenamed")) accountsChanged();
+        if (p.changes && events.some(({ body }) => body.type === "WorkerAppeared" || body.type === "WorkerGone" || body.type === "WorkerRenamed")) pullsChanged();
         const ids = sidebarWorkerIds(events).filter(id => !work.lanes.closed(cockpitLaneId(id)));
         if (ids.length === 0) return;
         cockpitFeed.lanes(ids, forWhom);
@@ -2656,6 +2680,7 @@ export function startHttp(p: {
       const stopped = stopRelay?.();
       watch.stop();
       stopCockpitRoster();
+      stopPulls?.();
       stopManagerQueue?.();
       managerChat.stop();
       if (managerChange) clearImmediate(managerChange);
