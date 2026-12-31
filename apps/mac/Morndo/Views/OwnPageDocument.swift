@@ -29,8 +29,12 @@ extension OwnPageBrowser {
         h1 { font-size: \(size.fs2xl)px; }
         h2 { font-size: \(size.fsXl)px; }
         h3 { font-size: \(size.fsTitle)px; }
-        a, button { color: \(css(colours.ok)); }
-        button { border: 0; background: none; padding: 0; font: inherit; cursor: pointer; text-decoration: underline; }
+        a { color: \(css(colours.text)); font-weight: 500; text-decoration: underline; text-underline-offset: 3px; }
+        button {
+            border: 0; background: none; color: \(css(colours.text2)); padding: 0;
+            font: inherit; cursor: pointer; text-decoration: underline;
+        }
+        button[aria-label="Copied"] { color: \(css(colours.ok)); }
         img, video { max-width: 100%; }
         table { border-collapse: collapse; }
         td, th { text-align: start; border-bottom: 1px solid \(css(colours.line)); padding: \(space.sp2)px \(space.sp3)px; }
@@ -57,7 +61,13 @@ extension OwnPageBrowser {
         for (const kind of ['contextmenu', 'dragenter', 'dragover', 'drop']) {
             addEventListener(kind, stop, true);
         }
+        // The new document must not move keyboard focus away from the rest of the app.
+        const removeAutofocus = () => document.querySelectorAll('[autofocus]').forEach(node => node.removeAttribute('autofocus'));
+        const parser = new MutationObserver(removeAutofocus);
+        parser.observe(document, {childList: true, subtree: true});
         addEventListener('DOMContentLoaded', () => {
+            removeAutofocus();
+            parser.disconnect();
             document.documentElement.style.setProperty('overscroll-behavior', 'none', 'important');
             document.body?.style.setProperty('overscroll-behavior', 'none', 'important');
         }, {once: true});
