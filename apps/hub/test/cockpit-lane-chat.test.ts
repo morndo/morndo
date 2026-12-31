@@ -535,3 +535,22 @@ it("a replay and an older page cannot renew the owner's read", async () => {
   expect(await post(g.who, "ash-expired")).toMatchObject({ status: 400, body: { detail: changed } });
   expect(g.typed).toHaveBeenCalledTimes(1);
 });
+
+it("a newest page with a known session counts even while offline", async () => {
+  const g = await grove();
+  await g.roster("offline");
+  expect(g.observation.session("%3")?.sessionId).toBe("ash-session");
+  await read(g.who);
+  const answer = await post(g.who);
+  expect(answer).toMatchObject({ status: 200, body: { message: { delivery: { state: "failed" } } } });
+  expect(g.typed).not.toHaveBeenCalled();
+});
+
+it("a thirty-day-old read expires even before the daily cleanup", async () => {
+  const g = await grove();
+  await read(g.who);
+  g.advance(31 * 86_400_000);
+  g.who.cookie = await signedCookie(g.who.hub);
+  expect(await post(g.who)).toMatchObject({ status: 400, body: { detail: changed } });
+  expect(g.typed).not.toHaveBeenCalled();
+});
