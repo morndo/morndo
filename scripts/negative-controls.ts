@@ -71,6 +71,13 @@ export const CONTROLS: Control[] = [
     replace: "worker, text, key, uploads, undefined, undefined, undefined, false, undefined, receipt, place.session)",
     run: ["apps/hub/test/cockpit-lane-chat.test.ts"], expect: "refuses a renamed window" },
   // Relay owner consent and restored databases (docs/relay/hub.md).
+  { id: "relay-drop-follows-active-pass", task: "relay", file: "apps/hub/src/adapters/http.ts",
+    find: 'if (body.action === "drop") void relay.refreshForTap().catch(() => {});',
+    replace: 'if (body.action === "drop") void relay.tick();',
+    run: ["apps/hub/test/relay.test.ts"], expect: "Drop starts a fresh read and lease without the timer" },
+  { id: "relay-recall-finished-talk", task: "relay", file: "apps/hub/src/application/relay.ts",
+    find: '    if (t.closed || now >= slot(t.talk).end) continue;\n', replace: "",
+    run: ["apps/hub/test/relay.test.ts"], expect: "a recall preserves Sent in a finished talk" },
   { id: "relay-recall-wish-renew", task: "relay", file: "apps/hub/src/application/relay.ts",
     find: 'c.gap !== "none" || now >= c.renew', replace: "now >= c.renew",
     run: ["apps/hub/test/relay.test.ts"], expect: "an open recall wish renews at the next read" },

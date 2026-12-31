@@ -76,6 +76,7 @@ after it reaches `highest`. A newer counter returns each approved,
 unfetched question to `waiting` and deletes its approval. The question
 keeps its text, hash and original `question_until`. A lower counter
 signals an old copy, even if the cursor mark still matches.
+A recall leaves sent questions in completed or closed talks marked “Sent”.
 
 Once more than 600 seconds have passed since the last confirmed lease,
 the hub returns any approved, unfetched questions to `waiting`. If this
@@ -84,6 +85,7 @@ question that might still be at Relay requests a recall with reason
 `drop`. An outstanding request survives hub restart until a complete
 read learns a newer counter. A question already waiting does not start
 another request on its own.
+Drop starts a pass immediately or queues one after a pass already running, and replies without waiting for Relay.
 
 While a request is pending, Send is unavailable. During a gap the page says
 “The line to Relay was down. Checking whether Grok already has this

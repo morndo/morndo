@@ -1272,6 +1272,7 @@ export function startHttp(p: {
           }
           const error = relay.tap(body);
           if (error) return json(res, 409, { error });
+          if (body.action === "drop") void relay.refreshForTap().catch(() => {});
         } else if (path === "/api/relay/rate" && typeof body.talk === "string") relay.rate(body.talk,body.useful);
         else return json(res,404,{error:"not_found"});
         return json(res,200,{ok:true});

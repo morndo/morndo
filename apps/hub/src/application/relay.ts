@@ -151,11 +151,12 @@ function drop(h: Home, reason: string) {
     }
   }
 }
-function recallQuestions(h: Home, reason: RecallReason, fromRelay: boolean) {
+function recallQuestions(h: Home, reason: RecallReason, fromRelay: boolean, now: number) {
   let changed = false;
   for (const t of h.talks.values()) {
     const q = t.pending;
     if (!q || questionReachedGrok(t)) continue;
+    if (t.closed || now >= slot(t.talk).end) continue;
     if (q.state === "approved") {
       q.state = "waiting";
       q.review = (q.review ?? 0) + 1;
@@ -175,10 +176,10 @@ function record(v: unknown): asserts v is Record<string, unknown> {
 function isRecallReason(v: unknown): v is RecallReason {
   return v === "gap" || v === "restart" || v === "drop";
 }
-function observeRecall(h: Home, recall: number, reason: RecallReason) {
+function observeRecall(h: Home, recall: number, reason: RecallReason, now: number) {
   h.control.recall = recall;
   h.control.gap = "none";
-  recallQuestions(h, reason, true);
+  recallQuestions(h, reason, true, now);
 }
 function acknowledgeSend(q: Pending) {
   if (q.state === "approved") q.resend = false;
@@ -197,7 +198,11 @@ function decodeRow(h: Home, r: Row, now: number) {
   check(r.id[13] === "/" && talkId(talk) && (kind === "report" || kind === "question" || kind === "answer"));
   const t: Talk = h.talks.get(talk) ?? { talk };
   if (r.event === "reapproved") {
-    if (kind === "question" && r.recall === h.control.recall && t.pending) acknowledgeSend(t.pending);
+    const q = t.pending;
+    if (kind === "question" && r.recall === h.control.recall && q?.state === "approved") {
+      if (q.resend && t.question?.body) t.question.time = r.time;
+      acknowledgeSend(q);
+    }
     return;
   }
   if (r.event === "fetched") {
@@ -285,7 +290,7 @@ function page(h: Home, data: Record<string, unknown>, now: number, quarantine: b
     }
   }
   if (cursor === data.highest && data.recall > c.recall && isRecallReason(data.recall_reason)) {
-    observeRecall(h, data.recall, data.recall_reason);
+    observeRecall(h, data.recall, data.recall_reason, now);
   }
   const end = rows.at(-1);
   if (end && !c.old) {
@@ -361,7 +366,7 @@ export class Relay {
     return this.store.change(now, (h) => {
       const c = h.control;
       if (c.running && c.lastLease && now - c.lastLease > 600) {
-        if (recallQuestions(h, "gap", false) && c.gap === "none") c.gap = "gap";
+        if (recallQuestions(h, "gap", false, now) && c.gap === "none") c.gap = "gap";
       }
       for (const t of h.talks.values()) {
         const q = t.pending;
@@ -371,7 +376,7 @@ export class Relay {
           (q.state !== "approved" || c.readIssued > q.until + 30);
         // A refusal from an earlier build may still carry the whole form.
         if (q?.reason === refusal.reason) omit(t, t.report?.time ?? now);
-        else if (q && (t.closed || expired) && q.state !== "dropped" && !questionReachedGrok(t)) {
+        else if (q && ((t.closed && !sent(t, q)) || expired) && q.state !== "dropped" && !questionReachedGrok(t)) {
           q.state = "dropped";
           q.reason = t.closed ? "closed" : "expired";
           delete q.approval;

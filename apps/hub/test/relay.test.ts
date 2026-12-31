@@ -648,6 +648,7 @@ test.each([
   const marks: string[] = [];
   let eventTime = now;
   let recall = 0;
+  let recallReason: "gap" | "drop" | null = null;
   const push = (event: object) =>
     rows.push({
       ...event,
@@ -663,9 +664,9 @@ test.each([
         peer.page.state = "closed";
         return { error: "old_state" };
       }
-      if (v.gap === "1" && Number(v.recall) === recall) {
-        push({ event: "recalled", reason: "gap" });
-        recall = highest();
+      if ((v.gap === "gap" || v.gap === "drop") && Number(v.recall) === recall) {
+        recallReason = v.gap;
+        push({ event: "recalled", reason: recallReason, recall: ++recall });
       }
       return { lease_end: Number(v.until), recall };
     }
@@ -681,7 +682,7 @@ test.each([
       ...peer.page,
       highest: highest(),
       recall,
-      recall_reason: recall ? "gap" : null,
+      recall_reason: recallReason,
       after_mark: after > highest() ? null : after ? mark(after) : zero,
       rows: rows.filter((r) => (r as typeof row).row > after).slice(0, 1),
     };
