@@ -46,9 +46,12 @@ struct PhoneManagerPage: View {
             } action: { _, near in
                 manager.atBottom = near
             }
-            .onChange(of: manager.sentRequest) { position.scrollTo(edge: .bottom) }
-            .onChange(of: chat.messages.last?.id) {
-                if manager.followNewest { position.scrollTo(edge: .bottom) }
+            .onChange(of: chat.messages.last?.id) { _, last in
+                guard let last, manager.followsLastRow(me: workspace.office?.me.id) else { return }
+                position.scrollTo(id: last, anchor: .bottom)
+            }
+            .onChange(of: manager.arrivedSend) { _, id in
+                if let id { position.scrollTo(id: id, anchor: .bottom) }
             }
             .onChange(of: tabs.selected) {
                 if tabs.selected == .manager && manager.followNewest { position.scrollTo(edge: .bottom) }

@@ -44,6 +44,7 @@ final class ChatModel {
     }
     private var localSessionSends: [Cockpit.MessageId: SessionSend] = [:]
     private var sendAttempts: [Cockpit.ThreadId: (text: String, key: String)] = [:]
+    private var refusedRetry: Cockpit.MessageId?
     private var retryKeys: [Cockpit.MessageId: String] = [:]
     private(set) var readFailure: String?
     private(set) var actionFailure: String?
@@ -146,6 +147,15 @@ final class ChatModel {
                 let complete = loaded.nextCursor == nil
                 let replacesHistory = complete || !touchesKept(loaded.messages)
                 thread = loaded
+                // Only a fresh page can settle a refusal. Kept history may
+                // still contain the failed version, or a read may have failed.
+                if let id = refusedRetry, let row = loaded.messages.first(where: { $0.id == id }) {
+                    refusedRetry = nil
+                    if row.delivery?.state != "failed" {
+                        if failedReceipt?.id == id { failedReceipt = nil }
+                        actionFailure = "This message was already sent."
+                    }
+                }
                 keep(loaded, earlier: false, replacing: replacesHistory)
                 readFailure = nil
             }
@@ -317,6 +327,7 @@ final class ChatModel {
         sending = true
         defer { sending = false }
         actionFailure = nil
+        refusedRetry = nil
         let key = retryKeys[message.id] ?? hub.actionKeys.fresh()
         retryKeys[message.id] = key
         var accepted = false
@@ -325,10 +336,25 @@ final class ChatModel {
             if self.place == place { rememberSessionSend(result?.message, session: managerSession) }
             retryKeys[message.id] = nil
             accepted = result?.message?.delivery?.state != "failed"
+            if accepted {
+                if failedReceipt?.id == message.id { failedReceipt = nil }
+            } else if !reloadAfterSend, self.place == place {
+                // The Mac already shows the failure under the outgoing row.
+                actionFailure = "The message could not be sent."
+            }
         } catch {
-            if self.place == place { actionFailure = (error as? HubFailure)?.words() ?? "The hub cannot be reached." }
+            if self.place == place {
+                actionFailure = (error as? HubFailure)?.words() ?? "The hub cannot be reached."
+                // A refusal is definite. A lost response must keep the same
+                // idempotency key and retry the original attempt.
+                if !reloadAfterSend, case .http(let status, _) = error as? HubFailure, status == 400 || status == 409 {
+                    retryKeys[message.id] = nil
+                    refusedRetry = message.id
+                }
+            }
         }
-        if reloadAfterSend, self.place == place { await load() }
+        // Even a hidden composer needs the current receipt after a refusal.
+        if self.place == place, reloadAfterSend || refusedRetry == message.id { await load() }
         return accepted
     }
 
@@ -412,6 +438,7 @@ final class ChatModel {
         actionFailure = nil
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         failedReceipt = nil
+        refusedRetry = nil
         let wentOut = draft
         let key = self.key
         let decision = changing

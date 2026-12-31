@@ -10,14 +10,21 @@ final class PhoneManager {
     private var visible = false
     private var stale: FeedRouter.Views = [.manager, .thread]
     private var reading = false
-    // A retry names its original receipt, including when pressed on the Brief.
-    private var failedDraft: Cockpit.Message?
     private var reference: Cockpit.ManagerRef?
     private var resolved = false
     private(set) var view: Cockpit.ManagerView?
     private(set) var focusRequest = 0
-    private(set) var sentRequest = 0
     private(set) var failure: String?
+
+    var arrivedSend: Cockpit.MessageId? {
+        guard let id = chat.sentMessage, chat.messages.contains(where: { $0.id == id }) else { return nil }
+        return id
+    }
+
+    func followsLastRow(me: Cockpit.PersonId?) -> Bool {
+        chat.newestIsMine(me: me) || followNewest
+    }
+
     var atBottom = true {
         didSet { chat.setNearBottom(atBottom) }
     }
@@ -145,18 +152,14 @@ final class PhoneManager {
 
     func send() async -> Bool {
         guard canWrite, !chat.sending else { return false }
-        if let failedDraft, failedDraft.text == chat.draft.trimmingCharacters(in: .whitespacesAndNewlines) {
+        if let failedDraft = chat.failedReceipt,
+           failedDraft.text == chat.draft.trimmingCharacters(in: .whitespacesAndNewlines) {
             return await retry(failedDraft)
         }
         let accepted = await chat.sendReporting(keepFailedDraft: true)
-        // The Brief has no loaded transcript. The command receipt itself
-        // identifies the row, even when the next read is still pending.
-        if let receipt = chat.failedReceipt { failedDraft = receipt }
         if accepted {
             saveDraft()
-            failedDraft = nil
             atBottom = true
-            sentRequest += 1
         } else {
             flushDraft()
         }
@@ -168,17 +171,14 @@ final class PhoneManager {
     func retry(_ row: Cockpit.Message) async -> Bool {
         guard canWrite, !chat.sending else { return false }
         let before = chat.draft
+        let matchesDraft = chat.failedReceipt?.id == row.id
         let accepted = await chat.retryReporting(row)
         guard accepted else {
             flushDraft()
-            await refresh(.thread)
             return false
         }
-        if failedDraft?.id == row.id {
-            if chat.draft == before && before.trimmingCharacters(in: .whitespacesAndNewlines) == row.text {
-                draft = ""
-            }
-            failedDraft = nil
+        if matchesDraft, chat.draft == before, before.trimmingCharacters(in: .whitespacesAndNewlines) == row.text {
+            draft = ""
         }
         await refresh(.thread)
         return true
