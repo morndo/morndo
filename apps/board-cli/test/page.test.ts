@@ -1,0 +1,134 @@
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it } from "vitest";
+
+const path = "/api/agent/pages";
+const slug = "sample-inventory";
+const title = "Juniper sample inventory";
+const link = `morndo://page/${slug}`;
+const summary = { slug, title, by: "sample-carpenter", updatedAt: "2026-12-01T10:00:00Z" };
+const calls: { method: string | undefined; url: string | undefined; body: unknown }[] = [];
+let server: Server;
+let base: string;
+let dir: string;
+let refusal: { status: number; error: string } | undefined;
+
+beforeEach(async () => {
+  calls.length = 0;
+  refusal = undefined;
+  dir = mkdtempSync(join(tmpdir(), "morndo-page-test-"));
+  server = createServer((req, res) => {
+    let body = "";
+    req.setEncoding("utf8").on("data", chunk => { body += String(chunk); });
+    req.on("end", () => {
+      calls.push({ method: req.method, url: req.url, body: body ? JSON.parse(body) : null });
+      const reply = refusal ? { error: refusal.error } : req.method === "GET" ? { items: [summary] }
+        : req.method === "DELETE" ? { removed: true } : summary;
+      res.writeHead(refusal?.status ?? (req.method === "POST" ? 201 : 200), { "content-type": "application/json" });
+      res.end(JSON.stringify(reply));
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+afterEach(async () => {
+  await new Promise<void>(resolve => server.close(() => resolve()));
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function run(args: string[], stdin = "") {
+  return new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+    const child = spawn(process.execPath, ["--no-warnings", join(import.meta.dirname, "../src/main.ts"), "page", ...args], {
+      env: { ...process.env, MORNDO_HUB: base, MORNDO_AGENT_TOKEN: "sample-board-credential", MORNDO_LANE: "sample-carpenter" },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "", stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+    child.once("error", reject);
+    child.once("close", code => resolve({ code, stdout, stderr }));
+    child.stdin.end(stdin);
+  });
+}
+
+it("puts stdin verbatim, prints the link and stays quiet for a self-contained picture and style", async () => {
+  const html = '<style>p { color: lime }</style>\n<img src="data:image/gif;base64,R0lGODlh">\n';
+  const answer = await run(["put", slug, "--title", title, "-"], html);
+  expect(answer).toEqual({ code: 0, stdout: link + "\n", stderr: "" });
+  expect(calls).toEqual([{ method: "POST", url: path, body: { slug, title, html } }]);
+});
+
+it("reads a file and advises about scripts, handlers, network pictures, network styles and forms without refusing it", async () => {
+  const file = join(dir, "sample.html");
+  const html = `<SCRIPT>document.title = "Birch";</SCRIPT>
+<button onClick = "return false">Sample</button>
+<img src=//stock.example.test/plank.png>
+<link REL="stylesheet" href="https://stock.example.test/style.css">
+<form><button>Send</button></form>`;
+  writeFileSync(file, html);
+  const answer = await run(["put", slug, "--title", title, file]);
+  expect(answer.code, answer.stderr).toBe(0);
+  expect(answer.stdout).toContain(link);
+  for (const note of [/script/i, /handler/i, /network.*(picture|image)/i, /network.*style/i, /form/i]) {
+    expect(answer.stdout + answer.stderr).toMatch(note);
+  }
+  expect(calls).toEqual([{ method: "POST", url: path, body: { slug, title, html } }]);
+});
+
+it("advises about network CSS imports and URLs", async () => {
+  const answer = await run(["put", slug, "--title", title, "-"],
+    '<style>@import "//stock.example.test/sample.css"; p { background: url(https://stock.example.test/p.png); }</style>');
+  expect(answer.code, answer.stderr).toBe(0);
+  expect(answer.stdout + answer.stderr).toMatch(/network.*style/i);
+  expect(answer.stdout + answer.stderr).toMatch(/network.*(picture|image)/i);
+});
+
+it("lists pages as text or one JSON document, and removes by slug", async () => {
+  const text = await run(["list"]);
+  expect(text.code, text.stderr).toBe(0);
+  expect(text.stdout).toContain(title);
+  expect(text.stdout).toContain(link);
+  const json = await run(["list", "--json"]);
+  expect(json.code, json.stderr).toBe(0);
+  expect(JSON.parse(json.stdout)).toEqual({ items: [summary] });
+  const removed = await run(["remove", slug]);
+  expect(removed.code, removed.stderr).toBe(0);
+  expect(removed.stdout).toMatch(new RegExp(`removed.*${slug}`, "i"));
+  expect(calls).toEqual([
+    { method: "GET", url: path, body: null },
+    { method: "GET", url: path, body: null },
+    { method: "DELETE", url: `${path}/${slug}`, body: null },
+  ]);
+});
+
+it.each([
+  [400, "bad_slug", /slug/i],
+  [400, "bad_title", /title.*120/i],
+  [403, "not_yours", /belongs to another/i],
+  [403, "not_allowed", /token.*allowed/i],
+  [404, "page_not_found", /no such page/i],
+  [409, "too_many_pages", /100 pages/i],
+  [413, "page_too_large", /4 (MiB|MB)/i],
+  [503, "updating", /hub.*updat/i],
+] as const)("says the %s %s refusal in words and exits 1", async (status, error, words) => {
+  refusal = { status, error };
+  const answer = await run(["list"]);
+  expect(answer.code).toBe(1);
+  expect(answer.stdout).toBe("");
+  expect(answer.stderr).toMatch(words);
+  expect(answer.stderr).not.toContain(error);
+});
+
+it("documents all three page commands in --help without calling the hub", async () => {
+  const answer = await run(["--help"]);
+  expect(answer.code, answer.stderr).toBe(0);
+  expect(answer.stdout).toContain('page put <slug> --title "<t>" <file>|-');
+  expect(answer.stdout).toContain("page list [--json]");
+  expect(answer.stdout).toContain("page remove <slug>");
+  expect(calls).toEqual([]);
+});
