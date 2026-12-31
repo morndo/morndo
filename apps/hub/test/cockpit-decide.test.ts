@@ -13,6 +13,7 @@ import { cockpitLaneId } from "../src/application/cockpit-views/common.ts";
 import type { SessionAsk } from "../src/application/session-asks.ts";
 import { signinAsk } from "../src/application/signin-asks.ts";
 import { expectApiError, expectContract, openFeed, readCockpit, signedCookie, type OpenFeed } from "./helpers/cockpit.ts";
+import { machineZone } from "./helpers/time-zone.ts";
 import { makeFixtureMember } from "./helpers/people.ts";
 import { ORIGIN, startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 
@@ -762,6 +763,19 @@ describe("shared Later", () => {
       expect(s.started.store.db.prepare("SELECT count(*) AS n FROM decision_later").get()).toEqual({ n: 0 });
     });
   }
+
+  it("offers and saves tomorrow morning in the machine zone when no zone is set", async () => {
+    const machine = machineZone("Asia/Tokyo");
+    try {
+      const s = await start({ items: [task, pricing] });
+      const id = await s.idFor(task.title);
+      expect((await s.detail(await s.idFor(pricing.shortTitle!))).contextLine).toContain("23:00");
+      const morning = "2026-10-02T00:00:00.000Z";
+      expect((await s.detail(id)).laterChoices).toContainEqual(expect.objectContaining({ choice: { kind: "morning" }, until: morning }));
+      accepted(await s.post(later(id, { kind: "morning" }), "sample-morning"));
+      expect(await s.detail(id)).toMatchObject({ laterUntil: morning });
+    } finally { machine.mockRestore(); }
+  });
 
   it.each([
     ["2026-10-01T15:50:00Z", "2026-10-01T16:00:00.000Z", "2026-10-02T07:00:00.000Z"],

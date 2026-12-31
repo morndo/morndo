@@ -1,15 +1,16 @@
 // Inputs the locked cockpit tests do not send: a blank time zone, one open ask, a dotted worker id,
 // a missing thread, a feed cursor of 0, and a command the schema would not accept.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Message } from "@morndo/domain";
 import type { SidebarView, WorkspaceView } from "@morndo/cockpit-api";
 import { cockpitLaneId } from "../src/application/cockpit.ts";
 import { ObservationService } from "../src/application/observation-service.ts";
 import { expectApiError, expectContract, openFeed, readCockpit, signedCookie, startRosterHub } from "./helpers/cockpit.ts";
 import { ORIGIN, startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
+import { machineZone } from "./helpers/time-zone.ts";
 
 let close: (() => Promise<void>) | null = null;
-afterEach(async () => { await close?.(); close = null; });
+afterEach(async () => { await close?.(); close = null; vi.restoreAllMocks(); });
 
 function question(): Message {
   return {
@@ -34,14 +35,15 @@ describe("cockpit edges", () => {
     expectApiError(403, got.body);
   });
 
-  it("reads a blank time zone as UTC", async () => {
+  it("uses the machine zone for a blank time zone", async () => {
+    machineZone("Asia/Tokyo");
     const started = await startInProcessHub({ officeName: "North Annex" });
     close = () => started.close();
     started.store.saveSetting("time_zone", "   ");
     const cookie = await signedCookie(started);
     const got = await readCockpit(started, "/api/cockpit/workspace", cookie);
     const view = expectContract<WorkspaceView>("WorkspaceView", got.status, got.body);
-    expect(view.timezone).toBe("UTC");
+    expect(view.timezone).toBe("Asia/Tokyo");
   });
 
   it("keeps a very long worker id inside the cockpit id length", async () => {

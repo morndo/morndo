@@ -1,12 +1,13 @@
 // Workspace (H4.2): module dev, theme ink, the contract's chat mode, the office's name as the owner when set, the time zone.
 import { hostname } from "node:os";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { contractVersion, type WorkspaceView } from "@morndo/cockpit-api";
 import { expectContract, expectOwner, readCockpit, signedCookie } from "./helpers/cockpit.ts";
 import { startInProcessHub } from "./inprocess-hub.ts";
+import { machineZone } from "./helpers/time-zone.ts";
 
 let close: (() => Promise<void>) | null = null;
-afterEach(async () => { await close?.(); close = null; });
+afterEach(async () => { await close?.(); close = null; vi.restoreAllMocks(); });
 
 async function workspace(officeName?: string | null): Promise<WorkspaceView> {
   const started = await startInProcessHub(officeName === undefined ? {} : { officeName });
@@ -58,8 +59,9 @@ describe("cockpit workspace", () => {
     expect(view.timezone).toBe("Europe/Berlin");
   });
 
-  it("serves UTC when the time zone is unset", async () => {
+  it("serves the machine zone when the time zone is unset", async () => {
+    machineZone("Asia/Tokyo");
     const view = await workspace("North Annex");
-    expect(view.timezone).toBe("UTC");
+    expect(view.timezone).toBe("Asia/Tokyo");
   });
 });
