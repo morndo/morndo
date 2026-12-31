@@ -1314,3 +1314,25 @@ test("a recalled question still expires at its original question_until", async (
   expect(relay.status(talk)).toMatchObject({ state: "dropped", reason: "expired" });
   expect(relay.view().talks[0]!.pending?.reason).toBe("expired");
 });
+
+test("the local outage clock starts when the hub confirms the lease", async () => {
+  const { relay, advance, peer } = await setup();
+  const reply = Promise.withResolvers<unknown>();
+  const started = Promise.withResolvers<void>();
+  peer.reply.mockResolvedValueOnce(peer.page).mockImplementationOnce(() => {
+    started.resolve();
+    return reply.promise;
+  });
+  const poll = relay.tick();
+  await started.promise;
+  advance(5);
+  reply.resolve({ lease_end: now + 120, recall: 0 });
+  await poll;
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+
+  advance(596);
+  expect(relay.status(talk).state).toBe("approved");
+  advance(5);
+  expect(relay.status(talk).state).toBe("waiting");
+});
