@@ -1211,3 +1211,97 @@ test.each(["grok", "answer"])("work hints follow the Relay rows and retain confi
   await add({ event: "confirmed", id: talk + "/question", by });
   expect(open().view().talks[0]?.question).toMatchObject({ confirmed: now });
 });
+
+function addRecall(peer: ReturnType<typeof fake>, reason: "restart" | "gap", time = now) {
+  const row = ++peer.page.highest;
+  peer.page.rows.push({ row, mark: mark(row), time, event: "recalled", reason });
+  return row;
+}
+
+function pageTap(relay: Relay) {
+  const { recall, review } = relay.view().talks[0]!.pending! as unknown as { recall?: number; review?: number };
+  return { ...tap, action: "send", ...(recall === undefined ? {} : { recall, review }) };
+}
+
+test.each([false, true])("recall puts the question back to waiting (question row read: %s)", async (readQuestion) => {
+  const { relay, peer } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap({ ...tap, action: "send" });
+  const before = relay.view().talks[0]!.pending!;
+  const oldPage = pageTap(relay);
+  if (readQuestion) {
+    const m = question(free, 1);
+    peer.page.highest++;
+    peer.page.rows.push({ ...row, row: 2, mark: mark(2), id: talk + "/question", kind: "question", from: "asker", body: m.body, hash: m.hash });
+    await relay.tick();
+  }
+  const recall = addRecall(peer, "restart");
+  await relay.tick();
+  expect(relay.status(talk)).toEqual({ state: "waiting", next: "fetch" });
+  expect(relay.view().talks[0]!.pending).toMatchObject({
+    state: "waiting", reason: "restart", text: before.text, hash: before.hash, until: before.until, recall,
+  });
+  const saved = relayStore(hub.store).change(now, (h) => h.talks.get(talk)?.pending);
+  expect(saved?.approval).toBeUndefined();
+  expect(() => relay.tap(oldPage)).toThrow();
+  relay.tap(pageTap(relay));
+  const status = relay.status(talk);
+  expect(status).toMatchObject({ state: "approved", next: "send" });
+  expect(status.approval?.document).toContain(`\nrecall=${recall}\n`);
+  expect(relay.may(talk, "call")).toBe(false);
+});
+
+test("a recall in flight with a tap rejects the old page", async () => {
+  const { relay, peer, owner } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  const started = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<unknown>();
+  peer.reply.mockImplementationOnce(() => {
+    started.resolve();
+    return response.promise;
+  });
+  const inFlight = owner("tap", pageTap(relay));
+  const result = await Promise.race([
+    inFlight.then((reply) => reply.status),
+    started.promise.then(() => "reading" as const),
+  ]);
+  if (result === "reading") {
+    addRecall(peer, "restart");
+    response.resolve({ ...peer.page, after_mark: mark(1), rows: peer.page.rows.slice(1) });
+  }
+  expect(result === "reading" ? (await inFlight).status : result).toBe(409);
+  expect(relay.status(talk).state).toBe("waiting");
+});
+
+test.each([false, true])("a confirmed lease gap returns consent locally (hub reopened: %s)", async (reopened) => {
+  const { relay, open, advance, peer } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap({ ...tap, action: "send" });
+  const service = reopened ? open() : relay;
+  peer.reply.mockRejectedValue(new Error("line down"));
+  advance(600);
+  await service.tick();
+  expect(service.status(talk).state).toBe("approved");
+  advance(1);
+  expect(service.status(talk)).toEqual({ state: "waiting", next: "nothing" });
+  expect(service.view().talks[0]!.pending).toMatchObject({ state: "waiting", reason: "gap" });
+  advance(12601);
+  expect(service.status(talk)).toMatchObject({ state: "dropped", reason: "expired" });
+});
+
+test("a recalled question still expires at its original question_until", async () => {
+  const { relay, advance, peer } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap({ ...tap, action: "send" });
+  advance(10799);
+  addRecall(peer, "gap", now + 10799);
+  await relay.tick();
+  expect.soft(relay.status(talk).state).toBe("waiting");
+  advance(2);
+  expect(relay.status(talk)).toMatchObject({ state: "dropped", reason: "expired" });
+  expect(relay.view().talks[0]!.pending?.reason).toBe("expired");
+});

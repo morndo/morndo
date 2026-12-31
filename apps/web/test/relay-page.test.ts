@@ -87,6 +87,10 @@ const states = [
   ],
   ["damaged", { ...base, talks: [{ talk, report: { time, unreadable: true } }] }, "Unreadable"],
   ["review", base, "Send"],
+  ["gap recall", { ...base, talks: [{ ...waiting, pending: { ...pending, reason: "gap" } }] },
+    "The line to Relay was down. Please tap again."],
+  ["restart recall", { ...base, talks: [{ ...waiting, pending: { ...pending, reason: "restart" } }] },
+    "Relay restarted. Please tap again."],
   [
     "money",
     {

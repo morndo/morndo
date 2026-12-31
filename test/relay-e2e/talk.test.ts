@@ -233,10 +233,10 @@ void test("7: Stop ends an unsent delivery even after restarting Relay and start
   assert.deepEqual(await r.grok.fetch(), { message: null });
 });
 
-for (const restart of [false, true]) {
+for (const outage of ["short", "restart", "gap"] as const) {
   for (const stopped of [false, true]) {
     for (const queued of [false, true]) {
-      void test(`7: ${queued ? "queued question" : "owner tap"} across an outage${restart ? " and restart" : ""}${stopped ? " with Stop" : " without Stop"}`, async (t) => {
+      void test(`7: ${queued ? "queued question" : "owner tap"} across an outage (${outage})${stopped ? " with Stop" : " without Stop"}`, async (t) => {
         const r = await rig(t);
         await r.sendReport();
         await r.pass();
@@ -250,8 +250,9 @@ for (const restart of [false, true]) {
           await r.stopHub(false);
           assert.equal((await r.view()).confirmed, false);
         }
-        r.advance(121);
-        if (restart) await r.restart();
+        r.advance(outage === "gap" ? 660 : 121);
+        const offline = outage === "gap" && !stopped ? (await r.talk())?.pending?.state : undefined;
+        if (outage === "restart") await r.restart();
         assert.equal((await r.grok.fetch()).error, "lease");
         r.disconnect(false);
 
@@ -265,8 +266,16 @@ for (const restart of [false, true]) {
         if (stopped) {
           assert.deepEqual(await r.grok.fetch(), { message: null });
         } else {
+          if (outage !== "short") {
+            assert.deepEqual(await r.grok.fetch(), { message: null }, "the old tap must not deliver");
+            if (outage === "gap") assert.equal(offline, "waiting", "an offline hub must ask again");
+            assert.equal((await r.talk())?.pending?.state, "waiting");
+            await r.tap();
+            await r.pass();
+          }
           const message = (await r.grok.fetch()).message as Message;
           assert.deepEqual(message?.body, { text: free.text, post: free.post });
+          assert.deepEqual(await r.grok.fetch(), { message: null }, "the new tap must deliver once");
           assert.equal((await r.grok.send("answer", answerBody)).status, "accepted");
           r.advance(601);
           await r.waitLease();
