@@ -115,7 +115,7 @@ struct PhoneChatView<Header: View, Footer: View>: View {
         LazyVStack(alignment: .leading, spacing: 17) {
             ForEach(conversation.messages, id: \.id) { message in
                 PhoneChatRow(conversation: conversation, message: message, newestOwn: newest, zone: zone,
-                             showsAuthor: conversation.isAgent, preview: managerPage ? preview : nil, source: source)
+                             showsAuthor: conversation.isAgent, preview: preview, source: source)
             }
         }
         .scrollTargetLayout()
@@ -152,7 +152,7 @@ private struct PhoneChatRow: View {
     let newestOwn: Cockpit.MessageId?
     let zone: TimeZone
     let showsAuthor: Bool
-    let preview: PhoneChatPreview?
+    let preview: PhoneChatPreview
     let source: Page?
     private var own: Bool { message.author.kind == .person }
 
@@ -177,6 +177,7 @@ private struct PhoneChatRow: View {
                         if let words = ChatMessageCopy.words(message.text, fileName: message.attachment?.name) {
                             PhoneChat.reply(words)
                         }
+                        attachment
                     }
                 }
             } else {
@@ -191,19 +192,18 @@ private struct PhoneChatRow: View {
                         PhoneChat.reply(words)
                     }
                 }
-                if let preview, let file = message.attachment, ChatModel.fileId(file) != nil {
-                    Button {
-                        Task { await chat.openFile(file, present: preview.present) }
-                    } label: {
-                        Label(file.name, systemImage: "doc").phoneSans(15).frame(minHeight: 44)
-                    }
-                    .disabled(preview.url != nil)
-                }
+                attachment
                 receipt
             }
         }
         .frame(maxWidth: .infinity, alignment: own ? .trailing : .leading)
         .privacySensitive()
+    }
+
+    @ViewBuilder private var attachment: some View {
+        if let file = message.attachment {
+            PhoneChatFile(file: file, chat: chat, preview: preview)
+        }
     }
 
     private func noteGroup(_ notes: [Cockpit.ManagerChatNote]) -> some View {
@@ -246,6 +246,30 @@ private struct PhoneChatRow: View {
         }
         .phoneSans(13, relativeTo: .caption)
         .foregroundStyle(PhoneColor.muted)
+    }
+}
+
+private struct PhoneChatFile: View {
+    let file: Cockpit.Attachment
+    let chat: ChatModel
+    let preview: PhoneChatPreview
+
+    var body: some View {
+        if ChatModel.fileId(file) != nil {
+            Button {
+                Task { await chat.openFile(file, present: preview.present) }
+            } label: {
+                Label {
+                    Text(verbatim: file.name).phoneWrap()
+                } icon: {
+                    Image(systemName: "doc")
+                }
+                .phoneSans(15).frame(minHeight: 44)
+            }
+            .disabled(preview.url != nil)
+        } else {
+            Text(verbatim: file.name).phoneSans(15).phoneWrap()
+        }
     }
 }
 

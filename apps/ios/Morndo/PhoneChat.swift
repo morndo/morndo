@@ -60,6 +60,7 @@ final class PhoneChat {
         self.draftFile = draftFile
         self.hub = hub
         chat = ChatModel(hub: hub, offersEngines: false, reloadAfterSend: false)
+        chat.onDraftAttemptChange = { [weak self] in self?.saveDraft() }
     }
 
     var draft: String {
@@ -91,8 +92,9 @@ final class PhoneChat {
         pendingSave = nil
         guard let draftFile else { return }
         do {
-            try draftFile.save(chat.draft)
-            draftWarning = nil
+            try draftFile.save(chat.draft, attempt: chat.draftAttempt)
+            // Completing a send can remove the file even when writing it failed.
+            if !posting || chat.draftAttempt != nil { draftWarning = nil }
         } catch {
             draftWarning = "This draft could not be saved on this phone."
         }
@@ -112,9 +114,10 @@ final class PhoneChat {
 
     private func open() {
         chat.open(page)
-        if let draftFile, chat.draft.isEmpty {
+        if let draftFile, chat.draft.isEmpty, chat.draftAttempt == nil {
             do {
-                chat.draft = try draftFile.read()
+                let saved = try draftFile.load()
+                chat.restoreDraft(saved.words, attempt: saved.attempt)
             } catch {
                 draftWarning = "The saved draft could not be opened."
             }
@@ -180,8 +183,8 @@ final class PhoneChat {
         guard canWrite, !posting else { return false }
         let lastOwn = isAgent ? chat.messages.last { $0.author.kind == .person } : nil
         let attempted = chat.failedReceipt ?? lastOwn
-        if let attempted, attempted.delivery?.state == "failed",
-           attempted.text == chat.draft.trimmingCharacters(in: .whitespacesAndNewlines) {
+        let text = chat.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if chat.draftAttempt?.text != text, let attempted, attempted.delivery?.state == "failed", attempted.text == text {
             return await retry(attempted, from: source)
         }
         posting = true
@@ -193,7 +196,7 @@ final class PhoneChat {
         } else {
             flushDraft()
         }
-        if accepted || chat.failedReceipt != nil || needsNewRead {
+        if accepted || chat.failedReceipt != nil || chat.draftAttempt?.uncertainMessageId != nil || needsNewRead {
             await refresh(.thread)
         }
         return accepted
@@ -204,16 +207,11 @@ final class PhoneChat {
         guard canWrite, !posting else { return false }
         posting = true
         defer { posting = false }
-        let before = chat.draft
-        let matchesDraft = isAgent || chat.failedReceipt?.id == row.id
         let accepted = await chat.retryReporting(row, source: source?.chatPlace.page, deferRefusalRead: isAgent)
         guard accepted else {
-            if isAgent { await refresh(.thread) }
+            if isAgent || chat.draftAttempt?.uncertainMessageId != nil { await refresh(.thread) }
             flushDraft()
             return false
-        }
-        if matchesDraft, chat.draft == before, before.trimmingCharacters(in: .whitespacesAndNewlines) == row.text {
-            draft = ""
         }
         await refresh(.thread)
         return true

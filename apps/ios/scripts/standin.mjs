@@ -246,6 +246,13 @@ function agentThread(lane, name, messages) {
   };
 }
 
+const offerFiles = [
+  { id: "00000000000000000000000000000001", name: "offer-notes.txt",
+    caption: "The draft for review.", contents: "Review the yearly offer before sending.\n" },
+  { id: "00000000000000000000000000000002", name: "offer-counts.txt",
+    contents: "Two copies for the sample folder.\n" },
+];
+
 function designAgents() {
   const stamp = time => `2026-12-30T${time}:00+01:00`;
   return designRoster().map(([id, name, project, state, , hour]) => {
@@ -274,6 +281,13 @@ function designAgents() {
           "Yes. I tried four sizes. The price stays in view on all of them."),
         agentMessage("m90006", site, stamp("09:18"), "Then only your OK is missing."),
       );
+    }
+    if (!design && id === offerId) {
+      for (const [index, file] of offerFiles.entries()) {
+        const text = file.caption ? `${file.name} — ${file.caption}` : file.name;
+        const message = agentMessage(`m${90007 + index}`, laneActor(id, name), stamp(hour), text);
+        messages.push({ ...message, attachment: { name: file.name, url: `https://workshop.example/api/files/${file.id}` } });
+      }
     }
     return { lane, thread: agentThread(lane, name, messages) };
   });
@@ -342,7 +356,9 @@ const fixture = plain ? { ...plainFixture(), ...thinPages() } : {
   projectSidebar: designSidebar, projectUsage: designUsage, phoneAgents: designAgents(),
   projectWorkspace: view => ({ ...view, workspace: { ...view.workspace, name: "Fernhill" },
     module: { ...view.module, name: "Studio" } }),
-  ...(design && { projectBrief, seedDecision }),
+  ...(design ? { projectBrief, seedDecision } : {
+    phoneFiles: new Map(offerFiles.map(file => [`/api/cockpit/files/${file.id}`, file.contents])),
+  }),
 };
 const clock = design ? () => "2026-12-30T09:41:00+01:00" : plain ? () => at : undefined;
 const { port, close } = await start("gtm", requestedPort, clock, undefined, { ...fixture, projectManager, seedManager });

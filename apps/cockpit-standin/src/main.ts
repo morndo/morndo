@@ -121,6 +121,7 @@ export async function start(
     projectManager?: (view: ManagerView) => ManagerView;
     seedManager?: (view: ThreadView) => ThreadView;
     phoneAgents?: readonly PhoneAgentSeed[];
+    phoneFiles?: ReadonlyMap<string, string>;
     projectUsage?: (view: UsageView) => UsageView;
     projectWorkspace?: (view: WorkspaceView) => WorkspaceView;
   },
@@ -223,6 +224,16 @@ export async function start(
       }
       if (auth && await auth.serve(req, res, url)) return;
       const session = auth && (url.pathname === BASE || url.pathname.startsWith(`${BASE}/`)) ? auth.require(req) : undefined;
+      // The phone's read-only samples use the hub's chat file download path.
+      const phoneFile = options?.phoneFiles?.get(url.pathname);
+      if (phoneFile !== undefined && (req.method === "GET" || req.method === "HEAD")) {
+        res.writeHead(200, {
+          "content-type": "text/plain; charset=utf-8", "cache-control": "no-store",
+          "x-content-type-options": "nosniff", "cockpit-contract": contractVersion,
+        });
+        res.end(req.method === "HEAD" ? undefined : phoneFile);
+        return;
+      }
       const route = matchRoute(url.pathname);
       if (!route) throw missing("route");
       const method = req.method?.toLowerCase() ?? "";

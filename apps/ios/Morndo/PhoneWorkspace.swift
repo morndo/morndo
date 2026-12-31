@@ -125,7 +125,7 @@ final class PhoneWorkspace {
                 await refresh(failedReads)
             }
         case .active:
-            await currentAgent?.refresh()
+            currentAgent?.requestRefresh()
         default:
             break
         }
@@ -148,9 +148,9 @@ final class PhoneWorkspace {
             var views = FeedRouter.affected(by: frame)
             if case .event(let event) = frame {
                 if !PhoneManager.readsChat(event.body) { views.remove(.thread) }
-                await currentAgent?.receive(event.body)
+                currentAgent?.requestRead(for: event.body)
             } else {
-                await currentAgent?.refresh()
+                currentAgent?.requestRefresh()
             }
             await refresh(views)
         case .unreadable:
@@ -172,9 +172,8 @@ final class PhoneWorkspace {
     }
 
     func refresh() async {
-        async let agent: Void? = currentAgent?.refresh()
+        currentAgent?.requestRefresh()
         await refresh(.all)
-        await agent
     }
 
     func openAgent(_ row: PhoneAgents.Row) {
@@ -192,7 +191,7 @@ final class PhoneWorkspace {
         managerAtFront = showsManager
         updateChatVisibility()
         guard !needsForegroundRead else { return }
-        if openedAgent, let currentAgent { Task { await currentAgent.refresh() } }
+        if openedAgent { currentAgent?.requestRefresh() }
         if openedManager { Task { await self.manager.refresh([]) } }
     }
 

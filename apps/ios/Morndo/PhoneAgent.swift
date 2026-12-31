@@ -9,8 +9,9 @@ final class PhoneAgent {
     let conversation: PhoneChat
     private let hub: any Hub
     private var visible = false
-    private var needsLane = true
-    private var readingLane = false
+    private var needsLane = false
+    private var needsThread = false
+    @ObservationIgnored private var readTask: Task<Void, Never>?
     private(set) var kind: Kind = .loading
     private(set) var lane: Cockpit.LaneView?
     private(set) var readFailure: String?
@@ -28,7 +29,11 @@ final class PhoneAgent {
     func selectManager(_ selected: Bool) async {
         showsManager = selected
         updateConversationVisibility()
-        if !selected { await conversation.refresh(.thread) }
+        if !selected, visible {
+            needsThread = true
+            startRead()
+            await readTask?.value
+        }
     }
 
     private func updateConversationVisibility() {
@@ -36,7 +41,6 @@ final class PhoneAgent {
     }
 
     func updateVisibility(_ value: Bool) {
-        if value && !visible { needsLane = true }
         visible = value
         updateConversationVisibility()
     }
@@ -49,46 +53,74 @@ final class PhoneAgent {
 
     func refresh() async {
         guard visible else { return }
+        requestRefresh()
+        await readTask?.value
+    }
+
+    func requestRefresh() {
+        guard visible else { return }
         needsLane = true
-        await readLane()
+        needsThread = true
+        startRead()
+    }
+
+    func requestRead(for event: Cockpit.FeedEventBody) {
+        guard visible else { return }
+        let thread = Page.lane(id).chatPlace.threadId
+        switch event {
+        case .messagePosted(let body) where body.threadId == thread: needsThread = true
+        case .threadChanged(let body) where body.threadId == thread: needsThread = true
+        case .laneChanged(let body) where body.laneId == id: return requestRefresh()
+        case .laneRemoved(let body) where body.laneId == id: return requestRefresh()
+        case .laneFiled(let body) where body.laneId == id: return requestRefresh()
+        default: return
+        }
+        startRead()
     }
 
     func receive(_ event: Cockpit.FeedEventBody) async {
         guard visible else { return }
-        let thread = Page.lane(id).chatPlace.threadId
-        switch event {
-        case .messagePosted(let body) where body.threadId == thread: await conversation.refresh(.thread)
-        case .threadChanged(let body) where body.threadId == thread: await conversation.refresh(.thread)
-        case .laneChanged(let body) where body.laneId == id: await refresh()
-        case .laneRemoved(let body) where body.laneId == id: await refresh()
-        case .laneFiled(let body) where body.laneId == id: await refresh()
-        default: break
+        requestRead(for: event)
+        await readTask?.value
+    }
+
+    private func startRead() {
+        guard readTask == nil else { return }
+        readTask = Task { await drainReads() }
+    }
+
+    // Consume each dirty bit at the start of its read. The feed can mark it
+    // again while the read is suspended, without starting a second reader.
+    private func drainReads() async {
+        defer { readTask = nil }
+        while visible && (needsLane || needsThread) {
+            if needsLane {
+                needsLane = false
+                await readLane()
+            }
+            if visible && !needsLane && needsThread {
+                needsThread = false
+                await conversation.refresh(.thread)
+            }
         }
     }
 
     private func readLane() async {
-        guard !readingLane else { return }
-        readingLane = true
-        defer { readingLane = false }
-        while visible && needsLane {
-            needsLane = false
-            do {
-                let data = try await hub.getLane(id)
-                do { lane = try JSONDecoder().decode(Cockpit.LaneView.self, from: data) }
-                catch { throw HubFailure.undecodable("lane") }
-                kind = lane?.session == nil ? .window : .session
-                readFailure = nil
-            } catch let failure as HubFailure where failure.isNotFound {
-                lane = nil
-                kind = .gone
-                readFailure = nil
-            } catch {
-                readFailure = (error as? HubFailure)?.words(record: "lane") ?? "The hub cannot be reached."
-            }
-            conversation.allowAgentWriting(kind == .window)
-            updateConversationVisibility()
-            if !needsLane { await conversation.refresh(.thread) }
+        do {
+            let data = try await hub.getLane(id)
+            do { lane = try JSONDecoder().decode(Cockpit.LaneView.self, from: data) }
+            catch { throw HubFailure.undecodable("lane") }
+            kind = lane?.session == nil ? .window : .session
+            readFailure = nil
+        } catch let failure as HubFailure where failure.isNotFound {
+            lane = nil
+            kind = .gone
+            readFailure = nil
+        } catch {
+            readFailure = (error as? HubFailure)?.words(record: "lane") ?? "The hub cannot be reached."
         }
+        conversation.allowAgentWriting(kind == .window)
+        updateConversationVisibility()
     }
 
     var stopQuestion: String? {

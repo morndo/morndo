@@ -58,22 +58,46 @@ struct PhoneDraftFile {
         }
     }
 
-    func read() throws -> String {
-        do {
-            return try String(contentsOf: url, encoding: .utf8)
-        } catch CocoaError.fileReadNoSuchFile {
-            return ""
-        }
+    struct Draft: Codable {
+        let words: String
+        let attempt: ChatDraftAttempt?
     }
 
-    func save(_ words: String) throws {
-        guard !words.isEmpty else { return try remove() }
+    // Every old draft was valid UTF-8. This prefix cannot be mistaken for its words.
+    private static let recordPrefix = Data([0xff, 0x01])
+
+    func read() throws -> String { try load().words }
+
+    func load() throws -> Draft {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
+            return Draft(words: "", attempt: nil)
+        }
+        if data.starts(with: Self.recordPrefix) {
+            return try JSONDecoder().decode(Draft.self, from: data.dropFirst(Self.recordPrefix.count))
+        }
+        guard let words = String(data: data, encoding: .utf8) else {
+            throw CocoaError(.fileReadInapplicableStringEncoding)
+        }
+        return Draft(words: words, attempt: nil)
+    }
+
+    func save(_ words: String, attempt: ChatDraftAttempt? = nil) throws {
+        guard !words.isEmpty || attempt != nil else { return try remove() }
+        let data: Data
+        if let attempt {
+            data = try Self.recordPrefix + JSONEncoder().encode(Draft(words: words, attempt: attempt))
+        } else {
+            data = Data(words.utf8)
+        }
         var folder = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var settings = URLResourceValues()
         settings.isExcludedFromBackup = true
         try folder.setResourceValues(settings)
-        try Data(words.utf8).write(to: url, options: [.atomic, .completeFileProtection])
+        try data.write(to: url, options: [.atomic, .completeFileProtection])
     }
 
     func remove() throws {
