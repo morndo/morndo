@@ -48,22 +48,29 @@ def exercise(machine, owner):
                     sys.exit("First reply lost after enabling tracking on a quiet SSH session")
                 assert tracked(server), "first reply never entered conntrack"
 
+    # Also try a destination the generic output policy permits.
+    for port in (30001, 443):
+        refuse_dial(machine, owner, port)
+    print("Quiet SSH survived first load. Outbound SYN from port 22 blocked.")
+
+
+def refuse_dial(machine, owner, port):
     enter(owner)
-    with socket.create_server(("192.0.2.2", 30001)) as listener:
+    with socket.create_server(("192.0.2.2", port)) as listener:
         listener.settimeout(2)
         enter(machine)
         with socket.socket() as outgoing:
             outgoing.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             outgoing.bind(("192.0.2.1", 22))
             outgoing.setblocking(False)
-            assert outgoing.connect_ex(("192.0.2.2", 30001)) == errno.EINPROGRESS
+            assert outgoing.connect_ex(("192.0.2.2", port)) == errno.EINPROGRESS
             try:
                 accepted, _ = listener.accept()
             except TimeoutError:
-                print("Quiet SSH survived first load. Outbound SYN from port 22 blocked.")
+                return
             else:
                 accepted.close()
-                sys.exit("Machine initiated a connection from port 22")
+                sys.exit(f"Machine initiated a connection from port 22 to {port}")
 
 
 with tempfile.TemporaryDirectory() as tmp:
