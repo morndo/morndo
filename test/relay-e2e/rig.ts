@@ -122,7 +122,7 @@ type View = {
   current: string; stop: number; lease: number; granted: number; running: boolean; recall: number;
   confirmed: boolean; old: boolean; probe: boolean; recover: boolean; reachable: boolean;
   talks: Array<{
-    talk: string; pending?: { text: string; state: string; hash: string; stop: number; recall: number; review: number; recallReason?: string };
+    talk: string; pending?: { text: string; state: string; hash: string; stop: number; recall: number; review: number; recallReason?: string; sent?: boolean };
     omitted?: { reason: string; message: string };
     report?: { body: unknown }; question?: { body: ReturnType<typeof question>["body"] };
     answer?: { body: unknown }; useful?: boolean; closed?: boolean;

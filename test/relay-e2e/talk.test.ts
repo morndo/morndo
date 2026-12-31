@@ -544,7 +544,7 @@ void test("a tap after a restart recall still expires locally if the line stays 
   assert.equal(r.generations.length, 1);
 });
 
-void test("a healthy drop recalls another talk without claiming the line failed", async (t) => {
+void test("a healthy drop preserves Sent in an earlier talk", async (t) => {
   const r = await rig(t);
   await r.sendReport();
   await r.pass();
@@ -567,7 +567,9 @@ void test("a healthy drop recalls another talk without claiming the line failed"
   await r.tap("drop");
   await until("hub did not read the drop recall", async () => (await r.view()).recall > before);
   const { talks } = await r.view();
-  assert.equal(talks.find((talk) => talk.talk === morning.talk)?.pending?.recallReason, "drop", "the other talk names Drop as the reason for recall");
+  const earlier = talks.find((talk) => talk.talk === morning.talk);
+  assert.equal(earlier?.pending?.sent, true, "the earlier talk stays Sent after Drop");
+  assert.equal(earlier?.pending?.recallReason, undefined);
   assert.equal((await r.talk())?.pending?.recallReason, undefined, "the owner-dropped question only records the owner decision");
   assert.deepEqual(await r.grok.fetch(), { message: null });
   assert.equal(r.generations.length, 2);
