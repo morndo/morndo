@@ -150,10 +150,11 @@ fn crash_child() {
     };
     let path = std::env::var_os("RELAY_TEST_STORE").unwrap();
     let key = std::io::read_to_string(std::io::stdin()).unwrap();
-    let core = relay(
+    let core = relay_local(
         path.as_ref(),
         settings(),
         &Arc::new(AtomicI64::new(AM)),
+        80,
         move |stage| {
             if stage == point {
                 let _ = Command::new("kill")
@@ -249,6 +250,7 @@ fn approval_fields_are_bound_and_failures_leave_the_slot_free() {
         ("text", "YWJj"),
         ("text_sha256", &"ab".repeat(32)),
         ("stop", "2"),
+        ("recall", "0"),
         ("issued", "1798785631"),
         ("until", "1798785599"),
         ("nonce", "YQ"),
@@ -431,7 +433,7 @@ fn stop_wins_over_a_call_waiting_to_write() {
     let t = Talk::new();
     let ready = Arc::new(Barrier::new(2));
     let resume = Arc::new(Barrier::new(2));
-    let writer = relay(&t.dir.path().join("relay"), settings(), &t.time, {
+    let writer = relay_local(&t.dir.path().join("relay"), settings(), &t.time, 80, {
         let (ready, resume) = (ready.clone(), resume.clone());
         move |point| {
             if point == "before_action" {
@@ -589,7 +591,7 @@ fn each_signed_number_fits_a_typescript_safe_integer() {
         (
             lease(1, 0, AM, 120),
             1,
-            &["stop", "seen", "issued", "until"][..],
+            &["stop", "seen", "recall", "issued", "until"][..],
         ),
         (read(0, AM), 1, &["after", "issued"][..]),
         (stop(2, AM), 2, &["stop", "issued"][..]),
@@ -597,7 +599,7 @@ fn each_signed_number_fits_a_typescript_safe_integer() {
         (
             approval(AM, 1, 3),
             1,
-            &["post", "table", "item", "stop", "issued", "until"][..],
+            &["post", "table", "item", "stop", "recall", "issued", "until"][..],
         ),
     ] {
         let kind = envelope.document.lines().next().unwrap();

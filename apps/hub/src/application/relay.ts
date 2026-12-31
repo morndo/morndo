@@ -15,6 +15,8 @@ import {
   type Envelope,
 } from "@morndo/relay";
 
+type RecallReason = "gap" | "restart" | "drop";
+
 export type Control = {
   cursor: number;
   mark: string;
@@ -27,9 +29,13 @@ export type Control = {
   since: number;
   by: string;
   last: number;
+  readIssued: number;
   lease: number;
   renew: number;
   granted: number;
+  lastLease: number;
+  gap: "none" | "gap" | "drop";
+  recall: number;
   probe: boolean;
   ready: boolean;
   // Relay checks the document deadline when it opens. The next read can
@@ -49,9 +55,13 @@ export function initial(): Control {
     since: 0,
     by: "",
     last: 0,
+    readIssued: 0,
     lease: 0,
     renew: 0,
     granted: 0,
+    lastLease: 0,
+    gap: "none",
+    recall: 0,
     probe: false,
     ready: false,
     starting: 0,
@@ -66,8 +76,12 @@ type Pending = {
   until: number;
   state: "waiting" | "approved" | "dropped";
   reason?: string;
+  recallReason?: RecallReason;
+  awaitingRecall?: boolean;
   approval?: Envelope;
   signed?: boolean;
+  review?: number;
+  resend?: boolean;
 };
 type Entry<T> = { time: number; body?: T; hash?: string; fetched?: number; confirmed?: number; unreadable?: boolean };
 export type Talk = {
@@ -120,18 +134,55 @@ function live(c: Control, now: number) {
 function fresh(c: Control, now: number) {
   return c.running && !c.old && !c.recover && c.last > 0 && now >= c.last && now - c.last < 30;
 }
+function questionReachedGrok(t: Talk) {
+  return t.question?.fetched !== undefined || t.question?.confirmed !== undefined || !!t.answer;
+}
+function sent(t: Talk, q: Pending) {
+  return q.state === "approved" && !!t.question?.body && !q.resend;
+}
 function drop(h: Home, reason: string) {
   for (const t of h.talks.values()) {
     const q = t.pending;
-    if (q && q.state !== "dropped" && !t.question?.fetched) {
+    if (q && q.state !== "dropped" && !questionReachedGrok(t)) {
       q.state = "dropped";
       q.reason = reason;
       delete q.approval;
+      delete q.awaitingRecall;
     }
   }
 }
+function recallQuestions(h: Home, reason: RecallReason, fromRelay: boolean, now: number) {
+  let changed = false;
+  for (const t of h.talks.values()) {
+    const q = t.pending;
+    if (!q || questionReachedGrok(t)) continue;
+    if (t.closed || now >= slot(t.talk).end) continue;
+    if (q.state === "approved") {
+      q.state = "waiting";
+      q.review = (q.review ?? 0) + 1;
+      delete q.approval;
+      changed = true;
+    } else if (!fromRelay || !q.awaitingRecall || (q.state !== "waiting" && q.reason !== "expired")) continue;
+    if (q.state === "waiting") q.reason = reason;
+    q.recallReason = reason;
+    q.awaitingRecall = !fromRelay;
+    q.resend = true;
+  }
+  return changed;
+}
 function record(v: unknown): asserts v is Record<string, unknown> {
   check(v && typeof v === "object" && !Array.isArray(v));
+}
+function isRecallReason(v: unknown): v is RecallReason {
+  return v === "gap" || v === "restart" || v === "drop";
+}
+function observeRecall(h: Home, recall: number, reason: RecallReason, now: number) {
+  h.control.recall = recall;
+  h.control.gap = "none";
+  recallQuestions(h, reason, true, now);
+}
+function acknowledgeSend(q: Pending) {
+  if (q.state === "approved") q.resend = false;
 }
 function decodeRow(h: Home, r: Row, now: number) {
   if (r.time > now + 30 && r.event !== "message") return;
@@ -140,12 +191,20 @@ function decodeRow(h: Home, r: Row, now: number) {
     if (t) t.closed = true;
     return;
   }
-  if (r.event !== "message" && r.event !== "fetched" && r.event !== "confirmed") return;
+  if (r.event !== "message" && r.event !== "fetched" && r.event !== "confirmed" && r.event !== "reapproved") return;
   check(typeof r.id === "string");
   const talk = r.id.slice(0, 13);
   const kind = r.id.slice(14);
   check(r.id[13] === "/" && talkId(talk) && (kind === "report" || kind === "question" || kind === "answer"));
   const t: Talk = h.talks.get(talk) ?? { talk };
+  if (r.event === "reapproved") {
+    const q = t.pending;
+    if (kind === "question" && r.recall === h.control.recall && q?.state === "approved") {
+      if (q.resend && t.question?.body) t.question.time = r.time;
+      acknowledgeSend(q);
+    }
+    return;
+  }
   if (r.event === "fetched") {
     const entry = t[kind];
     if (entry && r.by === (kind === "question" ? "grok" : "asker")) entry.fetched ??= r.time;
@@ -182,6 +241,7 @@ function decodeRow(h: Home, r: Row, now: number) {
     const q = t.pending;
     check(q?.signed && q.report === t.report.hash && JSON.stringify(q.form) === JSON.stringify(m.body));
     t.question = { time: r.time, body: m.body, hash: m.hash };
+    if (r.recall === h.control.recall) acknowledgeSend(q);
   } else {
     const m = answer(r.body);
     check(m.hash === r.hash && t.question?.body && r.time >= t.question.time);
@@ -196,7 +256,10 @@ function page(h: Home, data: Record<string, unknown>, now: number, quarantine: b
       data.stop > 0 &&
       data.stop < Number.MAX_SAFE_INTEGER &&
       natural(data.highest) &&
-      data.highest >= c.cursor,
+      data.highest >= c.cursor &&
+      natural(data.recall) &&
+      data.recall >= c.recall &&
+      (data.recall === 0 ? data.recall_reason === null : isRecallReason(data.recall_reason)),
   );
   check(data.lease_end === null || natural(data.lease_end));
   check(Array.isArray(data.rows) && data.rows.length <= 4096 && Array.isArray(data.refused));
@@ -217,16 +280,18 @@ function page(h: Home, data: Record<string, unknown>, now: number, quarantine: b
     cursor = raw.row;
   }
   check(cursor === data.highest || rows.length);
-  if (!quarantine)
-    for (const r of rows) {
-      if (r.time < now - 90 * 86400) continue;
-      // A bad body consumes its row, never its successor.
-      try {
-        decodeRow(h, r, now);
-      } catch {
-        /* retain the unreadable entry */
-      }
+  for (const r of rows) {
+    if (quarantine || r.time < now - 90 * 86400) continue;
+    // A bad body consumes its row, never its successor.
+    try {
+      decodeRow(h, r, now);
+    } catch {
+      /* retain the unreadable entry */
     }
+  }
+  if (cursor === data.highest && data.recall > c.recall && isRecallReason(data.recall_reason)) {
+    observeRecall(h, data.recall, data.recall_reason, now);
+  }
   const end = rows.at(-1);
   if (end && !c.old) {
     c.cursor = end.row;
@@ -256,6 +321,7 @@ function fence(h: Home, by: string, now: number) {
   c.recover = false;
   c.starting = 0;
   c.last = 0;
+  c.lastLease = 0;
   drop(h, "stopped");
 }
 
@@ -298,14 +364,23 @@ export class Relay {
   private change<T>(fn: (h: Home, now: number) => T) {
     const now = this.now();
     return this.store.change(now, (h) => {
+      const c = h.control;
+      if (c.running && c.lastLease && now - c.lastLease > 600) {
+        if (recallQuestions(h, "gap", false, now) && c.gap === "none") c.gap = "gap";
+      }
       for (const t of h.talks.values()) {
         const q = t.pending;
+        // A signed send may have reached Relay before its message row reaches us.
+        // A read issued past the clock tolerance can rule out a late receipt.
+        const expired = q && q.until < now && !sent(t, q) &&
+          (q.state !== "approved" || c.readIssued > q.until + 30);
         // A refusal from an earlier build may still carry the whole form.
         if (q?.reason === refusal.reason) omit(t, t.report?.time ?? now);
-        else if (q && (q.until < now || t.closed) && q.state !== "dropped" && !t.question?.fetched) {
+        else if (q && ((t.closed && !sent(t, q)) || expired) && q.state !== "dropped" && !questionReachedGrok(t)) {
           q.state = "dropped";
           q.reason = t.closed ? "closed" : "expired";
           delete q.approval;
+          if (t.closed) delete q.awaitingRecall;
         }
       }
       return fn(h, now);
@@ -325,15 +400,19 @@ export class Relay {
         .find((id) => now >= slot(id).opens && now < slot(id).end);
       return {
         ...c,
+        gap: c.gap !== "none",
         today,
         current: current ?? null,
         reachable: c.last > 0 && now - c.last < 30,
         talks: [...talks.values()].reverse().map((t) => {
           const { pending, ...rest } = t;
+          const reached = questionReachedGrok(t);
+          const wasSent = !!pending && sent(t, pending);
           return {
             ...rest,
             ...(t.omitted ? { omitted: { ...t.omitted, message: omission } } : {}),
-            ...(pending && !t.question
+            ...(pending?.reason === "owner" && t.question?.fetched !== undefined ? { fetchedAfterDrop: true } : {}),
+            ...(pending && !reached
               ? {
                   pending: {
                     state: pending.state,
@@ -342,7 +421,13 @@ export class Relay {
                     hash: pending.hash,
                     until: pending.until,
                     reason: pending.reason,
+                    recallReason: pending.recallReason,
+                    sent: wasSent,
+                    checkingReceipt: pending.state === "approved" && !wasSent && now > pending.until,
                     stop: pending.stop,
+                    recall: c.recall,
+                    review: pending.review ?? 0,
+                    checking: !!pending.awaitingRecall && c.gap !== "none",
                   },
                 }
               : {}),
@@ -367,7 +452,7 @@ export class Relay {
           h.charge(talk)
         );
       }
-      return step === "fetch" || step === "send";
+      return step === "fetch" || (step === "send" && h.control.gap === "none");
     });
   }
   submit(talk: string, form: unknown) {
@@ -418,28 +503,41 @@ export class Relay {
       if (t?.omitted && !q) return { ...refusal, next: fetch };
       if (!q) return { state: "none", report: knowsReport(t, w.report), called: called(talk), next: fetch };
       if (q.state === "dropped") return { state: q.state, reason: q.reason, next: fetch };
-      if (t.question?.fetched !== undefined || t.question?.confirmed !== undefined)
+      if (questionReachedGrok(t))
         return { state: "dropped", reason: "fetched", next: fetch };
-      if (q.state === "approved" && available && q.approval && q.stop === c.stop && now <= q.until) {
-        return { state: q.state, approval: q.approval, next: t.question ? fetch : "send" };
+      if (q.state === "approved" && available && c.gap === "none" && q.approval && q.stop === c.stop && now <= q.until) {
+        return { state: q.state, approval: q.approval, next: t.question && !q.resend ? fetch : "send" };
       }
       return { state: q.state, next: fetch };
     });
   }
+  async refreshForTap() {
+    if (this.active) await this.active;
+    await this.tick();
+    return !this.held() && live(this.store.control(), this.now());
+  }
   tap(input: unknown) {
-    fields(input, "talk action hash stop");
-    const { talk, action, hash, stop } = input;
+    fields(input, "talk action hash stop recall review");
+    const { talk, action, hash, stop, recall, review } = input;
     check(typeof talk === "string" && (action === "send" || action === "drop"));
     return this.change(({ control: c, talks }, issued) => {
       const t = talks.get(talk),
         q = t?.pending;
-      check(q && q.state === "waiting" && q.stop === stop && q.hash === hash && c.stop === stop);
+      check(q && q.stop === stop && q.hash === hash && c.stop === stop &&
+        c.recall === recall && (q.review ?? 0) === review && !questionReachedGrok(t));
       if (action === "drop") {
+        check(q.state !== "dropped");
+        if (q.signed && c.gap === "none") c.gap = "drop";
         q.state = "dropped";
         q.reason = "owner";
+        delete q.recallReason;
+        delete q.awaitingRecall;
+        delete q.approval;
         return;
       }
-      check(live(c, issued) && !t.closed && !t.question && issued <= q.until);
+      if (q.reason === "expired") return "question_expired";
+      check(q.state === "waiting" && c.gap === "none" && !this.first && !this.held() &&
+        live(c, issued) && !t.closed && issued <= q.until);
       const { text, post } = q.form;
       // Older waiting questions may predate the current vocabulary.
       // Return the refusal so the transaction commits the reason.
@@ -463,6 +561,7 @@ export class Relay {
           text: Buffer.from(text).toString("base64url"),
           text_sha256: q.hash,
           stop: c.stop,
+          recall: c.recall,
           issued,
           until: q.until,
           nonce: this.nonce(),
@@ -471,6 +570,10 @@ export class Relay {
       );
       q.signed = true;
       q.state = "approved";
+      q.review = (q.review ?? 0) + 1;
+      delete q.reason;
+      delete q.recallReason;
+      delete q.awaitingRecall;
     });
   }
   rate(talk: string, useful: unknown) {
@@ -503,8 +606,8 @@ export class Relay {
     this.active = this.poll()
       .catch(() => {
         if (!this.held())
-          this.store.update((c) => {
-            c.last = 0;
+          this.change(({ control }) => {
+            control.last = 0;
           });
       })
       .finally(() => {
@@ -548,14 +651,15 @@ export class Relay {
       this.first = false;
     }
     if (saved.probe) return this.lease(saved);
-    const data = await this.post("read", { after: saved.cursor, issued: this.now(), nonce: this.nonce() });
+    const issued = this.now();
+    const data = await this.post("read", { after: saved.cursor, issued, nonce: this.nonce() });
     if (this.held()) return;
     check(Object.hasOwn(data, "after_mark"));
     if (data.after_mark !== null) {
       check(typeof data.after_mark === "string");
       encoded(data.after_mark, 16);
     }
-    const mismatch = data.after_mark !== saved.mark;
+    const mismatch = data.after_mark !== saved.mark || (natural(data.recall) && data.recall < saved.recall);
     if (saved.old) {
       // Only the number is needed to fence off the restored database.
       check(natural(data.stop) && data.stop > 0 && (data.state === "open" || data.state === "closed"));
@@ -572,6 +676,7 @@ export class Relay {
           // A replacement may have an unrelated row at our old number.
           c.cursor = 0;
           c.mark = zero;
+          c.recall = 0;
           c.recover = true;
           c.old = false;
           c.running = true;
@@ -638,6 +743,7 @@ export class Relay {
         }
         c.running = false;
         c.granted = 0;
+        c.lastLease = 0;
         c.stop = stop;
         c.confirmed = !open;
       } else if (c.starting && stop === c.stop) {
@@ -651,7 +757,8 @@ export class Relay {
         c.renew = 0;
       }
       c.last = more ? 0 : now;
-      if (fresh(c, now) && now >= c.renew) return c;
+      if (!more) c.readIssued = issued;
+      if (fresh(c, now) && (c.gap !== "none" || now >= c.renew)) return c;
     });
     if (renew && !this.held()) await this.lease(renew);
   }
@@ -665,12 +772,14 @@ export class Relay {
       // A timeout may still have extended the peer's deadline. It cannot
       // postpone our retry or extend a permission at home.
       c.renew = 0;
-      return true;
+      return { recall: c.recall, gap: c.gap };
     });
     if (!send) return;
-    const r = await this.post("lease", { stop: saved.stop, seen: saved.cursor, mark: saved.mark, issued, until });
+    const r = await this.post("lease", {
+      stop: saved.stop, seen: saved.cursor, mark: saved.mark, ...send, issued, until,
+    });
     if (this.held()) return;
-    this.change((h) => {
+    this.change((h, now) => {
       const c = h.control;
       if (c.stop !== saved.stop || c.pendingStop) return;
       // Even a refusal acknowledges receipt of the rollback probe.
@@ -678,7 +787,7 @@ export class Relay {
         c.probe = false;
         return;
       }
-      check(r.error === "old_state" || r.lease_end === until);
+      check(r.error === "old_state" || (r.lease_end === until && natural(r.recall) && r.recall >= c.recall));
       c.probe = false;
       if (r.error === "old_state") {
         c.since = issued;
@@ -688,10 +797,14 @@ export class Relay {
         c.running = false;
         c.last = 0;
         c.granted = 0;
+        c.lastLease = 0;
         drop(h, "old_state");
       } else if (c.running) {
         c.renew = issued + 60;
         c.granted = until;
+        c.lastLease = now;
+        // A lease can recall approvals after our read. Wait for a complete read.
+        if (r.recall !== c.recall) c.last = 0;
       }
     });
   }

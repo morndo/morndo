@@ -56,7 +56,7 @@ pub fn lease(n: i64, seen: i64, now: i64, duration: i64) -> Envelope {
 pub fn lease_with_mark(n: i64, seen: i64, mark: &str, now: i64, duration: i64) -> Envelope {
     signed(
         format!(
-            "relay-lease/1\nstop={n}\nseen={seen}\nmark={mark}\nissued={now}\nuntil={}\n",
+            "relay-lease/1\nstop={n}\nseen={seen}\nmark={mark}\nrecall=0\ngap=none\nissued={now}\nuntil={}\n",
             now + duration
         ),
         1,
@@ -107,11 +107,15 @@ pub fn hash(bytes: impl AsRef<[u8]>) -> String {
 }
 
 pub fn approval(now: i64, stop: i64, n: u8) -> Envelope {
+    approval_with_recall(now, stop, 1, n)
+}
+
+pub fn approval_with_recall(now: i64, stop: i64, recall: i64, n: u8) -> Envelope {
     let report = hash(br#"{"summary":"A pebble rolls.","posts":[{"url":"https://example.test/a","words":"Blue."}]}"#);
     let text = "Is it blue?";
     signed(
         format!(
-            "relay-approve/1\naction=send-question\nto=grok\ntalk=2027-01-01/am\nreport={report}\npost=1\nclass=free\ntable=0\nitem=0\ntext={}\ntext_sha256={}\nstop={stop}\nissued={now}\nuntil={}\nnonce={}\n",
+            "relay-approve/1\naction=send-question\nto=grok\ntalk=2027-01-01/am\nreport={report}\npost=1\nclass=free\ntable=0\nitem=0\ntext={}\ntext_sha256={}\nstop={stop}\nrecall={recall}\nissued={now}\nuntil={}\nnonce={}\n",
             B64.encode(text),
             hash(text),
             now + 60,
@@ -141,26 +145,52 @@ pub fn relay_with_seed(
     seed: u64,
     hook: impl Fn(&str) + Send + Sync + 'static,
 ) -> Relay {
-    let time = time.clone();
-    let sequence = AtomicU64::new(seed);
     Relay::open(
         path,
         settings,
         signer(1).verifying_key(),
         signer(2).verifying_key(),
-        Hooks::new(
-            move || time.load(SeqCst),
-            move |bytes| {
-                let value = sequence.fetch_add(1, SeqCst).to_le_bytes();
-                for (i, byte) in bytes.iter_mut().enumerate() {
-                    *byte = value[i % value.len()];
-                }
-                Ok(())
-            },
-            hook,
-        ),
+        fixture_hooks(time, seed, hook),
     )
     .expect("open fixture storage")
+}
+
+// Attach to a live fixture's storage for a transaction test, like a local command.
+pub fn relay_local(
+    path: &Path,
+    settings: Settings,
+    time: &Arc<AtomicI64>,
+    seed: u64,
+    hook: impl Fn(&str) + Send + Sync + 'static,
+) -> Relay {
+    Relay::open_local(
+        path,
+        settings,
+        signer(1).verifying_key(),
+        signer(2).verifying_key(),
+        fixture_hooks(time, seed, hook),
+    )
+    .expect("attach to fixture storage")
+}
+
+fn fixture_hooks(
+    time: &Arc<AtomicI64>,
+    seed: u64,
+    hook: impl Fn(&str) + Send + Sync + 'static,
+) -> Hooks {
+    let time = time.clone();
+    let sequence = AtomicU64::new(seed);
+    Hooks::new(
+        move || time.load(SeqCst),
+        move |bytes| {
+            let value = sequence.fetch_add(1, SeqCst).to_le_bytes();
+            for (i, byte) in bytes.iter_mut().enumerate() {
+                *byte = value[i % value.len()];
+            }
+            Ok(())
+        },
+        hook,
+    )
 }
 
 pub struct Talk {
@@ -218,7 +248,12 @@ impl Talk {
                 &self.asker,
                 "question",
                 question(),
-                Some(&approval(self.now(), 1, 3)),
+                Some(&approval_with_recall(
+                    self.now(),
+                    1,
+                    self.rows()["recall"].as_i64().unwrap(),
+                    3,
+                )),
             )
             .expect("question accepted")
     }

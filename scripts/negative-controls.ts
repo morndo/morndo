@@ -9,15 +9,15 @@
 //   node scripts/negative-controls.ts --shard i/n      only shard i of n (1-based); the weekly workflow runs a matrix of them
 //                                                       (not together with --only: that is refused, exit 2)
 // It never changes the checkout it was started from. It makes one temporary worktree of HEAD (git worktree add --detach;
-// uncommitted changes are not in it), runs `npm ci --offline` there once, and for each control:
+// uncommitted changes are not in it), installs npm dependencies if needed, and for each control:
 //   1. runs the named test files unchanged: they must pass, or the control would prove nothing (cached per file set);
 //   2. applies the change: `find` must occur exactly once in `file`;
 //   3. runs them again, stopping at the first failed test (--bail=1; in full again when that failure lacks `expect`): they
 //      must fail, and print `expect` when the entry gives one;
 //   4. restores the file with `git checkout -- <file>` inside the temporary worktree, and checks it is as it was.
 // At the end it removes that worktree (`git worktree remove --force <its path>`) and nothing else: it never prunes.
-// A control bites only when vitest reports at least one failed test and no breakage (a failed suite, a transform or syntax
-// error, a module that won't load, no test files). The summary counts five outcomes apart: bit, still passes, broke, timed
+// A control bites only when its test runner reports a failed test. Compile errors and failures to load are breakage.
+// The summary counts five outcomes separately: bit, still passes, broke, timed
 // out (a run past NEGATIVE_CONTROLS_TIMEOUT_MS, default 15 minutes, has no result at all), and skipped: a control marked for
 // another platform (`platform`, its test is skipped here) is not run, and is never counted as bit or as passed. --check
 // checks its text all the same.
@@ -39,7 +39,8 @@ export type Control = {
   file: string;        // the file the control changes, from the repository root
   find: string;        // exact text, found exactly once in that file
   replace: string;     // what the control puts in its place ("" removes it)
-  run: string[];       // vitest files, from the repository root, that must fail with it
+  run: string[];       // Vitest files or a Rust test filter
+  cargo?: { package: string; suite: string };
   expect?: string;     // a piece of the failure the step names
   platform?: NodeJS.Platform;   // the one platform its test runs on ("linux"); elsewhere the control is skipped
 };
@@ -70,6 +71,77 @@ export const CONTROLS: Control[] = [
     replace: "worker, text, key, uploads, undefined, undefined, undefined, false, undefined, receipt, place.session)",
     run: ["apps/hub/test/cockpit-lane-chat.test.ts"], expect: "refuses a renamed window" },
   // Relay owner consent and restored databases (docs/relay/hub.md).
+  { id: "relay-first-send-after-recall", task: "relay", file: "apps/hub/src/application/relay.ts",
+    find: "    if (r.recall === h.control.recall) acknowledgeSend(q);\n", replace: "",
+    run: ["apps/hub/test/relay.test.ts"], expect: "Relay's receipt marks the retapped question as Sent" },
+  { id: "relay-drop-follows-active-pass", task: "relay", file: "apps/hub/src/adapters/http.ts",
+    find: 'if (body.action === "drop") void relay.refreshForTap().catch(() => {});',
+    replace: 'if (body.action === "drop") void relay.tick();',
+    run: ["apps/hub/test/relay.test.ts"], expect: "Drop starts a fresh read and lease without the timer" },
+  { id: "relay-recall-finished-talk", task: "relay", file: "apps/hub/src/application/relay.ts",
+    find: '    if (t.closed || now >= slot(t.talk).end) continue;\n', replace: "",
+    run: ["apps/hub/test/relay.test.ts"], expect: "a recall preserves Sent in a finished talk" },
+  { id: "relay-recall-wish-renew", task: "relay", file: "apps/hub/src/application/relay.ts",
+    find: 'c.gap !== "none" || now >= c.renew', replace: "now >= c.renew",
+    run: ["apps/hub/test/relay.test.ts"], expect: "an open recall wish renews at the next read" },
+  { id: "relay-recall-wish-asker-send", task: "relay", file: "apps/hub/src/application/relay.ts",
+    find: 'step === "send" && h.control.gap === "none"', replace: 'step === "send"',
+    run: ["apps/hub/test/relay.test.ts"], expect: "an open recall wish blocks the asker's send" },
+  { id: "relay-recall-wish-owner-tap", task: "relay", file: "apps/hub/src/application/relay.ts",
+    find: 'q.state === "waiting" && c.gap === "none" && !this.first', replace: 'q.state === "waiting" && !this.first',
+    run: ["apps/hub/test/relay.test.ts"], expect: "an open recall wish refuses the owner's tap" },
+  { id: "relay-unread-lease-recall", task: "relay", file: "apps/hub/src/application/relay.ts",
+    find: "        if (r.recall !== c.recall) c.last = 0;\n", replace: "",
+    run: ["apps/hub/test/relay.test.ts"], expect: "a tap must wait for the recall named in the lease reply" },
+  { id: "relay-recall-already-lent", task: "relay", file: "apps/hub/src/application/relay.ts",
+    find: "    if (!q || questionReachedGrok(t)) continue;", replace: "    if (!q) continue;",
+    run: ["apps/hub/test/relay.test.ts"], expect: "a recall must not reopen an approval Grok already used" },
+  { id: "relay-sent-deadline", task: "relay", file: "apps/hub/src/application/relay.ts",
+    find: "q.until < now && !sent(t, q)", replace: "q.until < now",
+    run: ["apps/hub/test/relay.test.ts"], expect: "an already-sent question stays approved past its sending deadline" },
+  { id: "relay-gap-after-recall", task: "relay", file: "apps/hub/src/application/relay.ts",
+    find: "now - c.lastLease > 600)", replace: "now - c.lastLease > 600 && c.recall === 0)",
+    run: ["apps/hub/test/relay.test.ts"], expect: "a newer recall cannot disarm the local lease deadline" },
+  { id: "relay-partial-recall", task: "relay", file: "apps/hub/src/application/relay.ts",
+    find: "cursor === data.highest && data.recall > c.recall", replace: "data.recall > c.recall",
+    run: ["apps/hub/test/relay.test.ts"], expect: "a recall applies only after the hub reads through highest" },
+  { id: "relay-key-recalls", task: "relay", file: "crates/relay/src/main.rs",
+    find: "        Relay::open_local\n", replace: "        Relay::open\n",
+    cargo: { package: "morndo-relay", suite: "edge" }, run: ["local_key_rotation_preserves_an_approved_question"],
+    expect: "key grok leaves the approved question lendable" },
+  { id: "relay-start-again-recalls", task: "relay", file: "crates/relay/src/main.rs",
+    find: "        Relay::open_local\n", replace: "        Relay::open\n",
+    cargo: { package: "morndo-relay", suite: "edge" }, run: ["local_start_request_preserves_an_approved_question_on_a_running_relay"],
+    expect: "start-again leaves the approved question lendable" },
+  { id: "relay-recall-restart", task: "relay", file: "crates/relay/src/storage.rs",
+    find: 'relay.recall(tx, &state, relay.now(), "restart", emergency)', replace: 'Ok::<_, Error>(state.recall)',
+    cargo: { package: "morndo-relay", suite: "recall" }, run: ["restart_hides_an_unfetched_question"],
+    expect: "restart must hide the unfetched question" },
+  { id: "relay-recall-hub-wish", task: "relay", file: "crates/relay/src/storage.rs",
+    find: 'if wish != "none" && recall == state.recall', replace: 'if wish != "none" && recall == state.recall && false',
+    cargo: { package: "morndo-relay", suite: "recall" }, run: ["a_hub_gap_wish_fences_delivery_and_repeated_leases_make_one_recall"],
+    expect: "a hub gap wish fences an otherwise live lease" },
+  { id: "relay-recall-lost-replies", task: "relay", file: "crates/relay/src/storage.rs",
+    find: 'if wish != "none" && recall == state.recall', replace: 'if wish != "none" && recall == state.recall && false',
+    cargo: { package: "morndo-relay", suite: "recall" }, run: ["a_hub_gap_wish_also_fences_periodic_leases_with_every_reply_lost"],
+    expect: "a hub gap wish fences an otherwise live lease" },
+  { id: "relay-recall-full", task: "relay", file: "crates/relay/src/storage.rs",
+    find: '        (self.hooks.point)("write_recall");',
+    replace: '        if emergency { self.control_event(tx, state.highest, now, json!({"event":"recalled","reason":reason,"recall":recall}), true)?; }\n        (self.hooks.point)("write_recall");',
+    cargo: { package: "morndo-relay", suite: "recall" }, run: ["full_recalls_leave_the_saved_cursor_and_keys_usable"],
+    expect: "a second full recall must preserve the hub cursor" },
+  { id: "relay-counter-old-copy", task: "relay", file: "crates/relay/src/storage.rs",
+    find: "            || (stop == state.stop && recall > state.recall)\n", replace: "",
+    cargo: { package: "morndo-relay", suite: "recall" }, run: ["a_newer_recall_in_a_lease_detects_a_restored_copy_with_the_same_cursor"],
+    expect: "a higher recall counter reveals an old copy even when the cursor matches" },
+  { id: "relay-recall-gap", task: "relay", file: "crates/relay/src/storage.rs",
+    find: "now.saturating_sub(last) > 600", replace: "now.saturating_sub(last) > 601",
+    cargo: { package: "morndo-relay", suite: "recall" }, run: ["gap_of_601_hides_an_unfetched_question"],
+    expect: "601-second gap must hide the unfetched question" },
+  { id: "relay-recall-approval", task: "relay", file: "crates/relay/src/storage.rs",
+    find: "if recall != state.recall", replace: "if recall > state.recall",
+    cargo: { package: "morndo-relay", suite: "recall" }, run: ["a_new_question_rejects_an_approval_from_before_restart"],
+    expect: "the recall check applies even before a question occupies its place" },
   { id: "relay-money-normalize", task: "relay", file: "packages/relay/src/money.ts",
     find: '.normalize("NFKC")', replace: "", run: ["packages/relay/test/money.test.ts"] },
   { id: "relay-money-lookalikes", task: "relay", file: "packages/relay/src/money.ts",
@@ -5832,7 +5904,7 @@ function malformed(controls: readonly Control[]): string[] {
   for (const c of controls) {
     if (seen.has(c.id)) bad.push(`${c.id}: a second entry with this id`);
     seen.add(c.id);
-    if (!c.find || !c.file || !c.run.length || c.find === c.replace) bad.push(`${c.id}: needs a file, a find that differs from its replace, and tests to run`);
+    if (!c.find || !c.file || !c.run.length || c.find === c.replace || (c.cargo && c.run.length !== 1)) bad.push(`${c.id}: needs a file, a find that differs from its replace, and tests to run`);
   }
   return bad;
 }
@@ -5893,22 +5965,34 @@ const parked = () => new Promise<never>(() => {});
 
 // `timedOut`: the runner's own limit stopped the run. A run with no status at all for any other reason (killed by a signal, an
 // out-of-memory kill) has no result either, and is counted as timed out, with the signal in its first line.
-export function classify(status: number | null, signal: string | null, out: string, timedOut = false): Run {
+export function classify(status: number | null, signal: string | null, out: string, timedOut = false, cargo = false): Run {
   const lines = out.split("\n").map(l => l.trim()).filter(Boolean);
   const first = lines.find(l => /^(?:Error: )?(?:Transform failed|Failed to load url)|No test files found|Error/.test(l)) ?? lines.find(l => /Failed Suites/.test(l)) ?? lines.find(l => /FAIL|×/.test(l)) ?? lines[0] ?? "(no output)";
   if (timedOut) return { kind: "timeout", out, first: `no result within ${TIMEOUT_MS / 1000} s` };
   if (status === null || signal) return { kind: "timeout", out, first: `killed by ${signal ?? "a signal"}` };
   if (status === 0) return { kind: "passed", out, first };
-  const failedTests = Number(FAILED_TESTS.exec(out)?.[1] ?? 0);
+  const failedTests = Number((cargo
+    ? /^test result: FAILED\. \d+ passed; (\d+) failed/m
+    : FAILED_TESTS).exec(out)?.[1] ?? 0);
   return { kind: failedTests >= 1 && !BREAKAGE.test(out) ? "failed" : "broke", out, first };
 }
 
-function vitest(tree: string, files: string[], extra: string[] = []): Promise<Run> {
+function runTests(tree: string, control: Control, extra: string[] = []): Promise<Run> {
   const treeName = basename(dirname(tree));
+  const { cargo, run } = control;
+  const command = cargo ? "cargo" : process.execPath;
+  const args = cargo
+    ? ["test", "--locked", "-j4", "-p", cargo.package, "--test", cargo.suite, ...run, "--", "--exact"]
+    : [join(tree, "node_modules/vitest/vitest.mjs"), "run", ...extra, ...run];
   return new Promise(resolve => {
     let out = "";
-    const c = spawn(process.execPath, [join(tree, "node_modules/vitest/vitest.mjs"), "run", ...extra, ...files], {
-      cwd: tree, env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1" }, detached: true,
+    const c = spawn(command, args, {
+      cwd: tree,
+      env: {
+        ...process.env, FORCE_COLOR: "0", NO_COLOR: "1",
+        ...(cargo ? { CARGO_TARGET_DIR: join(tree, "target") } : {}),
+      },
+      detached: true,
     });
     child = c;
     c.stdout.on("data", (d: Buffer) => { out += d.toString(); });
@@ -5922,7 +6006,7 @@ function vitest(tree: string, files: string[], extra: string[] = []): Promise<Ru
     c.on("close", (status, signal) => {
       clearTimeout(timer); clearTimeout(hard); child = null; stop("SIGKILL");
       if (timedOut) reap(treeName);
-      resolve(classify(status, signal, out, timedOut));
+      resolve(classify(status, signal, out, timedOut, Boolean(cargo)));
     });
     c.on("error", e => { clearTimeout(timer); clearTimeout(hard); child = null; resolve({ kind: "broke", out: String(e), first: String(e) }); });
   });
@@ -6027,10 +6111,12 @@ async function runAll(controls: readonly Control[], keep: boolean): Promise<numb
   let setupFailed = false;
   try {
     git(ROOT, "worktree", "add", "--detach", tree, head);
-    const ci = spawnSync("npm", ["ci", "--offline", "--no-audit", "--no-fund"], { cwd: tree, encoding: "utf8" });
-    if (ci.status !== 0) {
-      say(`setup: npm ci --offline failed in ${tree} (run npm ci once in this checkout to fill npm's cache):\n${(ci.stdout + ci.stderr).trim().split("\n").slice(-8).join("\n")}`);
-      return 2;
+    if (controls.some((c) => !c.cargo && !needs(c))) {
+      const ci = spawnSync("npm", ["ci", "--offline", "--no-audit", "--no-fund"], { cwd: tree, encoding: "utf8" });
+      if (ci.status !== 0) {
+        say(`setup: npm ci --offline failed in ${tree} (run npm ci once in this checkout to fill npm's cache):\n${(ci.stdout + ci.stderr).trim().split("\n").slice(-8).join("\n")}`);
+        return 2;
+      }
     }
     const baseline = new Map<string, Run>();
     for (const c of controls) {
@@ -6043,8 +6129,8 @@ async function runAll(controls: readonly Control[], keep: boolean): Promise<numb
       if (found !== 1) { broke(`STALE    ${c.id}: its text is found ${found} times in ${c.file}`); continue; }
       const need = needs(c);
       if (need) { n.skipped++; say(`SKIPPED  ${c.id}: skipped (needs ${need}); this is ${process.platform}`); continue; }
-      const key = [...c.run].sort().join(" ");
-      if (!baseline.has(key)) baseline.set(key, await vitest(tree, c.run));
+      const key = JSON.stringify([c.cargo, [...c.run].sort()]);
+      if (!baseline.has(key)) baseline.set(key, await runTests(tree, c));
       if (stopping) await parked();
       const before = baseline.get(key);
       if (before?.kind === "timeout") { n.timeout++; say(`TIMEDOUT ${c.id}: ${c.run.join(", ")} did not finish unchanged: ${before.first}`); continue; }
@@ -6052,8 +6138,8 @@ async function runAll(controls: readonly Control[], keep: boolean): Promise<numb
       writeFileSync(path, original.replace(c.find, () => c.replace));
       // Stops at the first failed test: a bite needs one, and the rest of a slow file only costs time (T-467). Anything but a
       // clean bite that shows the entry's `expect` is made again in full and judged on that run.
-      let after = await vitest(tree, c.run, ["--bail=1"]);
-      if (needsFullRun(after, c.expect)) after = await vitest(tree, c.run);
+      let after = await runTests(tree, c, ["--bail=1"]);
+      if (!c.cargo && needsFullRun(after, c.expect)) after = await runTests(tree, c);
       if (stopping) await parked();
       git(tree, "checkout", "--", c.file);
       if (readFileSync(path, "utf8") !== original) { say(`setup: ${c.file} was not restored in ${tree}`); setupFailed = true; return 2; }

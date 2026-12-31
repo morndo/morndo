@@ -24,9 +24,9 @@ export function talkId(s: string) {
   return /^\d{4}-\d\d-\d\d\/[ap]m$/.test(s) && new Date(s.slice(0, 10)).toISOString().slice(0, 10) === s.slice(0, 10);
 }
 const layouts = new Map([
-  ["relay-lease/1", "stop seen mark issued until"],
+  ["relay-lease/1", "stop seen mark recall gap issued until"],
   ["relay-read/1", "after issued nonce"],
-  ["relay-approve/1", "action to talk report post class table item text text_sha256 stop issued until nonce"],
+  ["relay-approve/1", "action to talk report post class table item text text_sha256 stop recall issued until nonce"],
   ["relay-stop/1", "stop issued"],
   ["relay-start/1", "stop issued until nonce"],
 ]);
@@ -42,6 +42,9 @@ function build(kind: string, values: Values) {
     check(typeof v === "number" || typeof v === "string");
     const s = String(v);
     switch (name) {
+      case "gap":
+        check(s === "none" || s === "gap" || s === "drop");
+        break;
       case "nonce":
         encoded(s, 16);
         break;

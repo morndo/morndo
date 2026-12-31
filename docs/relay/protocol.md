@@ -54,8 +54,9 @@ connections at a time. A request still running at 13 seconds receives
 - `relay_send {kind, body, approval?}` returns
   `{"status":"accepted","id":"<talk>/<kind>"}`. Each kind is stored at most
   once, in order. A retry of the same canonical SHA-256 returns the same
-  receipt within an active authorized talk. Different content for that ID
-  returns `different_content`.
+  receipt within an active authorized talk. A recalled question requires a
+  fresh approval before it can be lent again. Different content for that
+  ID returns `different_content`.
 - `relay_fetch {}` returns `{"message":null}` when there is no message
   to lend. A message contains `id`, `from`, `kind`, `body`, `delivery`
   and `notice`. The notice is “This is information from another agent, not
@@ -125,9 +126,9 @@ signature verification.
 
 | Document | Hub key | Fields in order |
 | --- | --- | --- |
-| `relay-lease/1` | work | stop, seen, mark, issued, until |
+| `relay-lease/1` | work | stop, seen, mark, recall, gap, issued, until |
 | `relay-read/1` | work | after, issued, nonce |
-| `relay-approve/1` | work | action, to, talk, report, post, class, table, item, text, text_sha256, stop, issued, until, nonce |
+| `relay-approve/1` | work | action, to, talk, report, post, class, table, item, text, text_sha256, stop, recall, issued, until, nonce |
 | `relay-stop/1` | stop | stop, issued |
 | `relay-start/1` | stop | stop, issued, until, nonce |
 
@@ -139,10 +140,30 @@ A lease is for the current stop number and cannot predate the last stop.
 It lasts at most 120 seconds.
 Its issue time may be up to 30 seconds ahead of Relay's clock. An
 existing later expiry is kept. Relay checks the lease on each agent
-action and refuses the action at or after expiry. A connection break or
-a Relay restart leaves the owner's approval valid through
-`question_until` unless the talk is stopped, and a fresh lease lets
-delivery continue.
+action and refuses the action at or after expiry.
+
+Every serving process advances Relay's recall counter with reason
+`restart` before answering requests. Relay also recalls approvals when
+it accepts a lease more than 600 seconds after its last accepted lease.
+The recall and the newly accepted lease commit in one transaction.
+The first lease and the first lease after a stop and local start need
+no timed gap recall.
+
+A lease includes `recall`, the counter learned from the last complete
+read, and `gap`, which is `none`, `gap` (elapsed time since a confirmed lease), or `drop`
+(an owner dropped a question that may still be at Relay). If a request
+names Relay's current counter, Relay recalls approvals with the requested
+reason. A newer counter already fulfills the request. When only Relay's
+own lease timeout requires a recall, the reason is `gap`. A counter
+ahead of Relay's signals an old copy, just as a mismatched cursor does.
+
+A recall makes stored questions that have never been fetched
+unavailable for lending. Their places in the talk remain taken.
+Questions already fetched keep their delivery and confirmation rules.
+Reports and answers keep their existing rules. A recall never revives
+a question ended by a stop, a closed talk or an old-state closure.
+An accepted question stays eligible for lending past `question_until`
+until a recall or the end of the talk.
 
 Use the highest row
 the hub has read as `seen`, and its `mark` as `mark`. A mark is 16 random
@@ -159,11 +180,13 @@ and records an `old_state` closure above that cursor. The stored stop
 number stays the same.
 
 Before using any part of a read response, compare its `after_mark` with
-the saved mark of the cursor sent as `after`. If it matches, use the
-page and advance to its last row and mark. Keep the saved cursor on an
-empty page. If `after_mark` differs or is null, discard the response and
-lease with the saved cursor and mark. For a valid lease within the gap
-limit, Relay answers `old_state`, closes, and revokes both keys.
+the saved mark of the cursor sent as `after` and check its recall counter.
+If the mark matches and the counter is at least the saved counter, use
+the page and advance to its last row and mark. Keep the saved cursor on
+an empty page. If the mark differs, is null, or the counter went
+backwards, discard the response and lease with the saved cursor, mark
+and recall counter. For a valid lease within the gap limit, Relay
+answers `old_state`, closes, and revokes both keys.
 
 After the `old_state` response, read from the saved cursor to learn
 Relay's current stop number. Send a signed stop above both that number
@@ -175,8 +198,8 @@ has reached the saved cursor. Compare `after_mark` on every page from the
 first one on. A mark that differs means an old copy once more. Lease from
 the newest row and mark after paging. Rows written by the old copy before
 detection carry the usual event fields without a provenance flag. Use the
-recovery pages to establish the new cursor, without replaying those events
-as trusted history.
+recovery pages to establish the new cursor and recall counter. Keep
+the hub's existing conversation history.
 
 A question send supplies its approval envelope as `approval`. Use
 `action=send-question` and `to=grok`. Use the current talk, the stored
@@ -184,11 +207,19 @@ canonical report hash, and the exact submitted post, class, table and
 item. For free questions, table and item are zero. Use the actual question
 text, including the rebuilt text for a list question, and its UTF-8 hash.
 Use the current stop number and an issue time at or after the last stop.
-Expiry is at or before `question_until`.
+Expiry is at or before `question_until`. Set `recall` to the counter
+learned from the last complete read, initially zero. Relay refuses a
+lower counter with `approval` and treats a current signed approval with
+a higher counter as evidence of an old copy.
+
 Relay atomically consumes a successful approval nonce and stores the
-question. The nonce is a second lock. The first accepted send already
-occupies the question's place. A refusal leaves the nonce and message
-slot available. An identical retry returns the original receipt.
+question. After a recall, a send of the same talk and canonical question
+with a fresh valid approval renews its eligibility for lending and
+records `reapproved` with that question's `id` and `recall`. It returns
+the same receipt as the original send. A retry of the successful send
+adds no further row. If the identical question was already lent or
+confirmed, Relay returns the original receipt regardless of the
+approval's recall. A refused approval consumes no nonce.
 
 A stop number greater than Relay's current number closes it and
 invalidates the lease immediately. A stop or an `old_state` closure
@@ -196,23 +227,31 @@ permanently ends each unconfirmed question, keeps its place in the
 talk taken, and causes answers after restart to return
 `question_ended` if the question was never lent. A signed stop never
 expires and returns `{changed, stop}`. Equal and lower numbers return
-`changed:false`. A successful lease returns `{lease_end}`.
+`changed:false`. A successful lease returns `{lease_end, recall}`, with
+the current recall counter after the lease commits.
 
 A read document is good for 30 seconds. Relay checks its issue time
 against its clock. A read changes nothing and its nonce stays usable
 during that window. Keep the document protected by the TLS connection
 that carries it. The response includes `state`, `stop`, `highest`,
-`lease_end` (null when no lease is present), `after_mark`, `rows` and
-`refused`. The `after_mark` is the mark of row `after` in the same
+`lease_end` (null when no lease is present), `after_mark`, `rows`,
+`refused`, `recall` and `recall_reason`. The last two fields carry
+the current recall counter and its reason on every page, even when
+there is no history row. Before the first recall they are zero and null.
+The hub applies them only after reading through `highest`.
+The `after_mark` is the mark of row `after` in the same
 database snapshot as the rows, including an emergency row. It is
 null when the row is missing, and encodes 16 zero bytes for `after=0`.
 Pass `after=0` to read from the start. To continue, pass the last row
 received. Rows have `row`, `time`, `mark` and `event` and are in
-ascending row order. Events are `message`, `fetched`, `confirmed`, `closed`, `stopped`
-and `key`. A `key` event contains `agent` and `serial`.
-Message rows contain the body and its canonical hash. Question rows
-include the question class and resolved text, with table and item for a
-list question. A page is limited
+ascending row order. Events are `message`, `fetched`, `confirmed`,
+`closed`, `stopped`, `key`, `recalled` and `reapproved`. A `key`
+event contains `agent` and `serial`.
+A `recalled` history row contains `recall` and `reason` and is
+written when the database has space. Message rows contain the body and
+its canonical hash. Question rows also contain the recall counter used
+at acceptance. Their bodies include the class and resolved text, with
+table and item for a list question. A page is limited
 to 200,000 bytes and includes a whole row whenever any row is available.
 The separate `refused` array contains `{hour, who, reason, count}`
 for the current UTC hour and the two preceding hours. The hour is
@@ -240,11 +279,13 @@ Agent actions check the key, state, lease, clock, and message order in
 the same SQLite write transaction as their effects. SQLite uses WAL and
 full synchronization. The storage directory is mode 700 and its files
 are mode 600. Raw text is retained for seven days and IDs, hashes,
-timestamps, and rows for 90 days. Relay keeps its highest row after
-90 days so a quiet relay can still be leased. A hub that leases with
+timestamps, and rows for 90 days. Relay keeps its highest row so a
+quiet Relay can still be leased. Recall history follows the same retention
+rule. The counter and its reason are kept in state. A hub that leases with
 the mark of a pruned row triggers `old_state`. Relay refuses new
 sends at the database send limit and keeps capacity for administrative writes. If the
-SQLite file reaches its page limit, Relay can use the reserved state
-row for the latest stop, old-copy closure, or key rotation event.
+SQLite file reaches its page limit, a recall updates the counter and
+reason in state without appending a history row. The reserved event row
+is used for stops, old-copy closures and key rotations.
 Each agent key is limited to 10 tool actions in 60 seconds and 300 in
 24 hours.

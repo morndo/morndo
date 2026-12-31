@@ -233,10 +233,10 @@ void test("7: Stop ends an unsent delivery even after restarting Relay and start
   assert.deepEqual(await r.grok.fetch(), { message: null });
 });
 
-for (const restart of [false, true]) {
+for (const outage of ["short", "restart", "gap"] as const) {
   for (const stopped of [false, true]) {
     for (const queued of [false, true]) {
-      void test(`7: ${queued ? "queued question" : "owner tap"} across an outage${restart ? " and restart" : ""}${stopped ? " with Stop" : " without Stop"}`, async (t) => {
+      void test(`7: ${queued ? "queued question" : "owner tap"} across an outage (${outage})${stopped ? " with Stop" : " without Stop"}`, async (t) => {
         const r = await rig(t);
         await r.sendReport();
         await r.pass();
@@ -250,8 +250,9 @@ for (const restart of [false, true]) {
           await r.stopHub(false);
           assert.equal((await r.view()).confirmed, false);
         }
-        r.advance(121);
-        if (restart) await r.restart();
+        r.advance(outage === "gap" ? 660 : 121);
+        const offline = outage === "gap" && !stopped ? (await r.talk())?.pending?.state : undefined;
+        if (outage === "restart") await r.restart();
         assert.equal((await r.grok.fetch()).error, "lease");
         r.disconnect(false);
 
@@ -265,8 +266,16 @@ for (const restart of [false, true]) {
         if (stopped) {
           assert.deepEqual(await r.grok.fetch(), { message: null });
         } else {
+          if (outage !== "short") {
+            assert.deepEqual(await r.grok.fetch(), { message: null }, "the old tap must not deliver");
+            if (outage === "gap") assert.equal(offline, "waiting", "an offline hub must ask again");
+            assert.equal((await r.talk())?.pending?.state, "waiting");
+            await r.tap();
+            await r.pass();
+          }
           const message = (await r.grok.fetch()).message as Message;
           assert.deepEqual(message?.body, { text: free.text, post: free.post });
+          assert.deepEqual(await r.grok.fetch(), { message: null }, "the new tap must deliver once");
           assert.equal((await r.grok.send("answer", answerBody)).status, "accepted");
           r.advance(601);
           await r.waitLease();
@@ -473,3 +482,95 @@ for (const persisted of [false, true]) {
     assert.equal(r.requests.filter((name) => name === "relay_ack").length, 1);
   });
 }
+
+for (const drop of [false, true]) {
+  const turn = drop ? "after Drop" : "before a fresh tap";
+  void test(`a lost lease reply still requires a recall ${turn}`, async (t) => {
+    const r = await rig(t);
+    await r.sendReport();
+    await r.pass();
+    await r.tap();
+    await r.pass();
+    await until("hub did not read the sent question", async () => !!(await r.talk())?.question || false);
+
+    const lost = Promise.withResolvers<void>();
+    r.setHook({ name: "/v1/lease", when: "after", action: async () => {
+      r.disconnect(true);
+      lost.resolve();
+      return false;
+    } });
+    r.advance(60);
+    await lost.promise;
+    r.advance(drop ? 545 : 580);
+    if (drop) await r.tap("drop");
+    r.disconnect(false);
+    await r.waitLease();
+    assert.deepEqual(await r.grok.fetch(), { message: null }, "the hub's gap must fence the original tap");
+    if (!drop) {
+      await r.tap();
+      await r.pass();
+      assert.ok((await r.grok.fetch()).message);
+      assert.deepEqual(await r.grok.fetch(), { message: null });
+    }
+    assert.equal(r.generations.length, 1);
+  });
+}
+
+void test("a tap after a restart recall still expires locally if the line stays down", async (t) => {
+  const r = await rig(t);
+  await r.sendReport();
+  await r.pass();
+  await r.tap();
+  await r.pass();
+  const before = (await r.view()).recall;
+  r.advance(20);
+  await r.restart();
+  await until("hub did not read the restart recall", async () => (
+    (await r.view()).recall > before && (await r.talk())?.pending?.state === "waiting"
+  ) || false);
+  await r.tap();
+  const signedAgainst = (await r.view()).recall;
+  r.disconnect(true);
+  r.advance(581);
+  assert.equal((await r.talk())?.pending?.state, "waiting", "a recalled and retapped question still has a local outage deadline");
+  r.disconnect(false);
+  await r.waitLease();
+  assert.equal((await r.view()).recall, signedAgainst + 1);
+  assert.deepEqual(await r.grok.fetch(), { message: null });
+  await r.tap();
+  await r.pass();
+  assert.ok((await r.grok.fetch()).message);
+  assert.deepEqual(await r.grok.fetch(), { message: null });
+  assert.equal(r.generations.length, 1);
+});
+
+void test("a healthy drop preserves Sent in an earlier talk", async (t) => {
+  const r = await rig(t);
+  await r.sendReport();
+  await r.pass();
+  await r.tap();
+  await r.pass();
+  const morning = await until("morning question was not sent", async () => {
+    const row = await r.talk();
+    return row?.question ? row : false;
+  });
+  for (let elapsed = 0; elapsed < 7.5 * 3600;) {
+    const step = Math.min(590, 7.5 * 3600 - elapsed);
+    elapsed += step;
+    r.advance(step);
+    await r.waitLease();
+  }
+  await r.sendReport();
+  await r.pass();
+  await r.tap();
+  const before = (await r.view()).recall;
+  await r.tap("drop");
+  await until("hub did not read the drop recall", async () => (await r.view()).recall > before);
+  const { talks } = await r.view();
+  const earlier = talks.find((talk) => talk.talk === morning.talk);
+  assert.equal(earlier?.pending?.sent, true, "the earlier talk stays Sent after Drop");
+  assert.equal(earlier?.pending?.recallReason, undefined);
+  assert.equal((await r.talk())?.pending?.recallReason, undefined, "the owner-dropped question only records the owner decision");
+  assert.deepEqual(await r.grok.fetch(), { message: null });
+  assert.equal(r.generations.length, 2);
+});

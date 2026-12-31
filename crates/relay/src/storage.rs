@@ -112,13 +112,16 @@ struct State {
     recovery_stop: i64,
     // Advancing this in the state row ends pending questions even at the page limit.
     question_epoch: i64,
+    recall: i64,
+    recall_reason: i64,
+    last_lease: Option<i64>,
 }
 
 impl State {
     fn load(db: &Connection) -> Result<Self, Error> {
         Ok(db.query_row(
             "SELECT open, stop, lease_end,
-                coalesce((SELECT seq FROM sqlite_sequence WHERE name='audit'),0), stopped_at, recovery_stop, question_epoch FROM state",
+                coalesce((SELECT seq FROM sqlite_sequence WHERE name='audit'),0), stopped_at, recovery_stop, question_epoch, recall, recall_reason, last_lease FROM state",
             [],
             |r| {
                 Ok(Self {
@@ -129,6 +132,9 @@ impl State {
                     stopped_at: r.get(4)?,
                     recovery_stop: r.get(5)?,
                     question_epoch: r.get(6)?,
+                    recall: r.get(7)?,
+                    recall_reason: r.get(8)?,
+                    last_lease: r.get(9)?,
                 })
             },
         )?)
@@ -139,7 +145,14 @@ impl State {
             "state": if self.open { "open" } else { "closed" },
             "stop": self.stop,
             "lease_end": (self.lease_end != 0).then_some(self.lease_end),
-            "highest": self.highest
+            "highest": self.highest,
+            "recall": self.recall,
+            "recall_reason": match self.recall_reason {
+                1 => Some("restart"),
+                2 => Some("gap"),
+                3 => Some("drop"),
+                _ => None,
+            }
         })
     }
 }
@@ -152,7 +165,8 @@ const SCHEMA: &str = "
       key_serial INTEGER NOT NULL, stopped_at INTEGER NOT NULL DEFAULT 0,
       control_row INTEGER, control_time INTEGER, control_data TEXT, control_mark TEXT,
       recovery_stop INTEGER NOT NULL DEFAULT 0,
-      question_epoch INTEGER NOT NULL DEFAULT 0
+      question_epoch INTEGER NOT NULL DEFAULT 0,
+      recall INTEGER NOT NULL DEFAULT 0, recall_reason INTEGER NOT NULL DEFAULT 0, last_lease INTEGER
     );
     INSERT OR IGNORE INTO state(singleton,open,stop,lease_end,key_serial) VALUES(1,0,1,0,0);
     CREATE TABLE IF NOT EXISTS keys (
@@ -163,7 +177,8 @@ const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS messages (
       id TEXT PRIMARY KEY, kind TEXT NOT NULL, agent TEXT NOT NULL,
       time INTEGER NOT NULL, hash TEXT NOT NULL, body TEXT, posts INTEGER NOT NULL,
-      confirmed INTEGER NOT NULL DEFAULT 0, question_epoch INTEGER NOT NULL DEFAULT 0
+      confirmed INTEGER NOT NULL DEFAULT 0, question_epoch INTEGER NOT NULL DEFAULT 0,
+      recall INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS deliveries (
       delivery TEXT PRIMARY KEY, message TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
@@ -207,6 +222,22 @@ fn install_schema(tx: &Transaction<'_>) -> Result<(), Error> {
 
 impl Relay {
     pub fn open(
+        path: &Path,
+        settings: Settings,
+        work: VerifyingKey,
+        stop: VerifyingKey,
+        hooks: Hooks,
+    ) -> Result<Self, Error> {
+        let relay = Self::open_local(path, settings, work, stop, hooks)?;
+        relay.control_write(|tx, emergency| {
+            let state = State::load(tx)?;
+            relay.recall(tx, &state, relay.now(), "restart", emergency)
+        })?;
+        Ok(relay)
+    }
+
+    /// Open a connection for local commands on the running Relay's database.
+    pub fn open_local(
         path: &Path,
         settings: Settings,
         work: VerifyingKey,
@@ -344,7 +375,10 @@ impl Relay {
         {
             return Err(Error::Start);
         }
-        tx.execute("UPDATE state SET open=1,lease_end=0,recovery_stop=0", [])?;
+        tx.execute(
+            "UPDATE state SET open=1,lease_end=0,recovery_stop=0,last_lease=NULL",
+            [],
+        )?;
         tx.commit()?;
         Ok(json!({"state":"open","stop":state.stop}))
     }
@@ -359,7 +393,7 @@ impl Relay {
             }
             let now = self.now();
             tx.execute(
-                "UPDATE state SET open=0,stop=?1,lease_end=0,stopped_at=?2,
+                "UPDATE state SET open=0,stop=?1,lease_end=0,stopped_at=?2,last_lease=NULL,
                     question_epoch=question_epoch+1",
                 params![number, now],
             )?;
@@ -399,13 +433,14 @@ impl Relay {
         doc: &documents::Document<'_>,
         tx: &Transaction<'_>,
         emergency: bool,
-    ) -> Result<Option<i64>, Error> {
+    ) -> Result<Option<(i64, i64)>, Error> {
         let state = State::load(tx)?;
         let now = self.now();
         let issued = doc.number("issued")?;
         let until = doc.number("until")?;
         let stop = doc.number("stop")?;
         let seen = doc.number("seen")?;
+        let recall = doc.number("recall")?;
         if issued < state.stopped_at
             || issued > now.saturating_add(30)
             || until <= now
@@ -416,28 +451,12 @@ impl Relay {
             return Err(Error::Lease);
         }
         let missing_or_changed = row_mark(tx, seen)?.as_deref() != Some(doc.get("mark"));
-        if seen > state.highest || stop > state.stop || missing_or_changed {
-            let recovery_stop = state.recovery_stop.max(stop).max(state.stop);
-            if seen > state.highest || recovery_stop > state.recovery_stop || state.open {
-                tx.execute(
-                    "UPDATE state SET open=0,lease_end=0,recovery_stop=?1,
-                        question_epoch=question_epoch+1",
-                    [recovery_stop],
-                )?;
-                (self.hooks.point)("write_old_state");
-                tx.execute("DELETE FROM keys", [])?;
-                (self.hooks.point)("write_key_revoke");
-                let highest = state.highest.max(seen);
-                advance_sequence(tx, highest)?;
-                (self.hooks.point)("write_sequence");
-                self.control_event(
-                    tx,
-                    highest,
-                    now,
-                    json!({"event":"closed","reason":"old_state"}),
-                    emergency,
-                )?;
-            }
+        if seen > state.highest
+            || stop > state.stop
+            || missing_or_changed
+            || (stop == state.stop && recall > state.recall)
+        {
+            self.close_old_state(tx, &state, now, seen, stop, emergency)?;
             return Ok(None);
         }
         if stop != state.stop {
@@ -447,17 +466,64 @@ impl Relay {
             return Err(Error::Closed);
         }
         let end = state.lease_end.max(until);
-        tx.execute("UPDATE state SET lease_end=?1", [end])?;
+        let wish = doc.get("gap");
+        let recall = if wish != "none" && recall == state.recall {
+            self.recall(tx, &state, now, wish, emergency)?
+        } else if state
+            .last_lease
+            .is_some_and(|last| now.saturating_sub(last) > 600)
+        {
+            self.recall(tx, &state, now, "gap", emergency)?
+        } else {
+            state.recall
+        };
+        tx.execute(
+            "UPDATE state SET lease_end=?1,last_lease=?2",
+            params![end, now],
+        )?;
         (self.hooks.point)("write_lease");
-        Ok(Some(end))
+        Ok(Some((end, recall)))
+    }
+
+    fn close_old_state(
+        &self,
+        tx: &Transaction<'_>,
+        state: &State,
+        now: i64,
+        seen: i64,
+        stop: i64,
+        emergency: bool,
+    ) -> Result<(), Error> {
+        let recovery_stop = state.recovery_stop.max(stop).max(state.stop);
+        if seen > state.highest || recovery_stop > state.recovery_stop || state.open {
+            tx.execute(
+                "UPDATE state SET open=0,lease_end=0,recovery_stop=?1,last_lease=NULL,
+                    question_epoch=question_epoch+1",
+                [recovery_stop],
+            )?;
+            (self.hooks.point)("write_old_state");
+            tx.execute("DELETE FROM keys", [])?;
+            (self.hooks.point)("write_key_revoke");
+            let highest = state.highest.max(seen);
+            advance_sequence(tx, highest)?;
+            (self.hooks.point)("write_sequence");
+            self.control_event(
+                tx,
+                highest,
+                now,
+                json!({"event":"closed","reason":"old_state"}),
+                emergency,
+            )?;
+        }
+        Ok(())
     }
 
     pub fn lease(&self, envelope: &Envelope) -> Result<Value, Error> {
         let doc = documents::parse(envelope, &self.work, LEASE)?;
-        let end = self
+        let (end, recall) = self
             .control_write(|tx, emergency| self.lease_result(&doc, tx, emergency))?
             .ok_or(Error::OldState)?;
-        Ok(json!({"lease_end":end}))
+        Ok(json!({"lease_end":end,"recall":recall}))
     }
 
     pub fn read(&self, envelope: &Envelope) -> Result<Value, Error> {
@@ -541,8 +607,27 @@ impl Relay {
             let id = format!("{}/{kind}", talk.id);
             let digest = hex(&message.canonical);
             let accepted = || json!({"status":"accepted","id":id});
-            if let Some(previous) = tx.query_row("SELECT hash FROM messages WHERE id=?1", [&id], |r| r.get::<_, String>(0)).optional()? {
-                return if previous == digest { Ok(accepted()) } else { Err(Error::DifferentContent) };
+            let previous = tx.query_row(
+                "SELECT hash, question_epoch=?2 AND recall<>?3,
+                   confirmed=1 OR EXISTS(SELECT 1 FROM deliveries WHERE message=?1)
+                   FROM messages WHERE id=?1",
+                params![id, state.question_epoch, state.recall],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, bool>(2)?)),
+            ).optional()?;
+            if let Some((previous, recalled, lent)) = previous {
+                if previous != digest {
+                    return Err(Error::DifferentContent);
+                }
+                if form == Kind::Question && !lent {
+                    if recalled {
+                        self.approve(tx, state, talk, now, &message, approval)?;
+                        tx.execute("UPDATE messages SET recall=?2 WHERE id=?1", params![id, state.recall])?;
+                        self.audit(tx, now, json!({"event":"reapproved","id":id,"recall":state.recall}), None)?;
+                    } else if let Some(approval) = approval {
+                        self.approval_document(tx, state, now, approval)?;
+                    }
+                }
+                return Ok(accepted());
             }
             let closed: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM closed_talks WHERE talk=?1)", [&talk.id], |r| r.get(0))?;
             if closed {
@@ -563,9 +648,9 @@ impl Relay {
                 Kind::Answer => {
                     let confirmed = tx.execute(
                         "UPDATE messages SET confirmed=1 WHERE id=?1
-                         AND (confirmed=1 OR question_epoch=?2 OR EXISTS(
+                         AND (confirmed=1 OR (question_epoch=?2 AND recall=?3) OR EXISTS(
                              SELECT 1 FROM deliveries WHERE message=?1))",
-                        params![question_id, state.question_epoch],
+                        params![question_id, state.question_epoch, state.recall],
                     )?;
                     if confirmed == 0 {
                         let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1)",
@@ -576,10 +661,14 @@ impl Relay {
                 }
             }
 
-            tx.execute("INSERT INTO messages(id,kind,agent,time,hash,body,posts,question_epoch) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-                params![id,kind,agent.name(),now,digest,message.body,message.posts as i64,state.question_epoch])?;
+            tx.execute("INSERT INTO messages(id,kind,agent,time,hash,body,posts,question_epoch,recall) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![id,kind,agent.name(),now,digest,message.body,message.posts as i64,state.question_epoch,state.recall])?;
             (self.hooks.point)("write_message");
-            self.audit(tx, now, json!({"event":"message","id":id,"kind":kind,"from":agent.name(),"hash":digest}), Some(&id))?;
+            let mut event = json!({"event":"message","id":id,"kind":kind,"from":agent.name(),"hash":digest});
+            if form == Kind::Question {
+                event["recall"] = json!(state.recall);
+            }
+            self.audit(tx, now, event, Some(&id))?;
             (self.hooks.point)("write_row");
             if form == Kind::Answer {
                 tx.execute("UPDATE deliveries SET confirmed=1 WHERE message=?1 AND sequence=(SELECT max(sequence) FROM deliveries WHERE message=?1)", [&question_id])?;
@@ -589,6 +678,29 @@ impl Relay {
             }
             Ok(accepted())
         })
+    }
+
+    fn approval_document<'a>(
+        &self,
+        tx: &Transaction<'_>,
+        state: &State,
+        now: i64,
+        envelope: &'a Envelope,
+    ) -> Result<documents::Document<'a>, Error> {
+        let doc = documents::parse(envelope, &self.work, APPROVE).map_err(|_| Error::Approval)?;
+        let recall = doc.number("recall")?;
+        let stop = doc.number("stop")?;
+        if recall > state.recall
+            && (state.stop..=state.stop.saturating_add(MAX_LEASE_GAP)).contains(&stop)
+            && doc.number("issued")? >= state.stopped_at
+        {
+            self.close_old_state(tx, state, now, state.highest, stop, true)?;
+            return Err(Error::OldState);
+        }
+        if recall != state.recall {
+            return Err(Error::Approval);
+        }
+        Ok(doc)
     }
 
     fn approve(
@@ -616,8 +728,7 @@ impl Relay {
         if question.post > posts {
             return Err(Error::InvalidForm);
         }
-        let doc = documents::parse(approval.ok_or(Error::Approval)?, &self.work, APPROVE)
-            .map_err(|_| Error::Approval)?;
+        let doc = self.approval_document(tx, state, now, approval.ok_or(Error::Approval)?)?;
         let until = doc.number("until")?;
         let issued = doc.number("issued")?;
         if doc.get("talk") != talk.id
@@ -652,8 +763,9 @@ impl Relay {
             let id = format!("{}/{kind}", talk.id);
             let candidate: Option<String> = tx.query_row(
                 "SELECT body FROM messages WHERE id=?1 AND confirmed=0
-                 AND (kind<>'question' OR question_epoch=?2)",
-                params![id, state.question_epoch], |r| r.get(0),
+                 AND (kind<>'question' OR (question_epoch=?2 AND (recall=?3
+                   OR EXISTS(SELECT 1 FROM deliveries WHERE message=?1))))",
+                params![id, state.question_epoch, state.recall], |r| r.get(0),
             ).optional()?.flatten();
             let Some(body) = candidate else { return Ok(json!({"message":null})); };
             let (sequence, until): (i64, i64) = tx.query_row(
@@ -801,6 +913,37 @@ impl Relay {
         Ok(())
     }
 
+    fn recall(
+        &self,
+        tx: &Transaction<'_>,
+        state: &State,
+        now: i64,
+        reason: &str,
+        emergency: bool,
+    ) -> Result<i64, Error> {
+        let recall = state.recall.checked_add(1).ok_or(Error::Internal)?;
+        let code = match reason {
+            "restart" => 1,
+            "gap" => 2,
+            "drop" => 3,
+            _ => return Err(Error::Internal),
+        };
+        tx.execute(
+            "UPDATE state SET recall=?1,recall_reason=?2",
+            params![recall, code],
+        )?;
+        if !emergency {
+            self.audit(
+                tx,
+                now,
+                json!({"event":"recalled","reason":reason,"recall":recall}),
+                None,
+            )?;
+        }
+        (self.hooks.point)("write_recall");
+        Ok(recall)
+    }
+
     fn control_event(
         &self,
         tx: &Transaction<'_>,
@@ -808,8 +951,8 @@ impl Relay {
         now: i64,
         data: Value,
         emergency: bool,
-    ) -> Result<(), Error> {
-        if emergency {
+    ) -> Result<i64, Error> {
+        let row = if emergency {
             // State and the sequence already have space when the audit B-tree cannot grow.
             let row = highest.checked_add(1).ok_or(Error::Internal)?;
             tx.execute(
@@ -819,11 +962,13 @@ impl Relay {
             (self.hooks.point)("write_emergency_state");
             advance_sequence(tx, row)?;
             (self.hooks.point)("write_emergency_sequence");
+            row
         } else {
             self.audit(tx, now, data, None)?;
-        }
+            tx.last_insert_rowid()
+        };
         (self.hooks.point)("write_control_row");
-        Ok(())
+        Ok(row)
     }
 
     pub fn maintain(&self) -> Result<(), Error> {
@@ -922,15 +1067,15 @@ fn prune(tx: &Transaction<'_>, now: i64) -> Result<(), Error> {
     let old = now - 90 * DAY;
     tx.execute("DELETE FROM closed_talks WHERE time<=?1", [old])?;
     tx.execute("DELETE FROM messages WHERE time<=?1", [old])?;
-    let highest = State::load(tx)?.highest;
+    let state = State::load(tx)?;
     tx.execute(
         "DELETE FROM audit WHERE time<=?1 AND row<>?2",
-        params![old, highest],
+        params![old, state.highest],
     )?;
     tx.execute(
         "UPDATE state SET control_row=NULL,control_time=NULL,control_data=NULL,control_mark=NULL
                 WHERE control_time<=?1 AND control_row<>?2",
-        params![old, highest],
+        params![old, state.highest],
     )?;
     Ok(())
 }

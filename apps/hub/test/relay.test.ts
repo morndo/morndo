@@ -3,9 +3,9 @@ import { HoldWatch } from "@morndo/service-kit";
 import { loadConfig } from "../src/config.ts";
 import { chmodSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { test, afterEach, expect, vi } from "vitest";
+import { describe, test, afterEach, expect, vi } from "vitest";
 import { parse, zero, report, question, answer, sha, type Envelope } from "@morndo/relay";
-import { Relay } from "../src/application/relay.ts";
+import { Relay, slot } from "../src/application/relay.ts";
 import { rotateRelayToken, relayStore, relayKeys, relayUrl, relayRequest } from "../src/adapters/relay.ts";
 import { startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 import { addPerson } from "./helpers/rights.ts";
@@ -19,7 +19,7 @@ const body = {
 };
 const list = { class: "list", table: 1, post: 1, item: 1 };
 const free = { class: "free", post: 0, text: hostile };
-const tap = { talk, hash: sha(hostile), stop: 1 };
+const tap = { talk, hash: sha(hostile), stop: 1, recall: 0, review: 0 };
 const mark = (i: number) => Buffer.alloc(16, i).toString("base64url");
 const row = {
   event: "message",
@@ -43,6 +43,8 @@ function fake() {
     after_mark: zero as string | null,
     rows: [row] as unknown[],
     refused: [],
+    recall: 0,
+    recall_reason: null as string | null,
   };
   const calls: string[] = [];
   const reply = vi.fn(async (op: string, fields: Record<string, string>): Promise<unknown> => {
@@ -52,7 +54,15 @@ function fake() {
       page.state = "closed";
       return { changed: true, stop: page.stop };
     }
-    if (op === "lease") return { lease_end: Number(fields.until) };
+    if (op === "lease") {
+      if (fields.gap !== "none" && fields.recall === String(page.recall)) {
+        const recall = ++page.recall;
+        page.recall_reason = fields.gap!;
+        const row = ++page.highest;
+        page.rows.push({ row, mark: mark(row), time: Number(fields.issued), event: "recalled", reason: fields.gap, recall });
+      }
+      return { lease_end: Number(fields.until), recall: page.recall };
+    }
     const after = Number(fields.after);
     return {
       ...page,
@@ -252,7 +262,7 @@ test("keys are exclusive, private and separate, token rotates and has no owner r
     ).toBeGreaterThanOrEqual(400);
   expect((await agent("stop", manager)).status).toBe(200);
   expect(relay.status(talk)).toEqual({ state: "dropped", reason: "stopped", next: "nothing" });
-  expect((await owner("tap", { ...tap, action: "send" })).status).toBe(409);
+  expect((await owner("tap", { ...tap, action: "send" })).status).toBe(503);
   await relay.tick();
   await relay.tick();
   expect((await owner("start", { stop: 1 })).status).toBe(409);
@@ -305,7 +315,7 @@ test("a lease in flight cannot restart the schedule", async () => {
     return deferred.promise;
   });
   const run = relay.tick();
-  deferred.resolve({ lease_end: now + 120 });
+  deferred.resolve({ lease_end: now + 120, recall: 0 });
   await run;
   advance(60);
   await relay.tick();
@@ -364,12 +374,14 @@ test("each call is charged before returning, across service reconstruction", asy
   peer.page.rows.push({ ...row, id: "2027-02-01/pm/report", row: 2, mark: mark(2), time: now + 8 * 3600 });
   peer.page.highest = 2;
   await relay.tick();
+  await relay.tick();
   expect(relay.may(talk.replace("am", "pm"), "call")).toBe(true);
   expect(hub.store.db.prepare("SELECT count(*) FROM relay_calls").pluck().get()).toBe(2);
   expect(relay.may(talk.replace("am", "pm"), "call")).toBe(false);
   advance(16 * 3600);
-  peer.page.rows.push({ ...row, id: "2027-02-02/am/report", row: 3, mark: mark(3), time: now + 24 * 3600 });
-  peer.page.highest = 3;
+  const id = ++peer.page.highest;
+  peer.page.rows.push({ ...row, id: "2027-02-02/am/report", row: id, mark: mark(id), time: now + 24 * 3600 });
+  await relay.tick();
   await relay.tick();
   expect(relay.may("2027-02-02/am", "call")).toBe(true);
   expect(peer.calls).toContain("read");
@@ -599,6 +611,11 @@ test.each([
   peer.page.rows.push({ ...row, event: "unknown", row: 500, mark: mark(5) });
   peer.reply.mockResolvedValueOnce(peer.page);
   await relay.tick();
+  if (running) {
+    relay.submit(talk, free);
+    relay.tap(pageTap(relay));
+    relay.tap({ ...pageTap(relay), action: "drop" });
+  }
   if (!running) {
     relay.stop("owner");
     await relay.tick();
@@ -630,6 +647,8 @@ test.each([
   const leases: number[] = [];
   const marks: string[] = [];
   let eventTime = now;
+  let recall = 0;
+  let recallReason: "gap" | "drop" | null = null;
   const push = (event: object) =>
     rows.push({
       ...event,
@@ -645,7 +664,11 @@ test.each([
         peer.page.state = "closed";
         return { error: "old_state" };
       }
-      return { lease_end: Number(v.until) };
+      if ((v.gap === "gap" || v.gap === "drop") && Number(v.recall) === recall) {
+        recallReason = v.gap;
+        push({ event: "recalled", reason: recallReason, recall: ++recall });
+      }
+      return { lease_end: Number(v.until), recall };
     }
     if (op === "stop") {
       peer.page.stop = Number(v.stop);
@@ -658,6 +681,8 @@ test.each([
     return {
       ...peer.page,
       highest: highest(),
+      recall,
+      recall_reason: recallReason,
       after_mark: after > highest() ? null : after ? mark(after) : zero,
       rows: rows.filter((r) => (r as typeof row).row > after).slice(0, 1),
     };
@@ -683,10 +708,12 @@ test.each([
     mark: zero,
   });
   const again = open();
-  for (let i = 0; i < rows.length; i++) {
+  const recoveredThrough = highest();
+  const recoveredRows = rows.slice();
+  for (const [i, recoveredRow] of recoveredRows.entries()) {
     expect(again.may(talk, "fetch")).toBe(false);
     await again.tick();
-    expect(again.view().cursor).toBe((rows[i] as typeof row).row);
+    expect(again.view().cursor).toBe((recoveredRow as typeof row).row);
     if (i === 0 && scenario === "second rollback") {
       peer.reply.mockResolvedValueOnce({
         ...peer.page,
@@ -704,11 +731,19 @@ test.each([
       return;
     }
   }
-  expect(leases).toEqual(running ? [500, highest()] : [highest()]);
+  if (running) {
+    expect(recall, "the recovered Relay must honor the outstanding drop wish").toBe(1);
+    expect(again.view().gap).toBe(true);
+    await again.tick();
+    expect(again.view()).toMatchObject({ recall: 1, gap: false });
+  }
+  expect(leases).toEqual(running ? [500, recoveredThrough] : [recoveredThrough]);
   expect(again.view().talks).toHaveLength(1);
   expect(again.view().talks[0]?.question).toBeUndefined();
   expect(again.view().talks[0]?.report?.body).toEqual(body);
-  expect(again.status(talk)).toEqual({ state: "none", report: true, called: false, next: "fetch" });
+  expect(again.status(talk)).toEqual(running
+    ? { state: "dropped", reason: "owner", next: "fetch" }
+    : { state: "none", report: true, called: false, next: "fetch" });
   expect(again.may(talk, "fetch")).toBe(true);
   expect(afters).toContain(0);
   advance(8 * 3600);
@@ -716,8 +751,9 @@ test.each([
   const fresh = { ...row, id: next + "/report" };
   push(fresh);
   await again.tick();
+  await again.tick();
   expect(again.submit(next, free)).toEqual({ state: "waiting" });
-  again.tap({ ...tap, talk: next, stop: fence, action: "send" });
+  again.tap({ ...tap, talk: next, stop: fence, recall, action: "send" });
   const grant = again.status(next).approval!;
   expect(parse("relay-approve/1", grant, peer.work.publicKey)).toMatchObject({
     talk: next,
@@ -928,20 +964,22 @@ test("Send still works after the shorter Start window", async () => {
   await relay.tick();
   advance(601);
   await relay.tick();
+  await relay.tick();
   relay.submit(talk, free);
-  expect((await owner("tap", { ...tap, action: "send" })).status).toBe(200);
+  expect((await owner("tap", pageTap(relay))).status).toBe(200);
 });
 test("sending alone requires the owner command window", async () => {
   const { relay, advance, owner } = await setup();
   await relay.tick();
   advance(3601);
   await relay.tick();
+  await relay.tick();
   relay.submit(talk, free);
-  const r = await owner("tap", { ...tap, action: "send" });
+  const r = await owner("tap", { ...pageTap(relay), action: "send" });
   expect(r.status).toBe(403);
   expect(await r.json()).toEqual({ error: "step_up" });
   expect(relay.status(talk)).toEqual({ state: "waiting", next: "fetch" });
-  expect((await owner("tap", { ...tap, action: "drop" })).status).toBe(200);
+  expect((await owner("tap", { ...pageTap(relay), action: "drop" })).status).toBe(200);
   expect((await owner("stop")).status).toBe(200);
   await relay.idle();
 });
@@ -1066,7 +1104,7 @@ test("an unconfirmed lease never grants may during a flight", async () => {
   const run = relay.tick();
   await started.promise;
   expect.soft(relay.may(talk, "fetch")).toBe(false);
-  pending.resolve({ lease_end: now + 120 });
+  pending.resolve({ lease_end: now + 120, recall: 0 });
   await run;
   expect(relay.may(talk, "fetch")).toBe(true);
 });
@@ -1210,4 +1248,613 @@ test.each(["grok", "answer"])("work hints follow the Relay rows and retain confi
   expect(relay.status(talk).next).toBe("nothing");
   await add({ event: "confirmed", id: talk + "/question", by });
   expect(open().view().talks[0]?.question).toMatchObject({ confirmed: now });
+});
+
+function addRecall(peer: ReturnType<typeof fake>, reason: "restart" | "gap" | "drop", time = now) {
+  const row = ++peer.page.highest;
+  const recall = ++peer.page.recall;
+  peer.page.recall_reason = reason;
+  peer.page.rows.push({ row, mark: mark(row), time, event: "recalled", reason, recall });
+  return recall;
+}
+
+function pageTap(relay: Relay) {
+  const { recall, review } = relay.view().talks[0]!.pending!;
+  return { ...tap, action: "send", recall, review };
+}
+
+async function sentQuestion() {
+  const fixture = await setup();
+  const { relay, peer } = fixture;
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+  const parsed = question(free, 1);
+  const id = talk + "/question";
+  peer.page.highest = 2;
+  peer.page.rows.push({
+    ...row, row: 2, mark: mark(2), id, kind: "question", from: "asker", recall: 0,
+    body: parsed.body, hash: parsed.hash,
+  });
+  await relay.tick();
+  expect(relay.view().talks[0]?.pending).toMatchObject({ sent: true });
+  return { ...fixture, id };
+}
+
+test.each(["restart", "gap", "drop", "local gap", "closed"] as const)("a %s recall leaves a finished talk marked sent", async (reason) => {
+  const { relay, peer, advance } = await sentQuestion();
+  if (reason === "closed") {
+    const number = ++peer.page.highest;
+    peer.page.rows.push({ row: number, mark: mark(number), time: now, event: "closed", reason: "asker", talk });
+    addRecall(peer, "restart");
+    await relay.tick();
+    expect(relay.view().talks[0]?.closed).toBe(true);
+  } else {
+    let remaining = slot(talk).end - now;
+    if (reason === "local gap") advance(remaining);
+    else {
+      while (remaining > 0) {
+        const step = Math.min(590, remaining);
+        advance(step);
+        remaining -= step;
+        if (remaining > 0) await relay.tick();
+      }
+      addRecall(peer, reason, slot(talk).end);
+      await relay.tick();
+    }
+  }
+  const view = relay.view();
+  expect(view.talks[0]?.pending, "a recall preserves Sent in a finished talk").toMatchObject({ state: "approved", sent: true });
+  expect(view.talks[0]?.pending?.recallReason).toBeUndefined();
+  expect(view.gap).toBe(false);
+});
+
+test("the reapproved question shows the second send time and accepts a later answer", async () => {
+  const { relay, peer, advance, id } = await sentQuestion();
+  advance(10);
+  const recall = addRecall(peer, "restart", now + 10);
+  await relay.tick();
+  relay.tap(pageTap(relay));
+  advance(11);
+  const sent = ++peer.page.highest;
+  peer.page.rows.push({ row: sent, mark: mark(sent), time: now + 20, event: "reapproved", id, recall });
+  const reply = answer({ text: "The label changed." });
+  const answered = ++peer.page.highest;
+  peer.page.rows.push({
+    ...row, row: answered, mark: mark(answered), time: now + 21, kind: "answer", id: talk + "/answer",
+    body: reply.body, hash: reply.hash,
+  });
+  await relay.tick();
+  const displayed = relay.view().talks[0];
+  expect.soft(displayed?.question?.time, "the question shows the second send time").toBe(now + 20);
+  expect(displayed?.answer?.body).toEqual(reply.body);
+});
+
+test.each([false, true])("recall puts the question back to waiting (question row read: %s)", async (readQuestion) => {
+  const { relay, peer } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap({ ...tap, action: "send" });
+  const before = relay.view().talks[0]!.pending!;
+  const oldPage = pageTap(relay);
+  if (readQuestion) {
+    const m = question(free, 1);
+    peer.page.highest++;
+    peer.page.rows.push({ ...row, row: 2, mark: mark(2), id: talk + "/question", kind: "question", from: "asker", body: m.body, hash: m.hash });
+    await relay.tick();
+  }
+  const recall = addRecall(peer, "restart");
+  await relay.tick();
+  expect(relay.status(talk)).toEqual({ state: "waiting", next: "fetch" });
+  expect(relay.view().talks[0]!.pending).toMatchObject({
+    state: "waiting", reason: "restart", text: before.text, hash: before.hash, until: before.until, recall,
+  });
+  const saved = relayStore(hub.store).change(now, (h) => h.talks.get(talk)?.pending);
+  expect(saved?.approval).toBeUndefined();
+  expect(() => relay.tap(oldPage)).toThrow();
+  relay.tap(pageTap(relay));
+  const status = relay.status(talk);
+  expect(status).toMatchObject({ state: "approved", next: "send" });
+  expect(status.approval?.document).toContain(`\nrecall=${recall}\n`);
+  expect(relay.may(talk, "call")).toBe(false);
+  const number = ++peer.page.highest;
+  if (readQuestion) {
+    peer.page.rows.push({ row: number, mark: mark(number), time: now, event: "reapproved", id: talk + "/question", recall });
+  } else {
+    const m = question(free, 1);
+    peer.page.rows.push({
+      ...row, row: number, mark: mark(number), id: talk + "/question", kind: "question", from: "asker",
+      body: m.body, hash: m.hash, recall,
+    });
+  }
+  await relay.tick();
+  expect.soft(relay.view().talks[0]?.pending?.sent, "Relay's receipt marks the retapped question as Sent").toBe(true);
+  expect(relay.status(talk).next).toBe("fetch");
+});
+
+test("a recall in flight with a tap rejects the old page", async () => {
+  const { relay, peer, owner } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  const started = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<unknown>();
+  peer.reply.mockImplementationOnce(() => {
+    started.resolve();
+    return response.promise;
+  });
+  const inFlight = owner("tap", pageTap(relay));
+  const result = await Promise.race([
+    inFlight.then((reply) => reply.status),
+    started.promise.then(() => "reading" as const),
+  ]);
+  if (result === "reading") {
+    addRecall(peer, "restart");
+    response.resolve({ ...peer.page, after_mark: mark(1), rows: peer.page.rows.slice(1) });
+  }
+  expect(result === "reading" ? (await inFlight).status : result).toBe(409);
+  expect(relay.status(talk).state).toBe("waiting");
+});
+
+test.each([false, true])("a confirmed lease gap returns consent locally (hub reopened: %s)", async (reopened) => {
+  const { relay, open, advance, peer } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap({ ...tap, action: "send" });
+  const service = reopened ? open() : relay;
+  peer.reply.mockRejectedValue(new Error("line down"));
+  advance(600);
+  await service.tick();
+  expect(service.status(talk).state).toBe("approved");
+  advance(1);
+  expect(service.status(talk)).toEqual({ state: "waiting", next: "nothing" });
+  expect(service.view().talks[0]!.pending).toMatchObject({ state: "waiting", reason: "gap" });
+  advance(12601);
+  expect(service.status(talk)).toMatchObject({ state: "dropped", reason: "expired" });
+});
+
+test("a recalled question still expires at its original question_until", async () => {
+  const { relay, advance, peer } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap({ ...tap, action: "send" });
+  advance(10799);
+  addRecall(peer, "gap", now + 10799);
+  await relay.tick();
+  expect.soft(relay.status(talk).state).toBe("waiting");
+  advance(2);
+  expect(relay.status(talk)).toMatchObject({ state: "dropped", reason: "expired" });
+  expect(relay.view().talks[0]!.pending?.reason).toBe("expired");
+});
+
+test("the local outage clock starts when the hub confirms the lease", async () => {
+  const { relay, advance, peer } = await setup();
+  const reply = Promise.withResolvers<unknown>();
+  const started = Promise.withResolvers<void>();
+  peer.reply.mockResolvedValueOnce(peer.page).mockImplementationOnce(() => {
+    started.resolve();
+    return reply.promise;
+  });
+  const poll = relay.tick();
+  await started.promise;
+  advance(5);
+  reply.resolve({ lease_end: now + 120, recall: 0 });
+  await poll;
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+
+  advance(596);
+  expect(relay.status(talk).state).toBe("approved");
+  advance(5);
+  expect(relay.status(talk).state).toBe("waiting");
+});
+
+test.each([605, 640, 660])("a lost lease reply leaves a durable gap request at %s seconds", async (elapsed) => {
+  const { relay, open, advance, peer } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+
+  advance(60);
+  peer.reply.mockResolvedValueOnce({ ...peer.page, after_mark: mark(1), rows: [] })
+    .mockRejectedValueOnce(new Error("lease reply lost"));
+  await relay.tick();
+  advance(elapsed - 60);
+  expect(relay.status(talk).state).toBe("waiting");
+  const reopened = open();
+  expect(reopened.status(talk).state).toBe("waiting");
+  await reopened.tick();
+  expect(peer.reply.mock.calls.filter(([op]) => op === "lease").at(-1)?.[1]).toMatchObject({ recall: "0", gap: "gap" });
+  expect(reopened.view().talks[0]!.pending).toMatchObject({ checking: true });
+  expect(() => reopened.tap(pageTap(reopened))).toThrow();
+});
+
+test("dropping a recalled question requests a lease fence even after hub restart", async () => {
+  const { relay, open, peer, advance } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+  const recall = addRecall(peer, "restart");
+  await relay.tick();
+  relay.tap({ ...pageTap(relay), action: "drop" });
+  advance(60);
+  await open().tick();
+  expect(peer.reply.mock.calls.filter(([op]) => op === "lease").at(-1)?.[1]).toMatchObject({
+    recall: String(recall), gap: "drop",
+  });
+});
+
+test("a late fetched row explains what happened to a dropped question", async () => {
+  const { relay, peer } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+  const m = question(free, 1);
+  peer.page.rows.push({ ...row, row: 2, mark: mark(2), id: talk + "/question", kind: "question", from: "asker", body: m.body, hash: m.hash });
+  peer.page.highest = 2;
+  addRecall(peer, "restart");
+  await relay.tick();
+  relay.tap({ ...pageTap(relay), action: "drop" });
+  peer.page.rows.push({ event: "fetched", row: 4, mark: mark(4), time: now, id: talk + "/question", by: "grok" });
+  peer.page.highest = 4;
+  await relay.tick();
+  expect(relay.view().talks[0]).toMatchObject({ question: { fetched: now }, fetchedAfterDrop: true });
+});
+
+test("the read receipt advances the recall counter without moving the cursor", async () => {
+  const { relay, peer } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+  peer.reply.mockResolvedValueOnce({
+    ...peer.page, after_mark: mark(1), recall: 2, recall_reason: "gap", rows: [],
+  });
+  await relay.tick();
+  expect(relay.view()).toMatchObject({ cursor: 1, mark: mark(1), recall: 2, talks: [{ pending: { state: "waiting", reason: "gap" } }] });
+  peer.reply.mockResolvedValueOnce({ ...peer.page, after_mark: mark(1), recall: 3, recall_reason: "restart", rows: [] });
+  await relay.tick();
+  expect(relay.view()).toMatchObject({ cursor: 1, mark: mark(1), recall: 3, old: false });
+
+  peer.reply.mockResolvedValueOnce({ ...peer.page, after_mark: mark(1), recall: 2, recall_reason: "gap", rows: [] })
+    .mockResolvedValueOnce({ error: "old_state" });
+  await relay.tick();
+  expect(peer.reply.mock.calls.at(-1)).toEqual(["lease", expect.objectContaining({ seen: "1", recall: "3" })]);
+  expect(relay.view()).toMatchObject({ cursor: 1, recall: 3, old: true, running: false });
+});
+
+test.each(["revoked", "passkey expired"])("a tap signs nothing when the session is %s during the read", async (failure) => {
+  const { relay, peer, owner, cookie, advance } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  if (failure === "passkey expired") {
+    advance(3599);
+    await relay.tick();
+    await relay.tick();
+  }
+  const started = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<unknown>();
+  peer.reply.mockImplementationOnce(() => {
+    started.resolve();
+    return response.promise;
+  });
+  const result = owner("tap", pageTap(relay));
+  await started.promise;
+  if (failure === "revoked") hub.access.revoke(hub.access.authenticate(cookie, false)!.endpoint.id);
+  else advance(2);
+  response.resolve({ ...peer.page, after_mark: mark(peer.page.highest), rows: [] });
+  expect((await result).status).toBe(failure === "revoked" ? 401 : 403);
+  expect(relay.status(talk)).not.toHaveProperty("approval");
+});
+
+test("a slow Relay read refuses the tap without waiting for the poll to finish", async () => {
+  const { relay, peer, owner } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  const response = Promise.withResolvers<unknown>();
+  peer.reply.mockReturnValueOnce(response.promise);
+  const tap = owner("tap", pageTap(relay));
+  const deadline = AbortSignal.timeout(3500);
+  const result = await Promise.race([
+    tap,
+    new Promise<null>((resolve) => deadline.addEventListener("abort", () => resolve(null), { once: true })),
+  ]);
+  response.resolve({ ...peer.page, after_mark: mark(1), rows: [] });
+  await tap;
+  expect(result?.status, "the owner request must finish while the read is still pending").toBe(503);
+  expect(await result?.json()).toEqual({ error: "relay_unreachable" });
+  expect(relay.status(talk)).not.toHaveProperty("approval");
+});
+
+test.each([false, true])("a newer recall in the lease reply fences work until the read (question: %s)", async (withQuestion) => {
+  const { relay, peer, owner, advance } = await setup();
+  await relay.tick();
+  if (withQuestion) relay.submit(talk, free);
+
+  advance(60);
+  peer.reply.mockResolvedValueOnce({ ...peer.page, after_mark: mark(1), rows: [] });
+  peer.reply.mockImplementationOnce(async (op, args) => {
+    expect(op).toBe("lease");
+    return { lease_end: Number(args.until), recall: addRecall(peer, "gap", now + 60) };
+  });
+  if (withQuestion) {
+    // The tap's own read can be up to date at first and still miss a recall written by its renewal.
+    const response = await owner("tap", pageTap(relay));
+    expect.soft(response.status, "a tap must wait for the recall named in the lease reply").toBe(503);
+  } else {
+    await relay.tick();
+  }
+
+  expect(relay.view().recall).toBe(0);
+  for (const step of ["fetch", "call", "send"])
+    expect.soft(relay.may(talk, step), `asker ${step} must wait for the recall named in the lease reply`).toBe(false);
+  expect.soft(relay.status(talk).next).toBe("nothing");
+  expect.soft(relay.status(talk).approval).toBeUndefined();
+
+  await relay.tick();
+  expect(relay.view().recall).toBe(1);
+  expect(relay.may(talk, "fetch")).toBe(true);
+  if (withQuestion) {
+    const response = await owner("tap", pageTap(relay));
+    expect(response.status).toBe(200);
+    expect(relay.status(talk).approval?.document).toContain("\nrecall=1\n");
+    expect(relay.status(talk).next).toBe("send");
+  } else {
+    expect(relay.may(talk, "call")).toBe(true);
+  }
+});
+
+describe.each(["restart", "gap"] as const)("after a %s recall", (reason) => {
+  test.each(["fetched", "confirmed", "answered"] as const)("the hub keeps the original approval for a question already %s", async (progress) => {
+    const { relay, peer, owner, advance } = await setup();
+    await relay.tick();
+    relay.submit(talk, free);
+    relay.tap(pageTap(relay));
+
+    const add = (event: object) => {
+      const row = ++peer.page.highest;
+      peer.page.rows.push({ ...event, row, mark: mark(row), time: now });
+    };
+    add({ event: "confirmed", id: talk + "/report", by: "asker" });
+    const parsed = question(free, 1);
+    add({ event: "message", kind: "question", from: "asker", id: talk + "/question", body: parsed.body, hash: parsed.hash });
+    if (progress === "answered") {
+      const reply = answer({ text: "The lantern was shaded." });
+      add({ event: "message", kind: "answer", from: "grok", id: talk + "/answer", body: reply.body, hash: reply.hash });
+    } else {
+      add({ event: progress, id: talk + "/question", by: "grok" });
+    }
+    await relay.tick();
+    const stored = () => relayStore(hub.store).change(now, (h) => h.talks.get(talk)?.pending);
+    const before = stored()!;
+    const history = relay.view().talks[0];
+    expect(before).toMatchObject({ state: "approved", approval: expect.any(Object) });
+    expect(relay.status(talk)).toEqual({ state: "dropped", reason: "fetched", next: "nothing" });
+
+    if (reason === "gap") {
+      advance(601);
+      expect.soft(stored(), "a local gap must not reopen an approval Grok already used").toEqual(before);
+    }
+    const recall = addRecall(peer, reason, reason === "gap" ? now + 601 : now);
+    await relay.tick();
+    expect(relay.view().recall).toBe(recall);
+    expect.soft(stored(), "a recall must not reopen an approval Grok already used").toEqual(before);
+    expect(relay.view().talks[0]).toEqual(history);
+    expect(relay.view().talks[0]?.pending).toBeUndefined();
+    expect(relay.status(talk)).toEqual({ state: "dropped", reason: "fetched", next: "nothing" });
+    expect((await owner("tap", { ...tap, recall, review: before.review, action: "send" })).status).toBe(409);
+  });
+});
+
+test("the question deadline expires a new tap, not a question already sent", async () => {
+  const { relay, peer, advance, owner } = await setup();
+  await relay.tick();
+  advance(10750);
+  await relay.tick();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+
+  const parsed = question(free, 1);
+  const number = ++peer.page.highest;
+  peer.page.rows.push({
+    ...row, row: number, mark: mark(number), time: now + 10750,
+    kind: "question", id: talk + "/question", from: "asker", body: parsed.body, hash: parsed.hash,
+  });
+  await relay.tick();
+  advance(51);
+  expect.soft(relay.view().talks[0]?.pending?.state, "an already-sent question stays approved past its sending deadline").toBe("approved");
+
+  advance(31);
+  await relay.tick();
+  expect.soft(relay.view().talks[0]?.pending?.state, "an already-sent question stays approved past its sending deadline").toBe("approved");
+
+  addRecall(peer, "restart", now + 10832);
+  await relay.tick();
+  expect(relay.view().talks[0]?.pending).toMatchObject({ state: "dropped", reason: "expired" });
+  const reply = await owner("tap", pageTap(relay), await hub.cookie());
+  expect(reply.status).toBe(409);
+  expect(await reply.json()).toEqual({ error: "question_expired" });
+});
+
+test.each([true, false])("the hub waits to learn Relay's receipt past the deadline (sent: %s)", async (accepted) => {
+  const { relay, peer, advance } = await setup();
+  await relay.tick();
+  advance(10750);
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+
+  if (accepted) {
+    const parsed = question(free, 1);
+    const number = ++peer.page.highest;
+    peer.page.rows.push({
+      ...row, row: number, mark: mark(number), time: now + 10750, recall: 0,
+      kind: "question", id: talk + "/question", from: "asker", body: parsed.body, hash: parsed.hash,
+    });
+  }
+  advance(51);
+  expect.soft(relay.view().talks[0]?.pending?.state, "the owner cannot know whether an approved send arrived yet").toBe("approved");
+  expect(relay.status(talk)).not.toHaveProperty("approval");
+  advance(30);
+  await relay.tick();
+  if (accepted) expect(relay.view().talks[0]?.pending).toMatchObject({ state: "approved", sent: true });
+  else expect(relay.view().talks[0]?.pending).toMatchObject({ state: "dropped", reason: "expired" });
+});
+
+test.each([false, true])("a tap under the old grant still times out after reading a recall (hub restart: %s)", async (restartHub) => {
+  const { relay, peer, advance, open } = await setup();
+  await relay.tick();
+  advance(20);
+  addRecall(peer, "restart", now + 20);
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+  const service = restartHub ? open() : relay;
+  peer.reply.mockRejectedValue(new Error("line down"));
+  await service.tick();
+  advance(581);
+  expect(service.status(talk), "a newer recall cannot disarm the local lease deadline").toEqual({ state: "waiting", next: "nothing" });
+  expect(service.view().talks[0]?.pending).toMatchObject({ reason: "gap", checking: true });
+});
+
+test("dropping a question on a healthy line sends a drop wish without presenting an outage", async () => {
+  const { relay, peer } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+  relay.tap({ ...pageTap(relay), action: "drop" });
+  expect.soft(relay.view().talks[0]?.pending).toMatchObject({ state: "dropped", reason: "owner", checking: false });
+  await relay.tick();
+  expect(peer.reply.mock.calls.filter(([op]) => op === "lease").at(-1)?.[1]).toMatchObject({ gap: "drop" });
+});
+
+test.each([false, true])("the Drop route sends its wish without the timer (pass in flight: %s)", async (inFlight) => {
+  const { relay, peer, advance, owner } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+  peer.calls.length = 0;
+
+  const lease = Promise.withResolvers<unknown>();
+  const started = Promise.withResolvers<void>();
+  let active: Promise<void> | undefined;
+  if (inFlight) {
+    advance(60);
+    peer.reply.mockResolvedValueOnce({ ...peer.page, after_mark: mark(1), rows: [] })
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return lease.promise;
+      });
+    active = relay.tick();
+    await started.promise;
+    expect(peer.reply.mock.calls.at(-1)?.[1]).toMatchObject({ gap: "none" });
+  }
+  let status: number | undefined;
+  const dropped = owner("tap", { ...pageTap(relay), action: "drop" }).then((response) => { status = response.status; });
+  try {
+    await vi.waitFor(() => expect(status, "the Drop response does not wait for Relay").toBe(200));
+  } finally {
+    lease.resolve({ lease_end: now + 180, recall: 0 });
+    await dropped;
+    await active;
+  }
+  await relay.idle();
+  expect(peer.calls, "Drop starts a fresh read and lease without the timer")
+    .toEqual(inFlight ? ["read", "lease", "read", "lease"] : ["read", "lease"]);
+  expect(peer.reply.mock.calls.at(-1)?.[1]).toMatchObject({ gap: "drop", recall: "0" });
+});
+
+test("the next read renews the lease for an open recall wish before the minute is up", async () => {
+  const { relay, peer, advance } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+
+  advance(10);
+  peer.calls.length = 0;
+  await relay.tick();
+  expect(peer.calls).toEqual(["read"]);
+
+  relay.tap({ ...pageTap(relay), action: "drop" });
+  peer.calls.length = 0;
+  await relay.tick();
+  expect(peer.calls, "an open recall wish renews at the next read").toEqual(["read", "lease"]);
+  expect(peer.reply.mock.calls.at(-1)?.[1]).toMatchObject({ gap: "drop", recall: "0" });
+});
+
+test("an open recall wish blocks the asker's send on a live line", async () => {
+  const { relay, peer, advance } = await sentQuestion();
+  const drop = { ...pageTap(relay), action: "drop" };
+  const next = talk.replace("/am", "/pm");
+  const opens = slot(next).opens;
+  for (let time = now; time < opens;) {
+    const step = Math.min(590, opens - time);
+    time += step;
+    advance(step);
+    await relay.tick();
+  }
+  const number = ++peer.page.highest;
+  peer.page.rows.push({ ...row, row: number, mark: mark(number), time: opens, id: next + "/report" });
+  await relay.tick();
+  relay.submit(next, free);
+  relay.tap({ ...pageTap(relay), talk: next });
+  expect(relay.may(next, "send")).toBe(true);
+
+  relay.tap(drop);
+  expect(relay.may(next, "fetch")).toBe(true);
+  expect(relay.may(next, "send"), "an open recall wish blocks the asker's send").toBe(false);
+  expect(relay.status(next), "an open recall wish withholds the approval").toEqual({ state: "approved", next: "fetch" });
+
+  await relay.tick();
+  await relay.tick();
+  expect(relay.may(next, "send")).toBe(true);
+});
+
+test("an open recall wish refuses an otherwise valid Send tap", async () => {
+  const { relay } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  // A drop in another talk can leave a recall wish open while this question waits.
+  relayStore(hub.store).update((control) => { control.gap = "drop"; });
+  expect(relay.may(talk, "fetch")).toBe(true);
+  expect(relay.view().talks[0]?.pending?.state).toBe("waiting");
+
+  expect(() => relay.tap(pageTap(relay)), "an open recall wish refuses the owner's tap").toThrow();
+  expect(relay.view().talks[0]?.pending).toMatchObject({ state: "waiting", review: 0 });
+
+  await relay.tick();
+  await relay.tick();
+  relay.tap(pageTap(relay));
+  expect(relay.status(talk)).toMatchObject({ state: "approved", next: "send", approval: expect.any(Object) });
+});
+
+test.each(["connection refused", "relay error", "lease expired"] as const)("a tap reports Relay unreachable when the read sees %s", async (failure) => {
+  const { relay, peer, advance, owner } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  if (failure === "connection refused") peer.reply.mockRejectedValueOnce(new Error("connection refused"));
+  else if (failure === "relay error") peer.reply.mockResolvedValueOnce({ error: "internal" });
+  else {
+    advance(120);
+    peer.reply.mockResolvedValueOnce({ ...peer.page, after_mark: mark(1), rows: [] })
+      .mockRejectedValueOnce(new Error("lease unavailable"));
+  }
+  const reply = await owner("tap", pageTap(relay));
+  expect(reply.status, "a failed Relay refresh does not mean the owner page changed").toBe(503);
+  expect(await reply.json()).toEqual({ error: "relay_unreachable" });
+  expect(relay.status(talk)).not.toHaveProperty("approval");
+});
+
+test("a partial page cannot apply the recall from the read receipt", async () => {
+  const { relay, peer } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+  const recall = addRecall(peer, "restart");
+  const nextRow = ++peer.page.highest;
+  peer.page.rows.push({ row: nextRow, mark: mark(nextRow), time: now, event: "key", agent: "grok", serial: 2 });
+  peer.reply.mockResolvedValueOnce({ ...peer.page, after_mark: mark(1), rows: peer.page.rows.slice(1, 2) });
+  await relay.tick();
+  expect(relay.view().talks[0]?.pending?.state, "a recall applies only after the hub reads through highest").toBe("approved");
+  await relay.tick();
+  expect(relay.view()).toMatchObject({ recall, talks: [{ pending: { state: "waiting", reason: "restart" } }] });
 });

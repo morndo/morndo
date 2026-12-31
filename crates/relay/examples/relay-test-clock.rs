@@ -47,7 +47,12 @@ async fn main() -> Result<(), Error> {
         |bytes| getrandom::fill(bytes).map_err(|_| Error::Random),
         |_| {},
     );
-    let relay = Relay::open(&settings.database, settings.clone(), work, stop, hooks)?;
+    let open = if matches!(args.command, Local::Serve) {
+        Relay::open
+    } else {
+        Relay::open_local
+    };
+    let relay = open(&settings.database, settings.clone(), work, stop, hooks)?;
     match args.command {
         Local::Serve => {
             tracing::subscriber::set_global_default(morndo_relay::edge::logging(io::stderr))

@@ -1251,10 +1251,28 @@ export function startHttp(p: {
             return json(res,403,{error:"step_up"});
           return json(res, 200, relay.start(body.stop));
         } else if (path === "/api/relay/tap") {
-          if (body.action === "send" && !mayCommand(a.session, clock(), access.policy()))
-            return json(res,403,{error:"step_up"});
+          if (body.action === "send") {
+            if (!mayCommand(a.session, clock(), access.policy())) return json(res,403,{error:"step_up"});
+            let timeout: ReturnType<typeof setTimeout> | undefined;
+            try {
+              const refreshed = await Promise.race([
+                relay.refreshForTap().catch(() => false),
+                new Promise<false>((resolve) => {
+                  timeout = setTimeout(() => resolve(false), 2500);
+                }),
+              ]);
+              if (!refreshed) return json(res, 503, { error: "relay_unreachable" });
+            } finally {
+              clearTimeout(timeout);
+            }
+            const current = auth(req);
+            if (!current) return json(res, 401, { error: "signed_out" }, { "Set-Cookie": clearCookie });
+            if (current.person !== OWNER_ID) return json(res, 403, { error: "forbidden" });
+            if (!mayCommand(current.session, clock(), access.policy())) return json(res, 403, { error: "step_up" });
+          }
           const error = relay.tap(body);
           if (error) return json(res, 409, { error });
+          if (body.action === "drop") void relay.refreshForTap().catch(() => {});
         } else if (path === "/api/relay/rate" && typeof body.talk === "string") relay.rate(body.talk,body.useful);
         else return json(res,404,{error:"not_found"});
         return json(res,200,{ok:true});

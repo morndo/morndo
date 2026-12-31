@@ -6,7 +6,8 @@ import { parse, sign, report, question, answer, sentences, sha } from "../src/in
 const rust = (path: string) => readFileSync(new URL("../../../crates/relay/" + path, import.meta.url), "utf8");
 const vectors = JSON.parse(rust("contract/vectors.json"));
 for (const { kind, key, valid, broken } of vectors.documents) {
-  test(kind, () => {
+  const wish = kind === "relay-lease/1" ? valid.bytes.match(/^gap=(.*)$/m)?.[1] : undefined;
+  test(wish ? kind + " " + wish : kind, () => {
     const privateKey = createPrivateKey({
       format: "der",
       type: "pkcs8",
@@ -17,7 +18,9 @@ for (const { kind, key, valid, broken } of vectors.documents) {
     });
     const publicKey = createPublicKey(privateKey);
     const envelope = { document: valid.bytes, signature: valid.signature };
-    expect(sign(kind, parse(kind, envelope, publicKey), privateKey)).toEqual(envelope);
+    const fields = parse(kind, envelope, publicKey);
+    if (kind === "relay-approve/1") expect(fields.recall, "approval vector binds its recall counter").toBe("7");
+    expect(sign(kind, fields, privateKey)).toEqual(envelope);
     for (const { reason, signed } of broken) {
       expect(() => parse(kind, { document: signed.bytes, signature: signed.signature }, publicKey), reason).toThrow();
     }
