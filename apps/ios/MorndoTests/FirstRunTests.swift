@@ -264,6 +264,9 @@ import Testing
         #expect(app.quickAnswerFailure("sample") == words)
         #expect(app.quickAnswerRefusalTitle("sample") == nil)
         #expect(app.decisionRows.first?.canDecide == true)
+        await app.refresh()
+        #expect(app.quickAnswerFailure("sample") == words)
+        #expect(app.decisionRows.first?.canDecide == true)
     }
 
     @Test(arguments: [HubFailure.unreachable("lost reply"), .http(status: 503, problem: nil)])
@@ -402,6 +405,87 @@ import Testing
         #expect(await hub.commands == ["decision.choose"])
     }
 
+    @Test(arguments: [
+        HubFailure.http(status: 409, problem: .init(
+            type: "about:blank", code: .conflict, detail: "The workshop has already acted on the answer.",
+            errors: [], status: 409, title: "Conflict"
+        )),
+        .stepUp(.cancelled), .http(status: 503, problem: nil), .unreachable("lost reply"),
+    ])
+    func aFailedTakeBackKeepsItsWordsOnTheAnsweredRow(failure: HubFailure) async {
+        let hub = TestHub(holdFirstChoice: false)
+        let app = PhoneWorkspace(hub: hub)
+        await app.refresh()
+        #expect(await app.answerQuickly("sample", shownLabel: "Ship the sample") == nil)
+        await hub.failUndo(failure)
+        let words = failure.words(record: "decision")
+        #expect(await app.undoQuickAnswer("sample") == words)
+        for olderBrief in [false, true] {
+            if olderBrief { await hub.showOlderOpenBrief() }
+            await app.refresh()
+            #expect(app.decisionRows.first?.state == .answered)
+            #expect(app.quickAnswerFailure("sample") == words)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aLostTakeBackReopensTheRowWhenItsReadArrives(loseDetail: Bool) async {
+        let hub = TestHub(holdFirstChoice: false)
+        let app = PhoneWorkspace(hub: hub)
+        await app.refresh()
+        #expect(await app.answerQuickly("sample", shownLabel: "Ship the sample") == nil)
+        let lost = HubFailure.unreachable("lost reply")
+        await hub.failUndo(lost, delivered: true, loseDetail: loseDetail)
+        let failure = await app.undoQuickAnswer("sample")
+        if loseDetail {
+            #expect(failure == lost.words(record: "decision"))
+            await app.refresh()
+            #expect(app.decisionRows.first?.state == .answered)
+            #expect(app.quickAnswerFailure("sample") == failure)
+            await hub.failDecisionRead(nil)
+            await hub.setBriefAvailable(false)
+            await app.refresh()
+            #expect(app.decisionRows.first?.state == .answered)
+            #expect(app.quickAnswerFailure("sample") == failure)
+            await hub.setBriefAvailable(true)
+            await app.refresh()
+        } else {
+            #expect(failure == nil)
+        }
+        #expect(app.decisionRows.first?.state == .open)
+        #expect(app.decisionRows.first?.canDecide == true)
+        #expect(app.decisionRows.first?.doneNote == "")
+        #expect(app.quickAnswerFailure("sample") == nil)
+        #expect(!app.hasKeptQuickAnswer("sample"))
+        #expect(await hub.commands == ["decision.choose", "decision.undo"])
+    }
+
+    @Test func aRefreshCannotDiscardAnAnswerThatReplacedATakeBack() async throws {
+        let hub = TestHub(holdFirstChoice: false)
+        await hub.addAnotherDecision()
+        let app = PhoneWorkspace(hub: hub)
+        await app.refresh()
+        for id: Cockpit.DecisionId in ["sample", "another"] {
+            #expect(await app.answerQuickly(id, shownLabel: "Ship the sample") == nil)
+        }
+        // Discover the dictionary's traversal order without inserting or deleting any entries.
+        let before = await hub.decisionReads
+        await app.refresh()
+        let order = Array(await hub.readDecisionIDs.dropFirst(before))
+        try #require(order.count == 2)
+        let (held, reopened) = (order[0], order[1])
+        await hub.holdNextRead(of: held)
+        let refresh = Task { await app.undoQuickAnswer(reopened) }
+        await hub.waitForHeldRead()
+        #expect(app.hasKeptQuickAnswer(reopened))
+        let error = await app.answerQuickly(reopened, shownLabel: "Ship the sample")
+        await hub.releaseHeldRead()
+        #expect(await refresh.value == nil)
+        #expect(error == nil)
+        #expect(app.decisionRows.first(where: { $0.id == reopened })?.state == .answered)
+        #expect(app.canUndoQuickAnswer(reopened))
+    }
+
     private func waitFor(_ condition: () -> Bool) async throws {
         for _ in 0..<100 {
             if condition() { return }
@@ -485,11 +569,19 @@ private actor TestHub: Hub {
     private(set) var usageReads = 0
     private(set) var briefReads = 0
     private(set) var decisionReads = 0
+    private(set) var readDecisionIDs: [Cockpit.DecisionId] = []
     nonisolated private let feed = Mutex<(@Sendable (FeedSignal) -> Void)?>(nil)
     private(set) var commands: [String] = []
     private var waiting: CheckedContinuation<Void, Never>?
     private var started: CheckedContinuation<Void, Never>?
     private var answered = false
+    private var anotherAnswered: Bool?
+    private var undoError: HubFailure?
+    private var deliverFailedUndo = false
+    private var loseDetailOnUndo = false
+    private var readToHold: Cockpit.DecisionId?
+    private var heldRead: CheckedContinuation<Void, Never>?
+    private var readStarted: CheckedContinuation<Void, Never>?
     private var undoRight = true
     private var usageAvailable = true
     private var briefAvailable = true
@@ -529,6 +621,20 @@ private actor TestHub: Hub {
         sendError = error
         loseDetailOnSend = loseDetail
     }
+    func failUndo(_ error: HubFailure, delivered: Bool = false, loseDetail: Bool = false) {
+        undoError = error
+        deliverFailedUndo = delivered
+        loseDetailOnUndo = loseDetail
+    }
+    func addAnotherDecision() { anotherAnswered = false }
+    func holdNextRead(of id: Cockpit.DecisionId) { readToHold = id }
+    func waitForHeldRead() async {
+        if heldRead == nil { await withCheckedContinuation { readStarted = $0 } }
+    }
+    func releaseHeldRead() {
+        heldRead?.resume()
+        heldRead = nil
+    }
     func showOlderOpenBrief() { olderOpenBrief = true }
     func resolveAnswer(_ delivered: Bool, note: String = "") {
         answered = delivered
@@ -560,17 +666,29 @@ private actor TestHub: Hub {
         if path == "/brief" {
             briefReads += 1
             guard briefAvailable else { throw HubFailure.unreachable("fixture") }
-            return PhoneHubFixtures.brief(!olderOpenBrief && (answered || didRefuse) ? 0 : 1, dueAt: due)
+            return PhoneHubFixtures.brief(!olderOpenBrief && (answered || didRefuse) ? 0 : 1,
+                                          dueAt: due, anotherOpen: anotherAnswered == false)
         }
         decisionReads += 1
+        let id: Cockpit.DecisionId = path == "/decisions/another" ? "another" : "sample"
+        readDecisionIDs.append(id)
+        if readToHold == id {
+            readToHold = nil
+            await withCheckedContinuation {
+                heldRead = $0
+                readStarted?.resume()
+                readStarted = nil
+            }
+        }
         if let detailError { throw detailError }
         // The hub keeps recent answers readable, but does not serve the expired ask.
         if didRefuse && refusal == .expired { throw refusalError(expired: true) }
-        let state = answered || didRefuse ? "answered" : "open"
+        let isAnswered = id == "another" ? anotherAnswered == true : answered
+        let state = isAnswered || didRefuse ? "answered" : "open"
         return Data("""
-            {"id":"sample","approveLabel":"\(approveLabel)","canDecide":\(state == "open"),"canUndo":\(answered && undoRight),
+            {"id":"\(id)","approveLabel":"\(approveLabel)","canDecide":\(state == "open"),"canUndo":\(isAnswered && undoRight),
             "cardContext":"The sample is ready.","changeRequest":null,"context":"Ready to send.","contextLine":"Samples · No deadline",
-            "doneNote":"\(answered ? receipt : "")","dueAt":"\(due)","goalChange":null,"guardrail":null,
+            "doneNote":"\(isAnswered ? receipt : "")","dueAt":"\(due)","goalChange":null,"guardrail":null,
             "ifNoAnswer":null,"laneId":null,"minutes":0,"nextSteps":[],"numbers":[],"opportunity":null,
             "options":\(options),"position":{"index":1,"of":1,"open":1},
             "proof":null,"proposer":null,"provenance":null,"release":null,"risk":null,"rule":null,"shortTitle":"Ship",
@@ -599,10 +717,18 @@ private actor TestHub: Hub {
                     started = nil
                 }
             }
-            answered = true
-        case .decisionUndo:
+            if choice.decisionId == "another" { anotherAnswered = true }
+            else { answered = true }
+        case .decisionUndo(let undo):
             commands.append("decision.undo")
-            answered = false
+            if undoError == nil || deliverFailedUndo {
+                if undo.decisionId == "another" { anotherAnswered = false }
+                else { answered = false }
+            }
+            if let undoError {
+                if loseDetailOnUndo { detailError = .unreachable("offline") }
+                throw undoError
+            }
         default:
             Issue.record("Unexpected command")
         }
@@ -664,16 +790,18 @@ enum PhoneHubFixtures {
          "keys":[],"missing":["codex","cursor","mistral","apiKey"]}
         """.utf8)
 
-    static func brief(_ openCount: Int = 1, dueAt: String = "1970-01-01T00:00:00Z") -> Data {
+    static func brief(_ openCount: Int = 1, dueAt: String = "1970-01-01T00:00:00Z", anotherOpen: Bool = false) -> Data {
         let row = """
             {"id":"sample","topicId":"owner-asks","topicName":"Workshop","title":"Ship the sample",
              "dueAt":"\(dueAt)","whyYours":"","context":"Ready to send.","minutes":0,
              "doneNote":"","laneId":null,"state":"open","rule":null,"proposer":null,"canDecide":true,
              "need":"decision","laterUntil":null,"doneLabel":null}
             """
+        var rows = openCount == 0 ? [] : [row]
+        if anotherOpen { rows.append(row.replacingOccurrences(of: #""id":"sample""#, with: #""id":"another""#)) }
         return Data("""
-            {"lede":"One decision waits for you.","decisions":[\(openCount == 0 ? "" : row)],
-             "openCount":\(openCount),"minutes":0,"topics":[],"overnight":[],"burns":[],"settledBurns":[],
+            {"lede":"One decision waits for you.","decisions":[\(rows.joined(separator: ","))],
+             "openCount":\(rows.count),"minutes":0,"topics":[],"overnight":[],"burns":[],"settledBurns":[],
              "sharedTopics":[],"spend":null,"edition":null,"inWorks":null,"burnsSub":null,
              "drafts":{"count":0,"text":"","detail":""},"title":"","cadence":"",
              "artwork":{"src":"","glass":"","position":"","index":0,"total":0,"title":"","manner":"","alt":"","credit":""},
