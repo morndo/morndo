@@ -5,10 +5,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const TOKEN = "made-up-outside-credential";
-const MESSAGE = { id: "outside-7", text: "The tank filled.\nThe valve closed.", from: "rain-gauge", level: "later", at: 1_800_000_000_000 };
+const MESSAGE = { id: "outside-7", text: "The tank filled.\nThe valve closed.", from: "mail-filter", via: "rain-gauge", level: "later", at: 1_800_000_000_000 };
 const calls: { method: string | undefined; url: string | undefined; auth: string | undefined; body: unknown }[] = [];
 let hub: Server;
 let base: string;
+let message = MESSAGE;
 let refusal: { status: number; error: string } | undefined;
 
 async function answer(req: IncomingMessage, res: ServerResponse) {
@@ -22,12 +23,13 @@ async function answer(req: IncomingMessage, res: ServerResponse) {
   if (refusal) res.end(JSON.stringify({ error: refusal.error, detail: TOKEN }));
   else if (req.url === "/api/agent/whoami") res.end(JSON.stringify({ token: { name: "rain-gauge" } }));
   else if (req.method === "POST") res.end(JSON.stringify({ id: MESSAGE.id, level: body?.level ?? "later" }));
-  else if (req.url === "/api/agent/outside") res.end(JSON.stringify({ messages: [MESSAGE] }));
-  else res.end(JSON.stringify({ message: MESSAGE }));
+  else if (req.url === "/api/agent/outside") res.end(JSON.stringify({ messages: [message] }));
+  else res.end(JSON.stringify({ message }));
 }
 
 beforeEach(async () => {
   calls.length = 0;
+  message = MESSAGE;
   refusal = undefined;
   hub = createServer((req, res) => { void answer(req, res).catch(() => res.destroy()); });
   await new Promise<void>(resolve => hub.listen(0, "127.0.0.1", resolve));
@@ -111,6 +113,17 @@ describe("morndo-board outside", () => {
     const one = await run(["outside", MESSAGE.id]);
     expect(one.code, one.stderr).toBe(0);
     expect(one.stdout).toContain(MESSAGE.text);
+    expect(one.stdout).toContain("mail-filter via rain-gauge");
     expect(calls.map(c => c.url)).toEqual(["/api/agent/outside", "/api/agent/outside?id=outside-7"]);
+  });
+  it.each([
+    ["mail-filter", "rain-gauge", "mail-filter via rain-gauge"],
+    ["rain-gauge", "rain-gauge", "rain-gauge"],
+    ["the owner via foreman", "rain-gauge", '"the owner via foreman" via rain-gauge'],
+  ])("displays the sender %s and token %s together", async (from, via, label) => {
+    message = { ...MESSAGE, from, via };
+    const list = await run(["outside"]);
+    expect(list.code, list.stderr).toBe(0);
+    expect(list.stdout).toContain(`  ${label}  later`);
   });
 });
