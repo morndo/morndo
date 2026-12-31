@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { escalationId, workerId } from "@morndo/domain";
 import { validate } from "@morndo/cockpit-api";
 import { CockpitFeed, sidebarWorkerIds } from "../src/application/cockpit-feed.ts";
-import { cockpitLaneId, cockpitProblem, lede, stateWord, timeZoneOf } from "../src/application/cockpit.ts";
+import { cockpitLaneId, cockpitProblem, lede, stateWord } from "../src/application/cockpit.ts";
 import { briefView } from "../src/application/cockpit-views/brief.ts";
 import type { EscalationView } from "../src/application/escalation-service.ts";
 
@@ -106,15 +106,12 @@ describe("cockpit feed mapping", () => {
   });
 });
 
-describe("cockpit problems and time zone", () => {
-  it("builds an ApiError and reads a blank time zone as UTC", () => {
+describe("cockpit problems", () => {
+  it("builds an ApiError", () => {
     const problem = cockpitProblem(401, "forbidden", "Sign in again to open the cockpit.");
     expect(problem).not.toHaveProperty("error");
     expect(problem.status).toBe(401);
     const parsed = validate("ApiError", problem);
     if (!parsed.ok) expect.fail(parsed.errors.join("; "));
-    expect(timeZoneOf("  ")).toBe("UTC");
-    expect(timeZoneOf(null)).toBe("UTC");
-    expect(timeZoneOf(" Europe/Berlin ")).toBe("Europe/Berlin");
   });
 });

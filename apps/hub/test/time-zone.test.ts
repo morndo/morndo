@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ledgerReader } from "../src/adapters/ledger.ts";
 import { openKeyring } from "../src/adapters/record-keys.ts";
+import { hubTimeZone } from "../src/application/time-zone.ts";
 import { spawnHubSync } from "./cli-teardown.ts";
 import { readCockpit } from "./helpers/cockpit.ts";
 import { machineZone } from "./helpers/time-zone.ts";
@@ -64,6 +65,7 @@ it("uses the console change for the next workspace and brief reads on the same h
 });
 
 it("uses UTC when neither the setting nor the machine names a zone", async () => {
+  expect(hubTimeZone(undefined, () => undefined)).toEqual({ zone: "UTC", source: "UTC fallback" });
   machineZone("Sample/Machine");
   hub = await startInProcessHub({ officeName: "Sample Print Room" });
   hub.store.saveSetting("time_zone", "Sample/Unknown");

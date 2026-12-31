@@ -14,7 +14,7 @@ import type { LaterFor } from "../application/cockpit-views/decisions.ts";
 import type { EscalationView } from "../application/escalation-service.ts";
 import {
   COCKPIT_CONTRACT_VERSION, briefView, cockpitProblem, decisionsView, modelsView, officeNameOf, skillsView,
-  timeZoneOf, workspaceView,
+  workspaceView,
 } from "../application/cockpit.ts";
 import { eveningCut, type BriefFacts } from "../application/cockpit-views/brief.ts";
 import type { workViews } from "../application/cockpit-views/work.ts";
@@ -31,7 +31,7 @@ export type CockpitHttp = {
   caller: () => PersonSession | null;
   originOk: boolean;
   officeName: string | null;
-  timeZone: () => unknown;
+  timeZone: () => string;
   now: () => number;
   actor: (personId: string) => WorkspaceView["me"] | null;
   /** The invitations this person holds and has not accepted: their own, and no one else's. */
@@ -117,7 +117,6 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
     return;
   }
   const place = officeNameOf(http.officeName, who.person === OWNER_ID ? hostname() : "Morndo");
-  const zone = timeZoneOf(http.timeZone());
   // What only the owner reads: refused before any lookup, so a member learns nothing of what is there (H22 c).
   if (reader.kind !== "owner" && (parts[0] === "comments" || parts[0] === "briefs" || (parts.length === 3 && parts[0] === "topics" && parts[2] === "access")
     || (parts.length === 1 && OWNER_VIEWS.has(parts[0] ?? "")))) {
@@ -154,7 +153,7 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
     if (!page) return refuse(res, http.headers, 400, "badRequest", "Choose a page for the comments.");
     return send(res, http.headers, 200, http.comments.list(page));
   }
-  if (parts.length === 1) return one(req, res, http, method, parts[0] ?? "", place, zone, who, reader);
+  if (parts.length === 1) return one(req, res, http, method, parts[0] ?? "", place, who, reader);
   if (parts.length === 2) return two(res, http, method, parts[0] ?? "", parts[1] ?? "", http.person(who), reader, url.searchParams);
   if (parts.length === 3 && parts[0] === "topics" && parts[2] === "access") {
     if (method !== "GET" && method !== "HEAD") return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for a topic's access.");
@@ -180,7 +179,7 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
 const OWNER_VIEWS: ReadonlySet<string> = new Set(["members", "manager", "skills", "accounts", "usage", "api-keys"]);
 
 function one(
-  req: IncomingMessage, res: ServerResponse, http: CockpitHttp, method: string, head: string, place: string, zone: string,
+  req: IncomingMessage, res: ServerResponse, http: CockpitHttp, method: string, head: string, place: string,
   who: PersonSession, reader: RightsReader,
 ): void | Promise<void> {
   const read = method === "GET" || method === "HEAD";
@@ -197,7 +196,7 @@ function one(
     const me = http.actor(reader);
     if (!me) return refuse(res, http.headers, 401, "unauthorized", "Sign in again to open the cockpit.");
     const pending = http.invitations(reader);
-    return send(res, http.headers, 200, workspaceView({ officeName: place, me: pending.length === 0 ? me : { ...me, pendingInvitations: pending }, timezone: zone, module, prefs }));
+    return send(res, http.headers, 200, workspaceView({ officeName: place, me: pending.length === 0 ? me : { ...me, pendingInvitations: pending }, timezone: http.timeZone(), module, prefs }));
   }
   if (head === "members") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for members.");
@@ -231,7 +230,7 @@ function one(
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the brief.");
     const now = http.now();
     const asks = reader.kind === "owner" ? http.asks() : [];
-    const view = briefView(asks, now, http.briefFacts(http.person(who), eveningCut(now, zone)), http.later?.());
+    const view = briefView(asks, now, http.briefFacts(http.person(who), eveningCut(now, http.timeZone())), http.later?.());
     if (reader.kind !== "owner") return send(res, http.headers, 200, { ...view, written: null, lede: "Nothing waits for you." });
     const next = http.scheduled.next();
     return send(res, http.headers, 200, { ...view, written: http.scheduled.current(), ...(next && { nextBriefAt: next }) });

@@ -1,4 +1,4 @@
-import { safeZone, zonedClock, utcAtLocal } from "@morndo/domain";
+import { zonedClock, utcAtLocal } from "@morndo/domain";
 import { createHash } from "node:crypto";
 import type { BriefTopic, BriefView, Burn, LaneState, OvernightAction } from "@morndo/cockpit-api";
 import type { EscalationView } from "../escalation-service.ts";
@@ -222,14 +222,13 @@ function rowId(kind: string, key: string, at: number): string {
   return `${kind}-${createHash("sha256").update(`${kind}\0${key}\0${at}`).digest("hex").slice(0, 32)}`;
 }
 
-/** The most recent 18:00 at or before `now` in `zone`. An unusable zone is UTC. A read only calculates it. */
+/** The most recent 18:00 at or before `now` in `zone`. A read only calculates it. */
 export function eveningCut(now: number, zone: string): number {
-  const timeZone = safeZone(zone);
-  const today = zonedClock(now, timeZone);
-  const atToday = utcAtLocal(today.year, today.month, today.day, EVENING_HOUR, timeZone);
+  const today = zonedClock(now, zone);
+  const atToday = utcAtLocal(today.year, today.month, today.day, EVENING_HOUR, zone);
   if (atToday <= now) return atToday;
   const yesterday = previousDate(today.year, today.month, today.day);
-  return utcAtLocal(yesterday.year, yesterday.month, yesterday.day, EVENING_HOUR, timeZone);
+  return utcAtLocal(yesterday.year, yesterday.month, yesterday.day, EVENING_HOUR, zone);
 }
 
 function previousDate(year: number, month: number, day: number): { year: number; month: number; day: number } {

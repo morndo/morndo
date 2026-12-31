@@ -150,13 +150,10 @@ export class RecordStore {
   }
 }
 
-function zoneOf(zone: string): string {
-  try { new Intl.DateTimeFormat("en-GB", { timeZone: zone }); return zone; } catch { return "UTC"; }
-}
 function parts(ms: number, zone: string) {
-  const f = new Intl.DateTimeFormat("en-GB", { timeZone: zoneOf(zone), year: "numeric", month: "long", day: "numeric", weekday: "long" });
+  const f = new Intl.DateTimeFormat("en-GB", { timeZone: zone, year: "numeric", month: "long", day: "numeric", weekday: "long" });
   const p = Object.fromEntries(f.formatToParts(new Date(ms)).map(x => [x.type, x.value]));
-  const n = new Intl.DateTimeFormat("en-GB", { timeZone: zoneOf(zone), year: "numeric", month: "2-digit", day: "2-digit" });
+  const n = new Intl.DateTimeFormat("en-GB", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" });
   const q = Object.fromEntries(n.formatToParts(new Date(ms)).map(x => [x.type, x.value]));
   return { year: p.year ?? "", month: p.month ?? "", day: p.day ?? "", weekday: p.weekday ?? "", key: `${q.year}-${q.month}-${q.day}` };
 }

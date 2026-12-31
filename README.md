@@ -57,6 +57,8 @@ MORNDO_ORIGIN=http://localhost:8790 node apps/hub/src/main.ts serve
 
 Open `http://localhost:8790`. `MORNDO_ORIGIN` must be the exact origin the browser uses; http is allowed for localhost. Pair a browser with `node apps/hub/src/main.ts pair`. These commands are the start. There is no screenshot guide. To install a release by role (control plane or node), see [Install and update](#install-and-update). Each service's README says how it runs from source: [`apps/hub`](apps/hub/README.md), [`apps/fleet`](apps/fleet/README.md), [`apps/node-agent`](apps/node-agent/README.md).
 
+The hub uses its machine's time zone by default. To see or set it on the hub's console, use [`morndo time-zone`](apps/hub/README.md#time-zone).
+
 ## Install and update
 
 Releases are published on [GitHub](https://github.com/morndo/morndo/releases). Each carries `install.sh` and its signature, a signed Manifest, and one archive per platform (linux-x64, linux-arm64, darwin-arm64).

@@ -42,11 +42,6 @@ export function principalName(configured: string | null): string {
   return name.length > 0 ? name : "You";
 }
 
-// The time_zone setting, or UTC when it is missing or blank.
-export function timeZoneOf(value: unknown): string {
-  return typeof value === "string" && value.trim() !== "" ? value.trim() : "UTC";
-}
-
 export function stamp(ms: number): string {
   return new Date(Number.isFinite(ms) ? ms : 0).toISOString();
 }

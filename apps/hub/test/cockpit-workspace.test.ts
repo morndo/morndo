@@ -52,7 +52,7 @@ describe("cockpit workspace", () => {
   it("serves the hub's time zone", async () => {
     const started = await startInProcessHub({ officeName: "North Annex" });
     close = () => started.close();
-    started.store.saveSetting("time_zone", "Europe/Berlin");
+    started.store.saveSetting("time_zone", " Europe/Berlin ");
     const cookie = await signedCookie(started);
     const got = await readCockpit(started, "/api/cockpit/workspace", cookie);
     const view = expectContract<WorkspaceView>("WorkspaceView", got.status, got.body);

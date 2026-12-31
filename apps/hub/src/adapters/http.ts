@@ -13,13 +13,14 @@ import { extname, join, normalize, sep } from "node:path";
 import { hostname } from "node:os";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
-import { CONTROL_FRESHNESS_MS, CONVERSATION_CAP, LONGEST_SESSION_MS, STAY_CHOICES, STEP_UP_CHOICES, formatFingerprint, mayCommand, safeZone, type AccountUsage, type BoardActor, type FeedEvent, type Transcription } from "@morndo/domain";
+import { CONTROL_FRESHNESS_MS, CONVERSATION_CAP, LONGEST_SESSION_MS, STAY_CHOICES, STEP_UP_CHOICES, formatFingerprint, mayCommand, type AccountUsage, type BoardActor, type FeedEvent, type Transcription } from "@morndo/domain";
 import { Flight, HoldWatch, productStamp } from "@morndo/service-kit";
 import { catchUp } from "../application/catchup.ts";
 import { chats, digest } from "../application/chats.ts";
 import { CockpitFeed, COCKPIT_PING_MS, COCKPIT_SOCKETS_PER_DEVICE, offerCockpitFrame, sidebarWorkerIds } from "../application/cockpit-feed.ts";
 import { appSheetFlow, appSheetRequest } from "../application/app-signin.ts";
-import { COCKPIT_CONTRACT_VERSION, OWNER_ID, briefView, cockpitErrorCode, cockpitLaneId, cockpitProblem, decisionsView, laneView, officeNameOf, owner, principalName, timeZoneOf } from "../application/cockpit.ts";
+import { COCKPIT_CONTRACT_VERSION, OWNER_ID, briefView, cockpitErrorCode, cockpitLaneId, cockpitProblem, decisionsView, laneView, officeNameOf, owner, principalName } from "../application/cockpit.ts";
+import { hubTimeZone } from "../application/time-zone.ts";
 import { accountViews, watchAccountViews } from "../application/cockpit-views/accounts.ts";
 import { managerActor, memberActor } from "../application/cockpit-views/actors.ts";
 import { eveningCut } from "../application/cockpit-views/brief.ts";
@@ -321,7 +322,8 @@ export function startHttp(p: {
   }) : null;
   let laneAccounts: () => readonly AccountItem[] = () => [];
   const sessionCommands = sessionLanes ? new SessionCommands(sessionLanes, clock, () => laneAccounts()) : null;
-  const work = new WorkModel(p.store, clock, () => timeZoneOf(p.store.setting("time_zone")));
+  const timeZone = () => hubTimeZone(p.store).zone;
+  const work = new WorkModel(p.store, clock, timeZone);
   const sessionsReady = sessionLanes ? sessionLanes.start() : Promise.resolve();
   if (sessionLanes) {
     observation.attachSessionLanes({
@@ -1098,7 +1100,7 @@ export function startHttp(p: {
         caller: () => cockpitCaller(req),
         originOk: presentedBearer(req) !== undefined || originOk(req),
         officeName: config.officeName,
-        timeZone: () => p.store.setting<unknown>("time_zone"),
+        timeZone,
         now: clock,
         actor: selfActor,
         invitations: person => topicAccess.pendingFor(person),
@@ -1848,12 +1850,11 @@ export function startHttp(p: {
     if ("refused" in outcome || deliverBrief.unstored?.(id)) return false;
     throw new Error("The fleet did not confirm the brief request.");
   };
-  const briefZone = () => timeZoneOf(p.store.setting("time_zone"));
   const scheduled = new ScheduledBriefs({
-    store: p.store, now: clock, zone: briefZone, count: () => cockpitPrefs.preferences(OWNER_ID).briefsPerDay,
+    store: p.store, now: clock, zone: timeZone, count: () => cockpitPrefs.preferences(OWNER_ID).briefsPerDay,
     lane: config.managerWindow, send: sendBrief,
     facts: (since, now) => scheduledFacts(
-      officeViews.briefFacts(OWNER_ID, since, true), escalations.board().items, decisionLater.read(), since, now, safeZone(briefZone()),
+      officeViews.briefFacts(OWNER_ID, since, true), escalations.board().items, decisionLater.read(), since, now, timeZone(),
       topicId => work.topic(topicId)?.module,
     ),
     publish: type => publishDecisions([{ type }]),
@@ -2150,7 +2151,7 @@ export function startHttp(p: {
   function commentPage(page: CommentPage): CommentPageView | undefined {
     if (page.kind === "brief") {
       const now = clock();
-      const zone = timeZoneOf(p.store.setting<unknown>("time_zone"));
+      const zone = timeZone();
       return briefView(escalations.board().items, now, officeViews.briefFacts(OWNER_ID, eveningCut(now, zone)), decisionLater.read());
     }
     if (page.kind === "decisions") return decisionsView(escalations.board().items, decisionLater.read());
