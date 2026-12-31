@@ -111,12 +111,14 @@ struct QuestionAttention: Equatable {
         }
     }
 
-    mutating func dismissNotices(address: String) -> Set<String> {
+    mutating func dismissNotices(matching matches: (String) -> Bool) -> Set<String> {
         var removed: Set<String> = []
-        for (id, entry) in hubs[address, default: [:]] {
-            guard let noticeID = entry.noticeID else { continue }
-            removed.insert(noticeID)
-            hubs[address]?[id] = Entry()
+        for (address, entries) in hubs where matches(address) {
+            for (id, entry) in entries {
+                guard let noticeID = entry.noticeID else { continue }
+                removed.insert(noticeID)
+                hubs[address]?[id] = Entry()
+            }
         }
         return removed
     }

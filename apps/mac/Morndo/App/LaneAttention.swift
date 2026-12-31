@@ -90,6 +90,11 @@ enum AttentionLedger {
             self?.updateQuestions(model)
         }
         model.onQuestionQueueInvalidated = { [weak self] in self?.invalidateQuestionQueue($0) }
+        if model.options.defaultsSuite == nil {
+            model.onQuestionSessionEnded = { [weak self] origin in
+                self?.clearQuestionNotices { URL(string: $0).flatMap(HubOrigin.init) == origin }
+            }
+        }
     }
 
     private func updateLanes(_ model: AppModel) {
@@ -168,11 +173,7 @@ enum AttentionLedger {
         updateDock(model)
         guard model.options.defaultsSuite == nil, let address = model.briefNoticeAddress else { return }
         guard model.signedIn else {
-            let removed = questions.dismissNotices(address: address)
-            if !removed.isEmpty {
-                store.set(questions.saved, for: .questionNotices)
-                removeQuestions(removed)
-            }
+            clearQuestionNotices { $0 == address }
             return
         }
         guard let rows = model.attentionDecisions else { return }
@@ -230,6 +231,13 @@ enum AttentionLedger {
                 if !questions.contains(noticeID: notice.id, address: address) { removeQuestions([notice.id]) }
             }
         }
+    }
+
+    private func clearQuestionNotices(matching matches: (String) -> Bool) {
+        let removed = questions.dismissNotices(matching: matches)
+        guard !removed.isEmpty else { return }
+        store.set(questions.saved, for: .questionNotices)
+        removeQuestions(removed)
     }
 
     private func removeQuestions(_ ids: Set<String>) {

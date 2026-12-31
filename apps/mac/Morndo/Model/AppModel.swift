@@ -56,6 +56,7 @@ final class AppModel {
     @ObservationIgnored var onBriefAttentionChange: (() -> Void)?
     @ObservationIgnored var onQuestionAttentionChange: (() -> Void)?
     @ObservationIgnored var onQuestionQueueInvalidated: ((Cockpit.DecisionId?) -> Void)?
+    @ObservationIgnored var onQuestionSessionEnded: ((HubOrigin) -> Void)?
     private(set) var queue: QueueModel
     private(set) var manager: ManagerModel
     /// The open topic's or project's page, while one is open (look round 09).
@@ -326,6 +327,10 @@ final class AppModel {
             guard let self, self.session == session else { return }
             self.attentionDecisions = rows
             self.onQuestionAttentionChange?()
+        }
+        brief.onWrittenChange = { [weak self] in
+            guard let self, self.session == session else { return }
+            self.onBriefAttentionChange?()
         }
         queue = QueueModel(hub: next)
         manager = ManagerModel(hub: next)
@@ -658,6 +663,7 @@ final class AppModel {
         let address = url(for: module)
         stopHub()
         await auth.signOut(hub: ending, origin: origin)
+        onQuestionSessionEnded?(origin)
         onQuestionAttentionChange?()
         if let address { tellHubLater(origin, address: address) }
     }
@@ -746,6 +752,7 @@ final class AppModel {
         }
         auth.ended(origin)
         hub.clearToken()
+        onQuestionSessionEnded?(origin)
         stopHub()
     }
 
@@ -904,11 +911,7 @@ final class AppModel {
             await self.managerLane?.load()
             await members
         }) }
-        if views.contains(.brief) { tasks.append(request(.brief) {
-            let previous = self.brief.view?.written
-            await self.brief.load()
-            if self.session == session, self.brief.view?.written != previous { self.onBriefAttentionChange?() }
-        }) }
+        if views.contains(.brief) { tasks.append(request(.brief) { await self.brief.load() }) }
         if views.contains(.queue), page == .decide { tasks.append(request(.queue) { await self.queue.load() }) }
         if views.contains(.manager), page == .manager { tasks.append(request(.manager) { await self.manager.load() }) }
         // The topic that is open when the read runs, not the one open when it was asked for: a read already running for

@@ -18,6 +18,7 @@ final class BriefModel {
     private var readAt = Date()
     private var details: [Cockpit.DecisionId: Cockpit.DecisionView] = [:]
     @ObservationIgnored var onReadDecisions: ([Cockpit.BriefDecision]) -> Void = { _ in }
+    @ObservationIgnored var onWrittenChange: () -> Void = {}
 
     init(hub: any Hub) {
         self.hub = hub
@@ -31,9 +32,11 @@ final class BriefModel {
             details = await DecisionModel.readDetails(
                 for: loaded.decisions.filter { $0.state == .open && $0.canDecide && $0.rule == nil }.map(\.id), hub: hub
             )
+            let writtenChanged = view?.written != loaded.written
             view = loaded
             readAt = receivedAt
             readFailure = nil
+            if writtenChanged { onWrittenChange() }
         } catch {
             readFailure = (error as? HubFailure) ?? .unreachable("brief read failed")
         }
