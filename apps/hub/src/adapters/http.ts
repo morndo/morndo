@@ -27,6 +27,8 @@ import { eveningCut } from "../application/cockpit-views/brief.ts";
 import { laterEvents } from "@morndo/cockpit-api";
 import { ScheduledBriefs } from "../application/scheduled-briefs.ts";
 import { scheduledFacts } from "../application/scheduled-brief-facts.ts";
+import { outsideBody } from "../application/outside-inbox.ts";
+import { OutsideStore } from "./outside-store.ts";
 import type { DeliverText } from "../application/board-inbox.ts";
 import { fleetDeliveries } from "./fleet-deliveries.ts";
 import { DecisionLater } from "../application/decision-later.ts";
@@ -199,7 +201,7 @@ async function readBody<S extends Schema>(req: IncomingMessage, schema: S, max =
   return v;
 }
 
-async function readJson(req: IncomingMessage, max = MAX_BODY): Promise<Record<string, unknown>> {
+async function readJson(req: IncomingMessage, max = MAX_BODY, strictUtf8 = false): Promise<Record<string, unknown>> {
   if (!(req.headers["content-type"] ?? "").startsWith("application/json")) throw new HttpError(415, "send JSON");
   const chunks: Buffer[] = [];
   let size = 0;
@@ -209,7 +211,9 @@ async function readJson(req: IncomingMessage, max = MAX_BODY): Promise<Record<st
     chunks.push(chunk as Buffer);
   }
   try {
-    const v = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+    const body = Buffer.concat(chunks);
+    const text = strictUtf8 ? new TextDecoder("utf-8", { fatal: true }).decode(body) : body.toString("utf8");
+    const v = JSON.parse(text || "{}");
     if (typeof v !== "object" || v === null || Array.isArray(v)) throw new Error();
     return v as Record<string, unknown>;
   } catch {
@@ -294,6 +298,7 @@ export function startHttp(p: {
   engines?: EnginesService | null;                                          // ADR-0013: the Engines page; null: not connected
   updatesService?: UpdatesService | null;                                   // updates §8.1 (PR 6c): every machine's Version; null: no fleet and no CLI
   connections?: ConnectionsPageService | null;                              // ADR-0018: LLM connections; null: no home set
+  outside?: boolean;                                              // the hub has a fleet to take outside messages
   board?: { service: BoardService; agents: AgentAccess; proof?: ProofService } | null;   // ADR-0015: the board (proof: ADR-0035, B13; absent: briefs are not seeded); null: off
   usage?: UsageService | null;                                              // ADR-0016: the accounts' usage; null: off
   queue?: ManagerQueue | null;                                              // the manager's delivery queue (fleet-clients §9.1); null without a fleet
@@ -809,11 +814,11 @@ export function startHttp(p: {
     return typeof auth === "string" && /^Bearer\s+/i.test(auth) ? auth.replace(/^Bearer\s+/i, "").trim() : null;
   }
 
-  function agentCaller(req: IncomingMessage, res: ServerResponse, agents: AgentAccess, managerOnly = false) {
+  function agentCaller(req: IncomingMessage, res: ServerResponse, agents: AgentAccess, managerOnly = false, tokenName = false) {
     const laneHeader = req.headers["x-morndo-lane"];
     // A caller that has spent its refusals is turned away before any token is looked up (guessing costs nothing).
     limited(buckets.agentRefusals.peek(callerOf(req)));
-    const who = agents.authenticate(agentBearer(req), typeof laneHeader === "string" ? laneHeader : null);
+    const who = agents.authenticate(agentBearer(req), typeof laneHeader === "string" ? laneHeader : null, tokenName);
     if (!who.ok) {
       // A token that isn't one spends the caller's refusals; a real token without its lane is that token's own
       // misconfiguration, charged to the token, so the answer stays "which lane?" rather than "too many calls".
@@ -852,8 +857,34 @@ export function startHttp(p: {
     throw new HttpError(404, "no such route");
   }
 
+  const outside = new OutsideStore(p.store);
+  const agentAccess = p.board?.agents ?? p.memory?.agents ?? p.relayAgents;
+  const agentIdentity = (res: ServerResponse, who: NonNullable<ReturnType<typeof agentCaller>>) =>
+    json(res, 200, { actor: who.actor, token: { id: who.token.id, name: who.token.name, role: who.token.role, scopes: who.token.scopes } });
+
+  async function agentOutside(req: IncomingMessage, res: ServerResponse, method: string) {
+    if (!agentAccess) return json(res, 404, { error: "board_off" });
+    const who = agentCaller(req, res, agentAccess, false, true);
+    if (!who) return;
+    if (method === "GET") {
+      if (who.token.role !== "manager") return json(res, 403, { error: "not_allowed" });
+      const id = new URL(req.url ?? "/", "http://hub").searchParams.get("id");
+      if (id === null) return json(res, 200, { messages: outside.history(clock()) });
+      const message = outside.message(id, clock());
+      return message ? json(res, 200, { message }) : json(res, 404, { error: "outside_unknown" });
+    }
+    if (!p.outside) return json(res, 503, { error: "no_manager_queue" });
+    const body = outsideBody(await readJson(req, 32 * 1024, true));
+    if (!body) return json(res, 400, { error: "bad_request" });
+    const admitted = outside.admit(who.token.id, body, clock());
+    if (admitted.ok) return json(res, 200, admitted.receipt);
+    if (admitted.error === "key_conflict") return json(res, 409, { error: admitted.error });
+    return json(res, 429, { error: admitted.error }, { "Retry-After": "300" });
+  }
+
   async function agentApi(req: IncomingMessage, res: ServerResponse, path: string) {
     const method = req.method ?? "GET";
+    if (path === "/api/agent/outside" && (method === "GET" || method === "POST")) return agentOutside(req, res, method);
     if (path.startsWith("/api/agent/memory/")) {
       if (!p.memory) return json(res, 404, { error: "memory_off" });
       const who = agentCaller(req, res, p.memory.agents);
@@ -910,7 +941,7 @@ export function startHttp(p: {
       return json(res, 200, { id: topicId });
     }
     const { service } = p.board;
-    if (path === "/api/agent/whoami" && method === "GET") return json(res, 200, { actor: who.actor, token: { id: who.token.id, name: who.token.name, role: who.token.role, scopes: who.token.scopes } });
+    if (path === "/api/agent/whoami" && method === "GET") return agentIdentity(res, who);
     if (path === "/api/agent/comments" && method === "POST") {
       const { text } = await readJson(req);
       if (heldNow()) throw new HttpError(503, "updating", { "Retry-After": "1" });
@@ -1690,6 +1721,19 @@ export function startHttp(p: {
     let path = "";
     try {
       path = new URL(req.url ?? "/", "http://hub").pathname;
+      const method = req.method ?? "GET";
+      // Apply the outside allowlist before dispatch, including relay and routes whose services are off.
+      const bearer = path.startsWith("/api/agent/") ? agentBearer(req) : null;
+      if (bearer && agentAccess) {
+        limited(buckets.agentRefusals.peek(callerOf(req)));
+        if (agentAccess.outsideOnly(bearer)) {
+          if (path === "/api/agent/whoami" && method === "GET") {
+            const who = agentCaller(req, res, agentAccess);
+            return who ? agentIdentity(res, who) : undefined;
+          }
+          if (path !== "/api/agent/outside" || method !== "POST") return json(res, 403, { error: "not_allowed" });
+        }
+      }
       if (!relay && /^(?:\/relay|\/api\/(?:agent\/)?relay)(?:\/|$)/.test(path)) {
         if (!configured) return json(res, 404, { error: "not_found" });
         if (path.startsWith("/api/")) return json(res, 503, { error: "relay_setup" });
@@ -1699,7 +1743,6 @@ export function startHttp(p: {
       // the proxy as a tagged device, with no identity header (ADR-0012 decision 4).
       if (!path.startsWith("/api/agent/") && !proxyOk(req)) throw new HttpError(403, "not from the principal's network identity");
       if (path.startsWith("/api/")) {
-        const method = req.method ?? "GET";
         const heldWrite = refusesWhenHeld(method, path);
         if (heldWrite && heldNow()) {
           const caller = path.startsWith("/api/cockpit/") ? cockpitCaller(req, false, false)

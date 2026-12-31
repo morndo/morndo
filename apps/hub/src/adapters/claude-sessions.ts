@@ -90,7 +90,7 @@ function questionParts(input: unknown): QuestionPart[] {
 }
 
 // A new machine's tag is added here.
-const MACHINE_TAGS = /^\[(hourly-check|review-done|digest-timer|brief-timer|manager-guard|box-health|glm-done|board-inbox|board-stale|board-merged)\b[^\]\n]*\]/;
+const MACHINE_TAGS = /^\[(hourly-check|review-done|digest-timer|brief-timer|manager-guard|box-health|glm-done|board-inbox|board-stale|board-merged|outside)\b[^\]\n]*\]/;
 
 type ChatSource = { kind?: string; text?: string; receipt?: string };
 const sources = new WeakMap<Message, ChatSource>();

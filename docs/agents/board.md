@@ -50,6 +50,32 @@ What a lane may do is the hub's rule, not the prompt's: a worker token can't ass
 says, and the record keeps who changed what. The prompt is there so the agents keep the board true without being
 told each time.
 
+## Messages from outside
+
+On the hub console, run `morndo agent-token new rain-gauge --role worker --scope outside`. Give the script
+`MORNDO_AGENT_TOKEN` from that command and set `MORNDO_HUB` to the hub's address. The token can submit messages
+and check its own identity. The token's name is the default sender.
+
+A timer can report a result and use a key from the scheduled run so a retry files it once.
+
+```sh
+morndo-board tell --key "cistern-$scheduled_run" "The cistern check finished."
+```
+
+A mail filter can pass a short text summary it already has on stdin.
+
+```sh
+printf '%s\n' "$mail_summary" | morndo-board tell --from mail-filter --key "$mail_event_id" -
+```
+
+Use `--now` when production is harmed, someone waits for an answer today, or a deadline is within the hour.
+The hub checks the queue every five seconds. A `--now` goes on the next pass and carries the waiting messages with it.
+Otherwise the digest goes after the oldest message has waited 20 minutes. After six urgent messages from the same
+token in an hour, the hub puts further ones in the regular digest.
+
+From the Manager's lane, `morndo-board outside --json` lists the last seven days, newest first.
+Run `morndo-board outside <id>` to read a whole message. See [ADR 0057](../adr/0057-outside-messages.md).
+
 ## Reading the board from a script: `--json`
 
 `--json` on any `morndo-board` command that prints data makes stdout exactly one JSON document and moves every other

@@ -10,6 +10,8 @@ import type { RevocationJournal } from "@morndo/service-kit";
 import type { AgentToken, Store } from "../adapters/store.ts";
 
 export const TOKEN_PREFIX = "mat_";                     // "morndo agent token"
+// Older hubs do not recognize this prefix, so an additive-schema rollback cannot give an outside token a lane's rights.
+const OUTSIDE_PREFIX = "mout_";
 const hash = (secret: string) => createHash("sha256").update(secret).digest("hex");
 
 export type AgentRefusal = "no_token" | "unknown_token" | "revoked" | "lane_needed" | "bad_name";
@@ -24,10 +26,11 @@ export class AgentAccess {
   }
 
   // A new token for the console. The secret is returned once; the store keeps its hash. `scopes` (U15): what the token
-  // may do beyond its role, words of the closed list only — anything else is a caller's mistake, never stored.
+  // may do, words of the closed list only — anything else is a caller's mistake, never stored.
   issue(name: string, role: AgentToken["role"], scopes: readonly string[] = []): { token: AgentToken; secret: string } {
     for (const s of scopes) if (!(AGENT_SCOPES as readonly string[]).includes(s)) throw new TypeError(`an agent token's scope is one of: ${AGENT_SCOPES.join(", ")}`);
-    const secret = `${TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
+    const prefix = scopes.includes("outside") ? OUTSIDE_PREFIX : TOKEN_PREFIX;
+    const secret = `${prefix}${randomBytes(32).toString("base64url")}`;
     const token: AgentToken = { id: randomUUID(), name: name.trim().slice(0, 80) || role, role, scopes: [...new Set(scopes)], secretHash: hash(secret), createdAt: this.#now(), lastUsedAt: null, revokedAt: null, unboundCount: 0, lastUnboundAt: null };
     this.#store.saveAgentToken(token);
     return { token, secret };
@@ -45,17 +48,28 @@ export class AgentAccess {
     return true;
   }
 
+  #find(bearer: string | null): AgentToken | null {
+    return bearer && (bearer.startsWith(TOKEN_PREFIX) || bearer.startsWith(OUTSIDE_PREFIX))
+      ? this.#store.agentTokenBySecretHash(hash(bearer)) : null;
+  }
+
+  outsideOnly(bearer: string): boolean {
+    const token = this.#find(bearer);
+    return token != null && token.revokedAt === null && token.scopes.includes("outside");
+  }
+
   // Who a call is from: the bearer secret, and for a worker token the lane it acts as. A manager token acts as the
   // manager whatever lane it names. Unknown and revoked look different to the caller (its own token is its own business).
   // A refusal names the token when there is one (a live token that didn't say its lane), so the caller can charge it
   // rather than the address.
-  authenticate(bearer: string | null, lane: string | null): { ok: true; actor: BoardActor; token: AgentToken } | { ok: false; refused: AgentRefusal; token?: AgentToken } {
-    if (!bearer || !bearer.startsWith(TOKEN_PREFIX)) return { ok: false, refused: "no_token" };
-    const token = this.#store.agentTokenBySecretHash(hash(bearer));
+  authenticate(bearer: string | null, lane: string | null, tokenName = false): { ok: true; actor: BoardActor; token: AgentToken } | { ok: false; refused: AgentRefusal; token?: AgentToken } {
+    if (!bearer || !(bearer.startsWith(TOKEN_PREFIX) || bearer.startsWith(OUTSIDE_PREFIX))) return { ok: false, refused: "no_token" };
+    const token = this.#find(bearer);
     if (!token) return { ok: false, refused: "unknown_token" };
     if (token.revokedAt !== null) return { ok: false, refused: "revoked" };
     let actor: BoardActor;
     if (token.role === "manager") actor = { kind: "manager", name: this.#managerName, token: token.id };
+    else if (tokenName || token.scopes.includes("outside")) actor = { kind: "worker", name: token.name, token: token.id };
     else {
       const name = (lane ?? "").trim();
       if (!name) return { ok: false, refused: "lane_needed", token };

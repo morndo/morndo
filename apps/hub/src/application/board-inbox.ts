@@ -24,8 +24,9 @@ export type DeliverText = (d: { id: string; lane: string; text: string; ttlMs?: 
 // The fleet takes a delivery id of the shape `<client>:<rest>`, the client lowercase letters, at most 16 of them
 // (fleet.ts deliveryId): `board-inbox:<ms>` is not one and was refused outright. The hub is a client like any other,
 // so its deliveries go out namespaced `hub:` ahead of the watcher's own id, which stays what the tests read.
-export function fleetDeliverText(deliveries: Pick<Deliveries, "deliver">): DeliverText {
-  return async d => (await deliveries.deliver({ ...d, id: `hub:${d.id}` })).ok;
+export function fleetDeliverText(deliveries: Pick<Deliveries, "deliver">) {
+  return async (d: Parameters<DeliverText>[0], commentRoute?: Parameters<Deliveries["deliver"]>[0]["commentRoute"]): Promise<boolean> =>
+    (await deliveries.deliver({ ...d, id: `hub:${d.id}`, ...(commentRoute ? { commentRoute } : {}) })).ok;
 }
 // How long a message may wait on the lane to be typed: the inbox's list is stale in hours, the sweep's in half a day.
 export const INBOX_TTL_MS = 90 * 60_000;

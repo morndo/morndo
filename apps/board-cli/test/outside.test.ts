@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { createServer, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -11,23 +11,25 @@ let hub: Server;
 let base: string;
 let refusal: { status: number; error: string } | undefined;
 
+async function answer(req: IncomingMessage, res: ServerResponse) {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  const raw = Buffer.concat(chunks).toString("utf8");
+  const body = raw ? JSON.parse(raw) as { level?: string } : null;
+  calls.push({ method: req.method, url: req.url, auth: req.headers.authorization, body });
+  res.setHeader("content-type", "application/json");
+  res.statusCode = refusal?.status ?? 200;
+  if (refusal) res.end(JSON.stringify({ error: refusal.error, detail: TOKEN }));
+  else if (req.url === "/api/agent/whoami") res.end(JSON.stringify({ token: { name: "rain-gauge" } }));
+  else if (req.method === "POST") res.end(JSON.stringify({ id: MESSAGE.id, level: body?.level ?? "later" }));
+  else if (req.url === "/api/agent/outside") res.end(JSON.stringify({ messages: [MESSAGE] }));
+  else res.end(JSON.stringify({ message: MESSAGE }));
+}
+
 beforeEach(async () => {
   calls.length = 0;
   refusal = undefined;
-  hub = createServer(async (req, res) => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(chunk as Buffer);
-    const raw = Buffer.concat(chunks).toString("utf8");
-    const body = raw ? JSON.parse(raw) as { level?: string } : null;
-    calls.push({ method: req.method, url: req.url, auth: req.headers.authorization, body });
-    res.setHeader("content-type", "application/json");
-    res.statusCode = refusal?.status ?? 200;
-    if (refusal) res.end(JSON.stringify({ error: refusal.error, detail: TOKEN }));
-    else if (req.url === "/api/agent/whoami") res.end(JSON.stringify({ token: { name: "rain-gauge" } }));
-    else if (req.method === "POST") res.end(JSON.stringify({ id: MESSAGE.id, level: body?.level ?? "later" }));
-    else if (req.url === "/api/agent/outside") res.end(JSON.stringify({ messages: [MESSAGE] }));
-    else res.end(JSON.stringify({ message: MESSAGE }));
-  });
+  hub = createServer((req, res) => { void answer(req, res).catch(() => res.destroy()); });
   await new Promise<void>(resolve => hub.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(hub.address() as AddressInfo).port}`;
 });

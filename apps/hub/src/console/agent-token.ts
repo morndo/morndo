@@ -7,7 +7,9 @@ export const agentTokenLine = (t: AgentToken, when: (t: number | null) => string
 // What `agent-token new` says after it prints the secret. A usage-pool token belongs to a collector, which reads it
 // from the tokenFile of its config; the lanes take theirs from MORNDO_AGENT_TOKEN.
 export const agentTokenMade = (t: AgentToken, hub: string): string => {
-  const where = t.scopes.includes("usage-pool")
+  const where = t.scopes.includes("outside")
+    ? `put it in MORNDO_AGENT_TOKEN for the outside script, with MORNDO_HUB=${hub}`
+    : t.scopes.includes("usage-pool")
     ? "put it in the collector's tokenFile (mode 600), not in MORNDO_AGENT_TOKEN"
     : `put it in MORNDO_AGENT_TOKEN for ${t.role === "manager" ? "the manager's lane" : "the worker lanes"}, with MORNDO_HUB=${hub}`;
   return `Token ${t.id} (${t.name}, ${t.role}${t.scopes.length > 0 ? `, ${[...t.scopes].join(", ")}` : ""}). Shown once: ${where}.`;

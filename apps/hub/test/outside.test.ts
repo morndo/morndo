@@ -126,7 +126,7 @@ describe("the outside agent door", () => {
     expect(await h.stored("  The tank filled. ", { key: "run-7", level: "now" })).toEqual(first);
     await refusal(await h.put("The pump stopped.", { key: "run-7" }), 409, "key_conflict");
     expect((await h.stored("The pump stopped.", { key: "run-7" }, h.worker)).id).not.toBe(first.id);
-    expect((await (await h.call("GET", DOOR)).json()).messages).toHaveLength(2);
+    expect((await (await h.call("GET", DOOR)).json() as { messages: unknown[] }).messages).toHaveLength(2);
     h.advance(7 * DAY);
     expect((await h.stored("The pump stopped.", { key: "run-7" })).id).not.toBe(first.id);
   });
@@ -269,7 +269,7 @@ describe("the Manager's outside digest", () => {
     expect(text).not.toContain("End of the reading.");
     const detail = await h.call("GET", `${DOOR}?id=${first.id}`);
     expect(await detail.json()).toMatchObject({ message: { text: whole } });
-    expect((await (await h.call("GET", DOOR)).json()).messages).toHaveLength(12);
+    expect((await (await h.call("GET", DOOR)).json() as { messages: unknown[] }).messages).toHaveLength(12);
   });
 
   it("seals both the original and a prepared delivery, and removes records at 30 days", async () => {
