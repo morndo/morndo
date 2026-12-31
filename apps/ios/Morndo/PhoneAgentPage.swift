@@ -162,7 +162,8 @@ struct PhoneAgentPage: View {
                 .background(PhoneColor.fill, in: Capsule())
         }
         let needsYou = ask != nil && lane.state != .parked
-        let stateWord = needsYou ? "Needs you" : lane.stateWord
+        let word = needsYou ? "needs you" : lane.stateWord
+        let stateWord = word.prefix(1).uppercased() + word.dropFirst()
         let showsState = !workspace.agentQuestionsPending && !stateWord.isEmpty
         if showsState {
             let tone = needsYou || lane.state == .warn ? PhoneColor.warn : lane.state == .ok ? PhoneColor.ok : PhoneColor.muted
