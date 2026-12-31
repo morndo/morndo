@@ -574,3 +574,8 @@ void test("a healthy drop preserves Sent in an earlier talk", async (t) => {
   assert.deepEqual(await r.grok.fetch(), { message: null });
   assert.equal(r.generations.length, 2);
 });
+
+void test("Grok can initialize and list tools with or without a version header", async (t) => {
+  const r = await rig(t);
+  await r.legacyClients();
+});

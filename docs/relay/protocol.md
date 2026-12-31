@@ -45,7 +45,10 @@ or DELETE on `/mcp` returns 405. A missing, wrong or replaced key, or
 duplicate Authorization headers, returns 401 before Relay reads the body.
 Each current key gets 60 MCP HTTP calls per rolling minute, including
 initialization, discovery and malformed calls. Further calls return 429.
-The TLS front is responsible for per-address limits in a later slice.
+
+The machine firewall allows 20 new HTTPS connections per second with a
+burst of 64 and at most 12 open at once per IPv4 address or IPv6 /64.
+Connections beyond those limits get no answer.
 
 HTTP request bodies are limited to 32 KiB. Relay handles up to 64
 connections at a time. A request still running at 13 seconds receives
