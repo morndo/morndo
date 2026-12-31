@@ -2003,6 +2003,8 @@ export function startHttp(p: {
     const worker = entry.id;
     let open = activeLane(id);
     const place = { id: id.slice(5), name: entry.name, session };
+    // A rename changes the paste target's name, but the same conversation keeps its original deadline.
+    const retained = open?.opened && open.place.session === session ? open.expires : undefined;
     if (open && (open.place.name !== place.name || open.place.session !== place.session)) {
       forget(id, open);
       open = undefined;
@@ -2023,12 +2025,12 @@ export function startHttp(p: {
       },
     });
     if (open) clearTimeout(open.timer);
-    const ttl = 10 * 60_000;
+    const expires = reading || retained === undefined ? clock() + 10 * 60_000 : retained;
     const timer = setTimeout(() => {
       const current = openLanes.get(id);
       if (current?.timer === timer) activeLane(id);
-    }, ttl).unref();
-    openLanes.set(id, { worker, place, chat, opened: reading, expires: clock() + ttl, timer });
+    }, expires - clock()).unref();
+    openLanes.set(id, { worker, place, chat, opened: reading || retained !== undefined, expires, timer });
     return chat;
   };
   const readThread = async (id: string, cursor: string | null, limit: number | null): Promise<ReturnType<ManagerChat["view"]> | null> => {
@@ -2052,10 +2054,13 @@ export function startHttp(p: {
     }
     const conversation = lane ? id : worker;
     const encode = (before: string | undefined) => before ? Buffer.from(JSON.stringify([conversation, session, before])).toString("base64url") : null;
-    let page: Awaited<ReturnType<ObservationService["managerTail"]>>;
+    let page: OlderResult & { before?: string };
+    let loaded = true;
     if (cursor === null) {
-      page = await observation.managerTail(worker, MANAGER_PAGE_ENTRIES, MANAGER_PAGE_MESSAGES, managerMessageCount);
+      const tail = await observation.managerTail(worker, MANAGER_PAGE_ENTRIES, MANAGER_PAGE_MESSAGES, managerMessageCount);
       if (observation.session(worker)?.sessionId !== session) return readThread(id, null, limit);
+      loaded = tail.transcript !== "unavailable";
+      page = tail;
     } else {
       try {
         const decoded: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
@@ -2092,8 +2097,10 @@ export function startHttp(p: {
       first--;
     }
     const kept = entries.slice(first);
-    const view = chat.view(id, kept, sub, done && first === 0 ? null : encode(kept[0]?.id ?? emptyAnchor), cursor === null, count);
-    if (lane && cursor === null) rememberLaneRead(p.store, id.slice(5), session, clock());
+    const subtitle = lane && !loaded && !lane.offline
+      ? "This agent’s conversation could not be loaded yet. Try again in a moment." : sub;
+    const view = chat.view(id, kept, subtitle, done && first === 0 ? null : encode(kept[0]?.id ?? emptyAnchor), cursor === null, count);
+    if (lane && cursor === null && loaded) rememberLaneRead(p.store, id.slice(5), session, clock());
     return view;
   };
   let previousManager = namedManager()?.id ?? null;
@@ -2367,6 +2374,7 @@ export function startHttp(p: {
     history: () => {},
     transcript: (id, messages) => {
       if (id === windowManager()) {
+        if (!messages.length) return;
         managerChat.observe(messages);
         managerChanged();
       } else {
