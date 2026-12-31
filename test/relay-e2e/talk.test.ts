@@ -515,3 +515,58 @@ for (const drop of [false, true]) {
     assert.equal(r.generations.length, 1);
   });
 }
+
+void test("a tap after a restart recall still expires locally if the line stays down", async (t) => {
+  const r = await rig(t);
+  await r.sendReport();
+  await r.pass();
+  await r.tap();
+  await r.pass();
+  const before = (await r.view()).recall;
+  r.advance(20);
+  await r.restart();
+  await until("hub did not read the restart recall", async () => (
+    (await r.view()).recall > before && (await r.talk())?.pending?.state === "waiting"
+  ) || false);
+  await r.tap();
+  const signedAgainst = (await r.view()).recall;
+  r.disconnect(true);
+  r.advance(581);
+  assert.equal((await r.talk())?.pending?.state, "waiting", "a recalled and retapped question still has a local outage deadline");
+  r.disconnect(false);
+  await r.waitLease();
+  assert.equal((await r.view()).recall, signedAgainst + 1);
+  assert.deepEqual(await r.grok.fetch(), { message: null });
+  await r.tap();
+  await r.pass();
+  assert.ok((await r.grok.fetch()).message);
+  assert.equal(r.generations.length, 1);
+});
+
+void test("a healthy drop recalls another talk without claiming the line failed", async (t) => {
+  const r = await rig(t);
+  await r.sendReport();
+  await r.pass();
+  await r.tap();
+  await r.pass();
+  const morning = await until("morning question was not sent", async () => {
+    const row = await r.talk();
+    return row?.question ? row : false;
+  });
+  for (let elapsed = 0; elapsed < 7.5 * 3600;) {
+    const step = Math.min(590, 7.5 * 3600 - elapsed);
+    elapsed += step;
+    r.advance(step);
+    await r.waitLease();
+  }
+  await r.sendReport();
+  await r.pass();
+  await r.tap();
+  const before = (await r.view()).recall;
+  await r.tap("drop");
+  await until("hub did not read the drop recall", async () => (await r.view()).recall > before || false);
+  const { talks } = await r.view();
+  assert.equal(talks.find((talk) => talk.talk === morning.talk)?.pending?.recallReason, "drop", "the other talk names Drop as the reason for recall");
+  assert.deepEqual(await r.grok.fetch(), { message: null });
+  assert.equal(r.generations.length, 2);
+});

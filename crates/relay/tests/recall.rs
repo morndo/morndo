@@ -585,3 +585,100 @@ fn a_new_hub_reads_the_latest_recall_after_ninety_days_and_can_sign() {
         json!({"text":"Is it blue?","post":1})
     );
 }
+
+#[test]
+fn full_recalls_leave_the_saved_cursor_and_keys_usable() {
+    let t = Talk::with(small(), true);
+    let path = t.dir.path().join("relay");
+    let last = fill_audit(&path);
+    let restarted = relay_with_seed(&path, small(), &t.time, 80, |_| {});
+    let page = restarted.read(&read(last, AM)).unwrap();
+    let seen = page["highest"].as_i64().unwrap();
+    let mark = page["rows"].as_array().unwrap().last().map_or_else(
+        || page["after_mark"].as_str().unwrap(),
+        |row| row["mark"].as_str().unwrap(),
+    );
+    let first = page["recall"].as_i64().unwrap();
+    t.time.store(AM + 601, SeqCst);
+    restarted
+        .lease(&lease_with_mark(1, seen, mark, t.now(), 120))
+        .unwrap();
+    let page = restarted.read(&read(seen, t.now())).unwrap();
+    assert_eq!(
+        page["after_mark"], mark,
+        "a second full recall must preserve the hub cursor"
+    );
+    assert_eq!(page["recall"], first + 1);
+    restarted.stop(&stop(2, t.now())).unwrap();
+    drop(restarted);
+
+    let reopened = relay_with_seed(&path, small(), &t.time, 90, |_| {});
+    let page = reopened.read(&read(seen, t.now())).unwrap();
+    assert_eq!(page["after_mark"], mark);
+    assert_eq!(page["recall"], first + 2);
+    assert_eq!(page["recall_reason"], "restart");
+    reopened.start(&start(2, t.now()), true).unwrap();
+    reopened
+        .lease(&lease_with_mark(2, seen, mark, t.now(), 120))
+        .unwrap();
+    for key in [&t.grok, &t.asker] {
+        assert_eq!(reopened.fetch(key).unwrap()["message"], Value::Null);
+    }
+}
+
+#[test]
+fn a_newer_recall_in_a_lease_detects_a_restored_copy_with_the_same_cursor() {
+    let t = Talk::new();
+    let page = t.rows();
+    let row = latest(&page);
+    let next = page["recall"].as_i64().unwrap() + 1;
+    let original = lease_from_row(1, row, AM, 120);
+    let lease = signed(
+        original
+            .document
+            .replace("recall=0\n", &format!("recall={next}\n")),
+        1,
+    );
+    let error = t
+        .relay
+        .lease(&lease)
+        .expect_err("a higher recall counter reveals an old copy even when the cursor matches");
+    assert_eq!(error.code(), "old_state");
+    for key in [&t.grok, &t.asker] {
+        assert_eq!(t.relay.fetch(key).unwrap_err().code(), "unauthorized");
+    }
+}
+
+#[test]
+fn the_counter_in_a_valid_approval_detects_an_old_copy() {
+    let t = Talk::new();
+    t.send_report();
+    let next = t.rows()["recall"].as_i64().unwrap() + 1;
+    let approval = approval_with_recall(AM, 1, next, 3);
+    let error =
+        send(&t, &approval).expect_err("a higher signed approval counter reveals an old copy");
+    assert_eq!(error.code(), "old_state");
+    assert_eq!(t.relay.fetch(&t.grok).unwrap_err().code(), "unauthorized");
+}
+
+#[test]
+fn a_drop_wish_is_recorded_as_drop_and_not_as_a_gap() {
+    let t = queued();
+    let page = t.rows();
+    let original = lease_from_row(1, latest(&page), AM, 120);
+    let recall = page["recall"].as_i64().unwrap();
+    let lease = signed(
+        original
+            .document
+            .replace("recall=0\ngap=0\n", &format!("recall={recall}\ngap=drop\n")),
+        1,
+    );
+    let accepted = t
+        .relay
+        .lease(&lease)
+        .expect("a signed drop wish is a separate reason");
+    assert_eq!(accepted["recall"], recall + 1);
+    assert_eq!(t.rows()["recall_reason"], "drop");
+    assert_eq!(latest(&t.rows())["reason"], "drop");
+    assert_eq!(t.relay.fetch(&t.grok).unwrap()["message"], Value::Null);
+}

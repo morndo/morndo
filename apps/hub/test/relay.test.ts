@@ -1546,3 +1546,89 @@ describe.each(["restart", "gap"] as const)("after a %s recall", (reason) => {
     expect((await owner("tap", { ...tap, recall, review: before.review, action: "send" })).status).toBe(409);
   });
 });
+
+test("the question deadline expires a new tap, not a question already sent", async () => {
+  const { relay, peer, advance, owner } = await setup();
+  await relay.tick();
+  advance(10750);
+  await relay.tick();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+
+  const parsed = question(free, 1);
+  const number = ++peer.page.highest;
+  peer.page.rows.push({
+    ...row, row: number, mark: mark(number), time: now + 10750,
+    kind: "question", id: talk + "/question", from: "asker", body: parsed.body, hash: parsed.hash,
+  });
+  await relay.tick();
+  advance(51);
+  expect.soft(relay.view().talks[0]?.pending?.state, "an already-sent question stays approved past its sending deadline").toBe("approved");
+
+  addRecall(peer, "restart", now + 10801);
+  await relay.tick();
+  expect(relay.view().talks[0]?.pending).toMatchObject({ state: "dropped", reason: "expired" });
+  const reply = await owner("tap", pageTap(relay), await hub.cookie());
+  expect(reply.status).toBe(409);
+  expect(await reply.json()).toEqual({ error: "question_expired" });
+});
+
+test.each([false, true])("a tap under the old grant still times out after reading a recall (hub restart: %s)", async (restartHub) => {
+  const { relay, peer, advance, open } = await setup();
+  await relay.tick();
+  advance(20);
+  addRecall(peer, "restart", now + 20);
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+  const service = restartHub ? open() : relay;
+  peer.reply.mockRejectedValue(new Error("line down"));
+  await service.tick();
+  advance(581);
+  expect(service.status(talk), "a newer recall cannot disarm the local lease deadline").toEqual({ state: "waiting", next: "nothing" });
+  expect(service.view().talks[0]?.pending).toMatchObject({ reason: "gap", checking: true });
+});
+
+test("dropping a question on a healthy line sends a drop wish without presenting an outage", async () => {
+  const { relay, peer } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+  relay.tap({ ...pageTap(relay), action: "drop" });
+  expect.soft(relay.view().talks[0]?.pending).toMatchObject({ state: "dropped", reason: "owner", checking: false });
+  await relay.tick();
+  expect(peer.reply.mock.calls.filter(([op]) => op === "lease").at(-1)?.[1]).toMatchObject({ gap: "drop" });
+});
+
+test.each(["connection refused", "relay error", "lease expired"] as const)("a tap reports Relay unreachable when the read sees %s", async (failure) => {
+  const { relay, peer, advance, owner } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  if (failure === "connection refused") peer.reply.mockRejectedValueOnce(new Error("connection refused"));
+  else if (failure === "relay error") peer.reply.mockResolvedValueOnce({ error: "internal" });
+  else {
+    advance(120);
+    peer.reply.mockResolvedValueOnce({ ...peer.page, after_mark: mark(1), rows: [] })
+      .mockRejectedValueOnce(new Error("lease unavailable"));
+  }
+  const reply = await owner("tap", pageTap(relay));
+  expect(reply.status, "a failed Relay refresh does not mean the owner page changed").toBe(503);
+  expect(await reply.json()).toEqual({ error: "relay_unreachable" });
+  expect(relay.status(talk)).not.toHaveProperty("approval");
+});
+
+test("a partial page cannot apply the recall from the read receipt", async () => {
+  const { relay, peer } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+  const recall = addRecall(peer, "restart");
+  const nextRow = ++peer.page.highest;
+  peer.page.rows.push({ row: nextRow, mark: mark(nextRow), time: now, event: "key", agent: "grok", serial: 2 });
+  peer.reply.mockResolvedValueOnce({ ...peer.page, after_mark: mark(1), rows: peer.page.rows.slice(1, 2) });
+  await relay.tick();
+  expect(relay.view().talks[0]?.pending?.state, "a recall applies only after the hub reads through highest").toBe("approved");
+  await relay.tick();
+  expect(relay.view()).toMatchObject({ recall, talks: [{ pending: { state: "waiting", reason: "restart" } }] });
+});
