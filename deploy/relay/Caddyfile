@@ -1,0 +1,110 @@
+{
+	admin off
+	persist_config off
+	auto_https disable_redirects
+	log default {
+		output discard
+	}
+	servers {
+		protocols h1
+		max_header_size 16KiB
+		timeouts {
+			read_header 4s
+			read_body 10s
+			write 13s
+			idle 2s
+		}
+	}
+}
+
+https://relay.example.invalid {
+	# test certificate
+	log {
+		output file /var/log/caddy/relay.log {
+			roll_size 4MiB
+			roll_keep 3
+		}
+		format filter {
+			wrap json {
+				message_key ""
+				name_key ""
+				level_key ""
+			}
+			fields {
+				level delete
+				logger delete
+				msg delete
+				request>remote_ip ip_mask 24 48
+				request>remote_port delete
+				request>client_ip delete
+				request>proto delete
+				request>method delete
+				request>host delete
+				request>uri delete
+				request>headers delete
+				request>tls delete
+				resp_headers delete
+				user_id delete
+				bytes_read delete
+				duration delete
+				size delete
+			}
+		}
+	}
+	map {path} {class} {
+		/healthz health
+		/mcp mcp
+		/v1/lease lease
+		/v1/read read
+		/v1/stop stop
+		default other
+	}
+	log_append class {class}
+	handle_errors {
+		header -Server
+		respond "" {err.status_code}
+	}
+	header -Server
+	header -Via
+
+	@relay path /healthz /mcp /v1/lease /v1/read /v1/stop
+	handle @relay {
+		route {
+			@large expression `{http.request.header.Content-Length} != "" && int({http.request.header.Content-Length}) > 32768`
+			respond @large 413
+			request_body {
+				max_size 32KiB
+			}
+			vars {
+				auth {header.Authorization}
+				accept {header.Accept}
+				content {header.Content-Type}
+				version {header.Mcp-Protocol-Version}
+				method {header.Mcp-Method}
+				name {header.Mcp-Name}
+			}
+			@browser header Origin *
+			respond @browser 403
+			request_header -*
+			request_header Host relay.example.invalid
+			reverse_proxy 127.0.0.1:8765 {
+				header_up Host relay.example.invalid
+				header_up -X-Forwarded-*
+				header_up -Via
+				header_up Authorization {vars.auth}
+				header_up Accept {vars.accept}
+				header_up Content-Type {vars.content}
+				header_up Mcp-Protocol-Version {vars.version}
+				header_up Mcp-Method {vars.method}
+				header_up Mcp-Name {vars.name}
+
+				transport http {
+					compression off
+					dial_timeout 1s
+					response_header_timeout 12s
+				}
+			}
+		}
+	}
+	respond 404
+}

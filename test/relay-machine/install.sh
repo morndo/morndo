@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-test -s "$(dirname "$0")/../../deploy/relay/install.sh;" || { echo "missing install.sh;" >&2; exit 1; }
+test -s "$(dirname "$0")/../../deploy/relay/install.sh" || { echo "missing install.sh" >&2; exit 1; }
 cd "$(dirname "$0")/../.."
 d=$(mktemp -d)
 trap 'rm -r "$d"' EXIT
@@ -40,6 +40,7 @@ for step in {1..40}; do
     diff -r "$d/machine" "$root"
 done
 test "$step" -lt 40
+root=$d/machine
 cp /bin/false "$d/morndo-relay"
 (cd "$d" && sha256sum morndo-relay > SHA256SUMS)
 "${install[@]}"

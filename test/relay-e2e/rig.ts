@@ -171,10 +171,12 @@ export async function rig(t: TestContext, start = true, initialTime = day) {
   writeFileSync(join(creds, "model-key"), modelKey, { mode: 0o600 });
   const relayPort = await port();
   const hubPort = await port();
+  const requests: string[] = [];
   const front = process.env.RELAY_FRONT;
   let relayURL = "http://127.0.0.1:" + relayPort;
   if (front) {
-    const tlsPort = await port();
+    let tlsPort = await port();
+    while (tlsPort === relayPort || tlsPort === hubPort) tlsPort = await port();
     const config = join(dir, "Caddyfile");
     const access = join(dir, "access.log");
     const template = readFileSync(join(root, "deploy/relay/Caddyfile"), "utf8");
@@ -200,11 +202,15 @@ export async function rig(t: TestContext, start = true, initialTime = day) {
         classes.add(entry.class);
       }
       assert.ok(classes.has("health"));
+      if (requests.includes("relay_send")) assert.ok(classes.has("mcp"));
+      for (const action of ["lease", "read", "stop"]) {
+        if (requests.some((value) => value.startsWith("/v1/" + action))) assert.ok(classes.has(action));
+      }
     });
   }
   const hubURL = "http://127.0.0.1:" + hubPort;
   const base = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, RELAY_TEST_CLOCK: clock };
-  const requests: string[] = [];
+
   let hook: Hook | undefined;
   let disconnected = false;
   const gate = await listen(async (req, res) => {

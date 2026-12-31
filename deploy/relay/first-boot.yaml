@@ -1,0 +1,49 @@
+#cloud-config
+timezone: Europe/Berlin
+disable_root: true
+ssh_pwauth: false
+users:
+  - name: operator
+    lock_passwd: true
+    shell: /bin/bash
+    sudo: ["ALL=(ALL) NOPASSWD:ALL"]
+    ssh_authorized_keys:
+      - REPLACE_WITH_OWNER_PUBLIC_KEY
+write_files:
+  - path: /etc/ssh/sshd_config.d/00-relay.conf
+    permissions: '0644'
+    content: |
+      AllowUsers operator
+      PermitRootLogin no
+      AuthenticationMethods publickey
+      PubkeyAuthentication yes
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      DisableForwarding yes
+      PermitTunnel no
+      MaxSessions 2
+  - path: /etc/apt/apt.conf.d/99relay
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+      Unattended-Upgrade::Automatic-Reboot "true";
+      Unattended-Upgrade::Automatic-Reboot-Time "03:30";
+  - path: /etc/systemd/journald.conf.d/relay.conf
+    content: |
+      [Journal]
+      SystemMaxUse=128M
+      RuntimeMaxUse=32M
+      SystemKeepFree=1G
+packages:
+  - nftables
+  - unattended-upgrades
+  - curl
+  - gnupg
+  - debian-keyring
+  - debian-archive-keyring
+  - ca-certificates
+runcmd:
+  - [/usr/sbin/sshd, -t]
+  - [systemctl, restart, systemd-journald]
+  - [systemctl, reload, ssh]
+  - [systemctl, enable, --now, apt-daily.timer, apt-daily-upgrade.timer]

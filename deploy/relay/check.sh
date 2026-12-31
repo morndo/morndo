@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+if [[ ${1:-} == --on-machine ]]; then
+    for unit in caddy morndo-relay nftables apt-daily.timer apt-daily-upgrade.timer; do
+        systemctl is-enabled --quiet "$unit"
+        systemctl is-active --quiet "$unit"
+    done
+    test "$(getent passwd morndo-relay | cut -d: -f7)" = /usr/sbin/nologin
+    test "$(stat -c '%U:%G:%a' /var/lib/morndo-relay)" = morndo-relay:morndo-relay:700
+    test "$(stat -c '%U:%G:%a' /etc/morndo/relay.toml)" = root:morndo-relay:640
+    test "$(stat -c '%U:%G:%a' /usr/local/bin/morndo-relay)" = root:root:755
+    test "$(stat -c '%U:%G:%a' /var/lib/morndo-relay/live)" = morndo-relay:morndo-relay:700
+    test "$(stat -c '%U:%G:%a' /var/lib/morndo-relay/live/relay.sqlite3)" = morndo-relay:morndo-relay:600
+    for account in caddy morndo-relay; do
+        test "$(systemctl show "$account" -p User --value)" = "$account"
+        passwd -S "$account" | grep -E '^[^ ]+ L '
+    done
+    sshd -t
+    for rule in 'allowusers operator' 'permitrootlogin no' 'disableforwarding yes' 'authenticationmethods publickey' 'passwordauthentication no'; do
+        sshd -T | grep -Fx "$rule"
+    done
+    test "$(timedatectl show -p Timezone --value)" = Europe/Berlin
+    apt-config dump | grep -F 'Unattended-Upgrade::Automatic-Reboot "true"'
+    apt-config dump | grep -F 'Unattended-Upgrade::Automatic-Reboot-Time "03:30"'
+    apt-config dump | grep -F 'APT::Periodic::Unattended-Upgrade "1"'
+    mountpoint -q /var/lib/morndo-relay
+    df -Pk / /var/lib/morndo-relay | awk 'NR > 1 && $4 < 65536 {exit 1}'
+    ss -H -lnt | awk '
+        $4 == "127.0.0.1:8765" { relay=1; next }
+        $4 ~ /:22$/ { ssh=1; next }
+        $4 ~ /:443$/ { tls=1; next }
+        $4 !~ /^(127\.|\[::1\])/ { bad=1 }
+        END { exit !(relay && ssh && tls && !bad) }'
+    ss -H -lnu | awk '$4 !~ /^(127\.|\[::1\])/ {exit 1}'
+    for chain in input output forward; do
+        nft list chain inet relay "$chain" | grep 'policy drop'
+    done
+    exit 0
+fi
+host=${1:?supply public name}
+[[ $host =~ ^[a-z0-9][a-z0-9.-]+$ ]] || exit 2
+dir=$(mktemp -d)
+trap 'rm -r "$dir"' EXIT
+nmap -sT -Pn -n -p- --open "$host" > "$dir/scan"
+awk '/^[0-9]+\/tcp/ {print $1, $2}' "$dir/scan" | diff - <(printf '22/tcp open\n443/tcp open\n')
+if curl -q --noproxy '*' -s --max-time 5 "http://$host/" -o /dev/null; then exit 1; fi
+probe() {
+    local path=$1 expected=$2 status
+    shift 2
+    status=$(curl -q --noproxy '*' -sS --max-time 15 -D "$dir/head" -o "$dir/body" \
+        -w '%{http_code}' "$@" "https://$host/$path")
+    test "$status" = "$expected"
+    if grep -Eiq '^(server|via|x-powered-by):|caddy|openssh|ubuntu|morndo/[0-9]' "$dir/head" "$dir/body"; then exit 1; fi
+}
+probe healthz 200
+probe missing 404
+test ! -s "$dir/body"
+probe mcp 401 -X POST -d '{}'
+head -c 32769 /dev/zero > "$dir/large"
+probe mcp 413 --data-binary "@$dir/large"
+echo "Public checks passed."

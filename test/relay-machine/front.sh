@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-test -s "$(dirname "$0")/../../deploy/relay/Caddyfile;" || { echo "missing Caddyfile;" >&2; exit 1; }
+test -s "$(dirname "$0")/../../deploy/relay/Caddyfile" || { echo "missing Caddyfile" >&2; exit 1; }
 test "$(uname)" = Linux
 cd "$(dirname "$0")/../.."
 dir=$(mktemp -d)
