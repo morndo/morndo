@@ -206,6 +206,12 @@ it("a lost reply stays uncertain and another session cannot settle it", async ()
   expect(g.typed).toHaveBeenCalledTimes(1);
 });
 
+it("keeps a bare slash in the agent window", async () => {
+  const { who, typed } = await grove();
+  expect((await post(who, "ash-slash", { text: "/" })).status).toBe(400);
+  expect(typed).not.toHaveBeenCalled();
+});
+
 it("requires a passkey and refuses commands and other destinations", async () => {
   const g = await grove();
   expect((await post(g.who, "ash-valid")).status).toBe(200);
