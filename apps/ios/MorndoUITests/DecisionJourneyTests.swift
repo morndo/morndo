@@ -53,13 +53,22 @@ final class DecisionJourneyTests: XCTestCase {
         app.buttons["manager-send"].tap()
         let manager = tab("Manager", in: app)
         XCTAssertTrue(manager.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Check the fold"].waitForExistence(timeout: 10))
+        let sentRow = app.staticTexts["Check the fold"]
+        XCTAssertTrue(sentRow.waitForExistence(timeout: 10))
         XCTAssertTrue(manager.isSelected)
-        XCTAssertTrue(app.staticTexts["Check the fold"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(sentRow.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        for label in ["What waits for me?", "What is stuck?"] {
+            let suggestion = app.buttons[label]
+            XCTAssertTrue(suggestion.waitForExistence(timeout: 5))
+            XCTAssertTrue(suggestion.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        }
         field.tap()
         field.typeText("Next page")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        app.staticTexts["Check the fold"].tap()
+        XCTAssertTrue(sentRow.exists, "The sent row disappeared when the keyboard opened.")
+        XCTAssertLessThanOrEqual(sentRow.frame.maxY, field.frame.minY,
+                                 "The sent row should be above the field while typing.")
+        sentRow.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         XCTAssertTrue(tab("Brief", in: app).waitForExistence(timeout: 5))
         tab("Brief", in: app).tap()
