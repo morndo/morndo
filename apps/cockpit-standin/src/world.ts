@@ -3124,7 +3124,8 @@ export class World {
         const thread = requireRecord(this.threads.get(`lane:${id}`), "thread");
         thread.sub = "This agent is offline. Try again when it reconnects.";
       }
-      return done([{ type: "lane.changed", laneId: id }], id);
+      // This fixture has no session process for the transport to stop.
+      return done([{ type: "lane.changed", laneId: id }]);
     }
     if (lane.session && (actionId === "stop" || actionId === "restart")) {
       if (!this.mayWorkLane(lane, viewer)) throw new Problem("forbidden", "This reader cannot change that work.");
@@ -3471,12 +3472,14 @@ export class World {
       const message = command.retryMessageId
         ? requireRecord(thread.messages.find(item => item.id === command.retryMessageId && item.delivery?.state === "failed"), "message")
         : this.message(viewer, text, null, { kind: "owner" });
-      message.page = command.page ?? null;
       message.delivery = lane.state === "parked"
         ? { state: "failed", at: null, reason: "This agent’s node is offline.", echoId: null }
         : { state: "arrived", at: this.now, reason: null, echoId: null };
       if (!command.retryMessageId) thread.messages.push(message);
-      return done([{ type: "message.posted", threadId, message }], null, message);
+      return {
+        ...done([{ type: "message.posted", threadId, message }], null, message),
+        ok: message.delivery.state === "arrived",
+      };
     }
     const topicId = this.threadTopic(threadId);
     if (topicId && scope.kind === "topic" && (command.recipientId || this.role(topicId, viewer) === "view")) {

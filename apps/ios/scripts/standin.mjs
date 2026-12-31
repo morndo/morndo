@@ -217,11 +217,14 @@ function designRoster() {
 }
 
 function designSidebar(view) {
+  const offline = new Set(view.managerLanes.filter(lane => lane.state === "parked").map(lane => lane.id));
   const groups = designRoster().map(([id, title, name, state, doing, hour]) => {
     const stateWord = { warn: "needs you", ok: "working", idle: "idle" }[state];
     const changedAt = "2026-12-30T" + hour + ":00+01:00";
     const lane = { id, title, state, stateWord, doing, changedAt, leadName: "You", fresh: false };
-    return { id, name, stateWord, icon: "pen", kind: "project", open: true, mark: null, lanes: [lane] };
+    return { id, name, stateWord, icon: "pen", kind: "project", open: true, mark: null,
+      lanes: [offline.has(id) ? { ...lane, state: "parked", stateWord: "offline", doing: null } : lane] };
+
   });
   return { ...view, groups, manager: { kind: "window", laneId: "paper" }, managerLanes: [] };
 }
