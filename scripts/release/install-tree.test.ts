@@ -235,7 +235,7 @@ describe("install.sh hands `morndo install` the tree as packed", () => {
     mkdirSync(home);
     mkdirSync(tmp);
     const marker = join(work, "marker");
-    const { dest } = stagedRelease(keepingNode({ marker, keep: join(work, "kept"), then: "sleep 30; exit 0" }));
+    const { dest } = stagedRelease(keepingNode({ marker, keep: join(work, "kept"), then: "exec sleep 30" }));
     const release = published(packTree(stagedTreeFiles(dest), MTIME));
     // its own process group, as a terminal gives a command: the signal reaches install.sh and the program it runs
     const child = spawn("sh", ["-c", 'umask 022; exec sh "$0" --role control-plane --signers "$1"', release.script, release.signers], {
