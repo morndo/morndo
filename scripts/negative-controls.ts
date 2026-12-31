@@ -71,6 +71,9 @@ export const CONTROLS: Control[] = [
     replace: "worker, text, key, uploads, undefined, undefined, undefined, false, undefined, receipt, place.session)",
     run: ["apps/hub/test/cockpit-lane-chat.test.ts"], expect: "refuses a renamed window" },
   // Relay owner consent and restored databases (docs/relay/hub.md).
+  { id: "relay-first-send-after-recall", task: "relay", file: "apps/hub/src/application/relay.ts",
+    find: "    if (r.recall === h.control.recall) acknowledgeSend(q);\n", replace: "",
+    run: ["apps/hub/test/relay.test.ts"], expect: "Relay's receipt marks the retapped question as Sent" },
   { id: "relay-drop-follows-active-pass", task: "relay", file: "apps/hub/src/adapters/http.ts",
     find: 'if (body.action === "drop") void relay.refreshForTap().catch(() => {});',
     replace: 'if (body.action === "drop") void relay.tick();',

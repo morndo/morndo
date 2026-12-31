@@ -1357,12 +1357,19 @@ test.each([false, true])("recall puts the question back to waiting (question row
   expect(status).toMatchObject({ state: "approved", next: "send" });
   expect(status.approval?.document).toContain(`\nrecall=${recall}\n`);
   expect(relay.may(talk, "call")).toBe(false);
+  const number = ++peer.page.highest;
   if (readQuestion) {
-    const row = ++peer.page.highest;
-    peer.page.rows.push({ row, mark: mark(row), time: now, event: "reapproved", id: talk + "/question", recall });
-    await relay.tick();
-    expect(relay.status(talk).next).toBe("fetch");
+    peer.page.rows.push({ row: number, mark: mark(number), time: now, event: "reapproved", id: talk + "/question", recall });
+  } else {
+    const m = question(free, 1);
+    peer.page.rows.push({
+      ...row, row: number, mark: mark(number), id: talk + "/question", kind: "question", from: "asker",
+      body: m.body, hash: m.hash, recall,
+    });
   }
+  await relay.tick();
+  expect.soft(relay.view().talks[0]?.pending?.sent, "Relay's receipt marks the retapped question as Sent").toBe(true);
+  expect(relay.status(talk).next).toBe("fetch");
 });
 
 test("a recall in flight with a tap rejects the old page", async () => {
@@ -1775,19 +1782,31 @@ test("the next read renews the lease for an open recall wish before the minute i
 });
 
 test("an open recall wish blocks the asker's send on a live line", async () => {
-  const { relay } = await setup();
+  const { relay, peer, advance } = await sentQuestion();
+  const drop = { ...pageTap(relay), action: "drop" };
+  const next = talk.replace("/am", "/pm");
+  const opens = slot(next).opens;
+  for (let time = now; time < opens;) {
+    const step = Math.min(590, opens - time);
+    time += step;
+    advance(step);
+    await relay.tick();
+  }
+  const number = ++peer.page.highest;
+  peer.page.rows.push({ ...row, row: number, mark: mark(number), time: opens, id: next + "/report" });
   await relay.tick();
-  relay.submit(talk, free);
-  relay.tap(pageTap(relay));
-  expect(relay.may(talk, "send")).toBe(true);
+  relay.submit(next, free);
+  relay.tap({ ...pageTap(relay), talk: next });
+  expect(relay.may(next, "send")).toBe(true);
 
-  relay.tap({ ...pageTap(relay), action: "drop" });
-  expect(relay.may(talk, "fetch")).toBe(true);
-  expect(relay.may(talk, "send"), "an open recall wish blocks the asker's send").toBe(false);
+  relay.tap(drop);
+  expect(relay.may(next, "fetch")).toBe(true);
+  expect(relay.may(next, "send"), "an open recall wish blocks the asker's send").toBe(false);
+  expect(relay.status(next), "an open recall wish withholds the approval").toEqual({ state: "approved", next: "fetch" });
 
   await relay.tick();
   await relay.tick();
-  expect(relay.may(talk, "send")).toBe(true);
+  expect(relay.may(next, "send")).toBe(true);
 });
 
 test("an open recall wish refuses an otherwise valid Send tap", async () => {
