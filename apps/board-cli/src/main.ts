@@ -4,6 +4,7 @@
 // inside tmux, the window's name as this lane's name: service-kit's laneFromTmux asks tmux about the command's own
 // pane (`display-message -p -t "$TMUX_PANE" '#W'`, never the session's active window), the name the hub lists the
 // lane under.
+import { createReadStream } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { argvWantsVersion, exitAfterOutput, buildLabel, quietBrokenPipe, agentSettingsIo, withAgentSettings } from "@morndo/service-kit";
 import { parseArgs, run, runsOffline } from "./cli.ts";
@@ -15,11 +16,18 @@ if (argvWantsVersion(process.argv)) {
   process.exit(0);
 }
 
-async function readInput(path: string): Promise<string> {
-  if (path !== "-") return readFile(path, "utf8");
+async function readInput(path: string, maxBytes?: number): Promise<string> {
+  if (path !== "-" && maxBytes === undefined) return readFile(path, "utf8");
+  const stream = path === "-" ? process.stdin : createReadStream(path);
   const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-  return Buffer.concat(chunks).toString("utf8");
+  let size = 0;
+  for await (const chunk of stream as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (maxBytes !== undefined && size > maxBytes) throw new RangeError("input too large");
+    chunks.push(chunk);
+  }
+  const bytes = Buffer.concat(chunks);
+  return maxBytes === undefined ? bytes.toString("utf8") : new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 }
 
 const args = process.argv.slice(2);

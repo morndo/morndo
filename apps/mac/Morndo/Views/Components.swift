@@ -205,8 +205,9 @@ struct WindowDragArea: NSViewRepresentable {
 /// A word the page reads from the hub, shown as one block of reading text (`.prose`, 16 at 1.75), on CSS's line box.
 struct Prose: View {
     let text: String
+    var placeLinks = false
     var body: some View {
-        Text(text).style(Styles.prose)
+        Text(placeLinks ? PageLinkWords.plain(text) : AttributedString(text)).style(Styles.prose)
             .lineBox(size: Tokens.FontSize.fsLg, multiple: Tokens.LineHeight.lhRead)
             .fixedSize(horizontal: false, vertical: true)
     }

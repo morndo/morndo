@@ -18,6 +18,7 @@ pub struct Route {
 /// Common prefix for every cockpit operation.
 pub const BASE: &str = "/api/cockpit";
 const READ: &[u16] = &[400, 403, 404, 405, 500];
+const OWNER_READ: &[u16] = &[400, 401, 403, 404, 405, 500];
 const WRITE: &[u16] = &[400, 403, 404, 405, 409, 413, 415, 422, 429, 500, 503];
 const TOKEN: &[u16] = &[400, 409, 429, 500, 503];
 const LINK: &[u16] = &[400, 404, 409, 429, 500, 503];
@@ -91,6 +92,18 @@ pub const ROUTES: &[Route] = &[
             json!({"type":"string","pattern":"^[a-z0-9][a-z0-9-]{0,199}$"})
         )
     ),
+    Route {
+        errors: OWNER_READ,
+        ..read!("/pages", PagesView)
+    },
+    Route {
+        errors: OWNER_READ,
+        ..read!(
+            "/pages/{slug}",
+            PageView,
+            parameter("slug", "path", reference("PageSlug"))
+        )
+    },
     read!("/comments/{id}", CommentView, id("CommentId")),
     read!(
         "/brief/artwork",

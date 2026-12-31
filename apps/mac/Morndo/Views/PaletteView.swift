@@ -327,7 +327,7 @@ private struct PaletteRowView: View {
     private var titleFont: Font {
         switch row.section {
         case .skills: .system(size: Tokens.FontSize.fsMd, weight: .semibold, design: .monospaced)
-        case .engines, .topics, .lane: Fonts.sans(Tokens.FontSize.fsMd, weight: isAuto ? 600 : 500)
+        case .engines, .topics, .places, .lane: Fonts.sans(Tokens.FontSize.fsMd, weight: isAuto ? 600 : 500)
         }
     }
 
@@ -347,6 +347,9 @@ private struct PaletteRowView: View {
             }
         case .topics:
             IconView(name: row.icon ?? "target", size: 16).foregroundStyle(Palette.text)
+                .padding(.horizontal, 3)
+        case .places:
+            IconView(name: "file", size: 16).foregroundStyle(Palette.text)
                 .padding(.horizontal, 3)
         case .lane:
             Image(systemName: "xmark").frame(width: 22)
@@ -386,7 +389,7 @@ private struct PaletteRowView: View {
         let what: String = switch row.section {
         case .engines: row.enabled ? "New lane with \(row.title)" : row.title
         case .topics: "New lane in \(row.title)"
-        case .skills, .lane: row.title
+        case .skills, .places, .lane: row.title
         }
         return [what, row.detail, state].compactMap { $0 }.joined(separator: ", ")
     }

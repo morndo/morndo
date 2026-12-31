@@ -89,6 +89,8 @@ fn export() -> Value {
         UsageView,
         BriefView,
         BriefArchive,
+        PagesView,
+        PageView,
         DecisionQueueView,
         DecisionView,
         TopicView,

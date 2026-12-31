@@ -813,6 +813,23 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `),
   },
+  {
+    version: 53,
+    name: "agent-written cockpit pages",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE own_pages (
+        slug TEXT PRIMARY KEY NOT NULL,
+        owner_token TEXT NOT NULL,
+        owner_lane TEXT NOT NULL,
+        title TEXT NOT NULL,
+        html TEXT NOT NULL,
+        by_name TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX own_pages_updated ON own_pages (updated_at);
+    `),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

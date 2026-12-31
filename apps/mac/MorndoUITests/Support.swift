@@ -118,13 +118,15 @@ struct Standin {
 }
 
 @MainActor
-func launchApp(gtm: URL, dev: URL? = nil, viewer: String? = nil, open place: String? = nil) -> XCUIApplication {
+func launchApp(gtm: URL, dev: URL? = nil, viewer: String? = nil, open place: String? = nil,
+               environment: [String: String] = [:]) -> XCUIApplication {
     let app = XCUIApplication()
     var args = ["--hub-url", gtm.absoluteString, "--window-size", "1440x900", "--reset-state", "--defaults-suite", "com.morndo.Morndo.ui-tests"]
     if let dev { args += ["--hub-url-dev", dev.absoluteString] }
     if let viewer { args += ["--viewer", viewer] }
     if let place { args += ["--open", place] }
     app.launchArguments = args
+    app.launchEnvironment.merge(environment) { _, value in value }
     app.launchInForeground()
     return app
 }

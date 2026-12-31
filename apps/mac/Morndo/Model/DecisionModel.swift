@@ -361,7 +361,10 @@ extension Cockpit.DecisionFigure {
 
 enum DecisionLinks {
     static func allows(_ url: URL) -> Bool {
-        url.scheme?.lowercased() == "https" && url.host?.isEmpty == false
+        #if os(macOS)
+        if LinkPlace.parse(url: url) != nil { return true }
+        #endif
+        return url.scheme?.lowercased() == "https" && url.host?.isEmpty == false
     }
 
     static func attributed(_ words: String) -> AttributedString {

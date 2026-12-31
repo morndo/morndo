@@ -110,7 +110,7 @@ struct ConversationBlock: View {
         case .said(let entry):
             let words = LanePaths.scrub(entry.text, folder: folder)
             VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: words)
+                Text(PageLinkWords.plain(words))
                     .font(Fonts.sans(ConversationMetrics.text)).foregroundStyle(Palette.prose)
                     .lineSpacing(Fonts.lineSpacing(size: ConversationMetrics.text, multiple: Tokens.LineHeight.lhBody))
                     .fixedSize(horizontal: false, vertical: true)
@@ -128,7 +128,7 @@ struct ConversationBlock: View {
         case .waiting(let entry, let note):
             let words = LanePaths.scrub(entry.text, folder: folder)
             VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: words)
+                Text(PageLinkWords.plain(words))
                     .font(Fonts.sans(ConversationMetrics.text)).foregroundStyle(Palette.prose)
                     .lineSpacing(Fonts.lineSpacing(size: ConversationMetrics.text, multiple: Tokens.LineHeight.lhBody))
                     .fixedSize(horizontal: false, vertical: true)

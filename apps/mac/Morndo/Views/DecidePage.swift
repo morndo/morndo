@@ -667,7 +667,7 @@ enum DecisionContext: View, Equatable {
     var body: some View {
         switch self {
         case .screen(let words):
-            Prose(text: words).frame(maxWidth: Tokens.Size.wRead, alignment: .leading)
+            Prose(text: words, placeLinks: true).frame(maxWidth: Tokens.Size.wRead, alignment: .leading)
         case .markdown(let words):
             DecisionMarkdown(text: words)
         }

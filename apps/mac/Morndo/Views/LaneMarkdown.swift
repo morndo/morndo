@@ -11,13 +11,18 @@ struct LaneMarkdown: View {
     var size: CGFloat = Tokens.FontSize.fsLg
     var color: Color = Palette.prose
     var readingWidth: CGFloat? = nil
-    var allowsLink: (URL) -> Bool = { ["https", "http"].contains($0.scheme?.lowercased() ?? "") }
+    var allowsLink: (URL) -> Bool = Self.allows
+    @Environment(\.openURL) private var openURL
+
+    nonisolated static func allows(_ url: URL) -> Bool {
+        ["https", "http"].contains(url.scheme?.lowercased() ?? "") || LinkPlace.parse(url: url) != nil
+    }
 
     var followLink: ((URL) -> OpenURLAction.Result)? = nil
 
     static func blocks(_ source: String) -> [Block] { LaneMarkdownParser.blocks(source) }
 
-    static func inline(_ source: String) -> AttributedString { LaneMarkdownParser.inline(source) }
+    static func inline(_ source: String) -> AttributedString { PageLinkWords.markdown(source) }
 
     /// The words without their markdown: what VoiceOver reads, and what the tests look for.
     var plainText: String {
@@ -49,7 +54,12 @@ struct LaneMarkdown: View {
         .textSelection(.enabled)
         .environment(\.openURL, OpenURLAction { url in
             if let followLink { return followLink(url) }
-            return allowsLink(url) ? .systemAction : .discarded
+            guard allowsLink(url) else { return .discarded }
+            if url.scheme?.lowercased() == AppScheme.name {
+                openURL(url)
+                return .handled
+            }
+            return .systemAction
         })
     }
 
@@ -208,6 +218,13 @@ struct CodeBlock: View {
     }
 }
 
+@MainActor enum Clipboard {
+    static func write(_ text: String, to board: NSPasteboard = .general) {
+        board.clearContents()
+        board.setString(text, forType: .string)
+    }
+}
+
 /// "Copy", then "Copied" for a moment: puts the text on the general pasteboard.
 struct CopyButton: View {
     let text: String
@@ -216,8 +233,7 @@ struct CopyButton: View {
 
     var body: some View {
         Button {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
+            Clipboard.write(text)
             copied = true
             Task { try? await Task.sleep(for: .seconds(1.6)); copied = false }
         } label: {

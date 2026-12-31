@@ -50,6 +50,64 @@ What a lane may do is the hub's rule, not the prompt's: a worker token can't ass
 says, and the record keeps who changed what. The prompt is there so the agents keep the board true without being
 told each time.
 
+## Pages inside Morndo
+
+File one UTF-8 HTML document from a file or from stdin.
+
+```sh
+morndo-board page put sample-inventory --title "Juniper shed inventory" sample.html
+morndo-board page put sample-inventory --title "Juniper shed inventory" - < sample.html
+morndo-board page list --json
+morndo-board page remove sample-inventory
+```
+
+A second put to the same slug replaces the page. Paste its printed link into a
+brief, decision, task or chat, for example
+`[Juniper shed inventory](morndo://page/sample-inventory)`. The owner can also
+find it in Pages in the Mac palette or at `morndo://pages`.
+
+Use 1 to 64 lowercase letters, digits or hyphens in the slug, starting with a
+letter or digit. Keep the title to one line of 1 to 120 characters, and the HTML
+to 4 MiB. Morndo shows the title itself, so start the page with its text or
+an `h2`. Scripts never run. Write the text into the HTML and embed pictures as
+`data:` URLs. The command refuses a page with a script and nothing to show
+without it. A page without scripts can still be filed if it looks empty.
+Put CSS in the document. Pictures and styles loaded from the network or from
+files beside the page do not load.
+
+The page reaches the owner as filed. Take out anything in its title or HTML
+that looks like an API key before filing. The hub refuses those shapes and
+skips embedded `data:` URLs with a media type in the HTML when it checks.
+
+Save this as `sample.html` and use the put command above. Each Copy button copies
+the text from the element named by its `data-copy-from` attribute. For a
+visible source, Copy keeps paragraphs and line breaks.
+
+```html
+<!doctype html>
+<section>
+  <h2>Juniper paint</h2>
+  <img alt="Green paint sample" width="32" height="24"
+       src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAGCAIAAABxZ0isAAAAEUlEQVR4nGOIbk7CihgGUgIAlEU8AUBW/2EAAAAASUVORK5CYII=">
+  <p id="juniper-order">4 tins, order JUN-04</p>
+  <button data-copy-from="juniper-order">Copy</button>
+  <a href="https://stock.example.test/paint">Paint details</a>
+</section>
+<section>
+  <h2>Birch boards</h2>
+  <img alt="Sample board marker" width="32" height="24"
+       src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAGCAIAAABxZ0isAAAAEUlEQVR4nGM4Mj8fK2IYSAkAqx1XYWL0zq8AAAAASUVORK5CYII=">
+  <p id="birch-order">12 boards, order BIR-12</p>
+  <button data-copy-from="birch-order">Copy</button>
+  <a href="https://stock.example.test/boards">Board details</a>
+</section>
+```
+
+A worker can replace and remove pages it created under the same token and lane.
+The Manager can replace or remove any page. The hub holds up to 100 live pages
+and expires each page 60 days after its last put. Use `page list` to see the
+current slugs. The owner reads the pages in the Mac app.
+
 ## Messages from outside
 
 On the hub console, run `morndo agent-token new rain-gauge --role worker --scope outside`. Give the script

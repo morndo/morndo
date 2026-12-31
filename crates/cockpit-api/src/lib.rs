@@ -18,6 +18,7 @@ pub mod error;
 pub mod event;
 pub mod lane;
 pub mod manager;
+pub mod pages;
 pub mod present;
 pub mod pulls;
 pub mod records;
@@ -72,6 +73,7 @@ pub use lane::{
     SessionState, Standing, Step, StepKind, Thumb,
 };
 pub use manager::{Ask, ManagerLane, ManagerView, SharedResource};
+pub use pages::{PageSummary, PageView, PagesView};
 pub use present::Present;
 pub use pulls::{Gate, GateState, PullRequest, PullsView};
 pub use records::{

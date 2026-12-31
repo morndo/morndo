@@ -212,11 +212,11 @@ private struct TasksTable: View {
             ForEach(Array(tasks.enumerated()), id: \.offset) { index, task in
                 HStack(alignment: .center, spacing: 0) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(task.task).font(Fonts.sans(Tokens.FontSize.fsUi, weight: 500)).foregroundStyle(Palette.text)
+                        Text(PageLinkWords.plain(task.task)).font(Fonts.sans(Tokens.FontSize.fsUi, weight: 500)).foregroundStyle(Palette.text)
                             .cssLine(size: Tokens.FontSize.fsUi, multiple: Tokens.LineHeight.lhUi)
                             .fixedSize(horizontal: false, vertical: true)
                         if let reason = task.reason, !reason.isEmpty {
-                            Text(reason).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
+                            Text(PageLinkWords.plain(reason)).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
                                 .cssLine(size: Tokens.FontSize.fsXs, multiple: Tokens.LineHeight.lhUi)
                                 .fixedSize(horizontal: false, vertical: true)
                         }

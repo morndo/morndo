@@ -67,6 +67,7 @@ final class AppModel {
     private(set) var settings: SettingsModel
     private(set) var usage: UsageModel
     private(set) var accounts: AccountsModel
+    private(set) var ownPages: OwnPagesModel
     private(set) var chat: ChatModel
     private(set) var palette: PaletteModel
     /// The comment mode, the page's comments and the box (comments, slice 2).
@@ -228,6 +229,7 @@ final class AppModel {
         settings = SettingsModel(hub: offline)
         usage = UsageModel(hub: offline)
         accounts = AccountsModel(hub: offline)
+        ownPages = OwnPagesModel(hub: offline)
         chat = ChatModel(hub: offline)
         palette = PaletteModel(hub: offline)
         comments = CommentModel(hub: offline)
@@ -334,6 +336,7 @@ final class AppModel {
         }
         queue = QueueModel(hub: next)
         manager = ManagerModel(hub: next)
+        ownPages = OwnPagesModel(hub: next)
         drafts = DraftsModel(hub: next)
         pulls = PullsModel(hub: next)
         skills = SkillsModel(hub: next)
@@ -842,6 +845,8 @@ final class AppModel {
         case .settings: views.insert(.settings)
         case .usage: views.insert(.usage)
         case .accounts: views.insert(.accounts)
+        case .ownPages: views.insert(.ownPages)
+        case .ownPage: views.insert(.ownPage)
         default: break
         }
         if CommentAnchors.page(page) != nil { views.insert(.comments) }
@@ -867,6 +872,10 @@ final class AppModel {
             if case .event(let event) = frame, case .commentChanged(let change) = event.body {
                 await comments.changed(page: change.page)
                 if let decision, decision.showsQuestions { await decision.questions.changed(page: change.page) }
+            } else if case .event(let event) = frame, case .pageChanged(let change) = event.body {
+                var views = FeedRouter.affected(by: frame)
+                if page != .ownPage(change.slug) { views.remove(.ownPage) }
+                await refresh(views)
             } else {
                 await refresh(FeedRouter.affected(by: frame))
             }
@@ -930,7 +939,22 @@ final class AppModel {
             if self.decision === decision, decision.showsQuestions { await decision.questions.load() }
         }) }
         if views.contains(.thread), chatOpen { tasks.append(request(.thread) { await self.chat.load() }) }
-        if views.contains(.workspace) { tasks.append(request(.workspace) { await self.loadWorkspace() }) }
+        if views.contains(.workspace) {
+            let workspaceRead = request(.workspace) { await self.loadWorkspace() }
+            // Pages uses the workspace's contract version. A reconnect can bring the upgrade it was waiting for.
+            if views.contains(.ownPages) || views.contains(.ownPage) {
+                await workspaceRead.value
+                guard self.session == session else { return }
+            } else {
+                tasks.append(workspaceRead)
+            }
+        }
+        if views.contains(.ownPages), page == .ownPages || ownPages.list != nil {
+            tasks.append(request(.ownPages) { await self.ownPages.loadList(version: self.workspace?.contractVersion) })
+        }
+        if views.contains(.ownPage), case .ownPage = page {
+            tasks.append(request(.ownPage) { await self.ownPages.loadDetail(version: self.workspace?.contractVersion) })
+        }
         for task in tasks { await task.value }
         if self.session == session {
             hubAnswered = hubAnswered || sidebar.view != nil || brief.view != nil || workspace != nil
@@ -1223,6 +1247,7 @@ final class AppModel {
         if let lane { cancelLaneClose(for: lane.id) }
         dismissLinkNotice()
         page = next
+        ownPages.select(next)
         chat.open(next)
         closeOverlays()
         lane?.close()
@@ -1249,8 +1274,7 @@ final class AppModel {
         } else {
             topic = nil
         }
-        // A lane's page has no comment mode yet: the mode ends as the lane opens.
-        if case .lane = next { comments.leave() }
+        if !canToggleComments { comments.leave() }
         syncComments()
     }
 
@@ -1450,6 +1474,8 @@ final class AppModel {
         case .settings: ["Settings", "Workspace"]
         case .usage: ["Usage"]
         case .accounts: ["Accounts"]
+        case .ownPages: ["Pages"]
+        case .ownPage: ["Pages", ownPages.detail?.title ?? page.title]
         // "Partnerships / Outreach, wave 2: retail": the lane's topic (or the Manager), then its short title.
         case .lane(let id): [laneTopic(id) ?? "Manager", laneTitle(id) ?? page.title]
         // "Manager / Everything in motion", as the mock-up's page says where it is.
@@ -1706,10 +1732,17 @@ final class AppModel {
         if comments.source != next { comments.source = next }
     }
 
+    var canToggleComments: Bool {
+        guard !needsSignIn, lane == nil else { return false }
+        switch page {
+        case .ownPages, .ownPage: return false
+        default: return true
+        }
+    }
+
     /// Comment in the toolbar, or C: the mode goes on or off. From the key the keyboard lands on the first target in view.
     func toggleComments(byKey: Bool = false) {
-        // A lane's page is its conversation and its terminal: the mode is not there yet.
-        guard !needsSignIn, lane == nil else { return }
+        guard canToggleComments else { return }
         notePanelMove()
         paletteOpen = false
         workspaceMenuOpen = false
@@ -1741,6 +1774,8 @@ final class AppModel {
         let outcome = if let row { await palette.run(row: row) } else { await palette.run() }
         guard current == session else { return }
         switch outcome {
+        case .openPages:
+            navigate(to: .ownPages)
         case .closeLane:
             if let lane { await requestLaneClose(lane, source: .palette) }
         case .filed, .ranSkill:

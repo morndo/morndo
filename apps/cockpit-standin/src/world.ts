@@ -1,7 +1,7 @@
 import { readerCopy } from "./viewer-copy.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
-  commentItemSource, commentPageFromQuery, commentPageKey, commentWordsText, compareComments,
+  commentItemSource, commentPageFromQuery, commentPageKey, commentWordsText, compareComments, contractVersion,
   laterEvents, laterOffers, laterTimes, loadFixtures, validCommentSelection, type CommentCommand, type CommentPageView,
 } from "@morndo/cockpit-api";
 import type {
@@ -12,6 +12,7 @@ import type {
   InvitationLink, TopicView, UsageView, WorkspaceView,
 } from "@morndo/cockpit-api";
 import { artwork } from "./artwork.ts";
+import { listPages, samplePage } from "./pages.ts";
 import { accountFixture } from "./account-fixtures.ts";
 import { measuredNumber, readGoalRequest, type GoalAsk, type TopicFact } from "./goal-ask.ts";
 import { done, type Effect, type Outcome } from "./model.ts";
@@ -510,13 +511,15 @@ export class World {
     switch (definition) {
       case "WorkspaceView": {
         const prefs = this.prefsOf(viewer, query.get("deviceId"));
-        return { ...this.workspace, me: this.withInvitations(viewer), workspace: { ...this.workspace.workspace, theme: prefs.theme }, chatMode: prefs.chatMode, layout: prefs.layout };
+        return { ...this.workspace, contractVersion, me: this.withInvitations(viewer), workspace: { ...this.workspace.workspace, theme: prefs.theme }, chatMode: prefs.chatMode, layout: prefs.layout };
       }
       case "SidebarView": return this.sidebar(viewer);
       case "AccountsView": this.requireOwner(viewer); return this.accountsView();
       case "ApiKeyRules": this.requireOwner(viewer); return apiKeyRules();
       case "SignInState": return this.signInState(key, viewer);
       case "UsageView": this.requireOwner(viewer); return this.usage;
+      case "PagesView": this.requireOwner(viewer); return listPages();
+      case "PageView": this.requireOwner(viewer); return requireRecord(samplePage(key), "page");
       case "BriefView": return this.brief(viewer);
       case "BriefArchive": this.requireOwner(viewer); return { items: this.earlierBriefs() };
       case "WrittenBrief": {
@@ -1521,7 +1524,8 @@ export class World {
       lede: this.module === "dev" ? "The sample preview is ready." : "The sample brochure is ready to print.",
       blocks: [
         { heading: "Since the last brief", markdown: `- Checked the [sample work](morndo://lane/${lane}).
-- Reviewed the [open decision](morndo://decision/d1).` },
+- Reviewed the [open decision](morndo://decision/d1).
+- Open the [Juniper shed inventory](morndo://page/sample-inventory) or the [hostile sample page](morndo://page/hostile-sample).` },
         { heading: "Next", markdown: "- Send the sample for a final check." },
       ],
     };

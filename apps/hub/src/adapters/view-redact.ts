@@ -10,7 +10,7 @@
 // something is shown whole. That is a session permission's title and shown input on the board, and in the relay a
 // pending action's input (an action.requested event, a snapshot's pending actions, session.action's answer). Every
 // other view keeps redactKeyMaterial.
-import { parseSessionLaneId, redactLiteralViewValue, redactViewValue } from "@morndo/protocol";
+import { PAGE_SLUG, parseSessionLaneId, redactLiteralViewValue, redactViewValue } from "@morndo/protocol";
 
 export { redactSessionFrame } from "@morndo/protocol";
 
@@ -61,9 +61,11 @@ export function redactFeed(frame: unknown): unknown {
   return walk(frame);
 }
 
-// Identity, pairing, login, step-up and the push key are ceremonies the client must receive unchanged. Every other
-// JSON body still blanks key material.
+// Identity, pairing, login, step-up and the push key are ceremonies the client must receive unchanged.
 export function redactResponse(path: string, body: unknown): unknown {
+  // A page is an HTML document. The prose filter can break its markup, and puts check for fixed key shapes.
+  const pages = "/api/cockpit/pages/";
+  if (path.startsWith(pages) && PAGE_SLUG.test(path.slice(pages.length))) return body;
   // Approval depends on the exact bytes shown. Relay views contain no credentials.
   if (path === "/api/relay" || path === "/api/identity" || path === "/api/identity/prove" || path === "/api/push/key"
     || path.startsWith("/api/pair/") || path.startsWith("/api/login/") || path.startsWith("/api/stepup/")
