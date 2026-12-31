@@ -1,4 +1,4 @@
-import { validate } from "@morndo/cockpit-api";
+import { validate, type BriefView, type MembersView, type PageView } from "@morndo/cockpit-api";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { start } from "../src/main.ts";
 import { DEMO_AT } from "../src/world.ts";
@@ -21,7 +21,7 @@ it("lists two page fixtures and links to them from the written brief", async () 
     { slug: "sample-inventory", title: "Juniper shed inventory", by: "Sample Workshop", updatedAt: expect.any(String) },
     { slug: "hostile-sample", title: "Hostile sample page", by: "Sample Workshop", updatedAt: expect.any(String) },
   ] });
-  const brief = await (await fetch(base + "/brief")).json();
+  const brief = await (await fetch(base + "/brief")).json() as BriefView;
   expect(JSON.stringify(brief.written)).toContain("morndo://page/sample-inventory");
   expect(JSON.stringify(brief.written)).toContain("morndo://page/hostile-sample");
 });
@@ -30,14 +30,14 @@ it("only returns the fixture HTML in JSON, including the hostile sample", async 
   const stock = await fetch(base + "/pages/sample-inventory");
   expect(stock.status).toBe(200);
   expect(stock.headers.get("content-type")).toMatch(/^application\/json/);
-  const inventory = await stock.json();
+  const inventory = await stock.json() as PageView;
   expect(validate("PageView", inventory).ok).toBe(true);
   expect(inventory.html).toMatch(/data-copy/);
   expect(inventory.html).toMatch(/data:image\//);
   const hostile = await fetch(base + "/pages/hostile-sample");
   expect(hostile.status).toBe(200);
   expect(hostile.headers.get("cache-control")).toContain("no-store");
-  const page = await hostile.json();
+  const page = await hostile.json() as PageView;
   expect(validate("PageView", page).ok).toBe(true);
   for (const text of [/<script/i, /https:\/\/[^/]+\.example\.test/, /<iframe/i, /<a href=/i]) {
     expect(page.html).toMatch(text);
@@ -50,8 +50,9 @@ it("gives a member the owner-view refusal even if the page does not exist", asyn
     body: JSON.stringify({ type: "access.invite", topicId: "web", nameOrEmail: "quill@example.test" }),
   });
   expect(invited.status).toBe(200);
-  const members = await (await fetch(base + "/members")).json();
-  const id = members.invitations.find((invite: { nameOrEmail: string }) => invite.nameOrEmail === "quill@example.test").personId;
+  const members = await (await fetch(base + "/members")).json() as MembersView;
+  const id = members.invitations.find(invite => invite.nameOrEmail === "quill@example.test")?.personId;
+  expect(id).toBeTruthy();
   for (const path of ["/pages", "/pages/sample-inventory", "/pages/missing-page"]) {
     const res = await fetch(`${base}${path}?as=${id}`);
     expect(res.status).toBe(403);
