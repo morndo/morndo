@@ -2,7 +2,7 @@ import type { PageView, PagesView } from "@morndo/cockpit-api";
 
 const pages: readonly PageView[] = [
   {
-    slug: "sample-inventory", title: "Juniper shed inventory", by: "Sample Workshop", updatedAt: "2026-12-01T10:00:00Z",
+    slug: "sample-inventory", title: "Juniper shed inventory", by: "Sample Workshop", updatedAt: "2026-11-16T05:30:00Z",
     html: `<h1>Juniper shed inventory</h1>
 <p>Supplies for the sample potting bench.</p>
 <table>
@@ -16,7 +16,7 @@ const pages: readonly PageView[] = [
 </table>`,
   },
   {
-    slug: "hostile-sample", title: "Hostile sample page", by: "Sample Workshop", updatedAt: "2026-12-01T09:00:00Z",
+    slug: "hostile-sample", title: "Hostile sample page", by: "Sample Workshop", updatedAt: "2026-11-16T05:00:00Z",
     html: `<h1>Hostile sample page</h1>
 <script>document.title = "Changed by the sample script"; fetch("https://stock.example.test/script");</script>
 <img alt="Remote sample picture" src="https://stock.example.test/picture.png" onerror="document.title = 'Changed by the sample handler'">
