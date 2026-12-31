@@ -176,11 +176,13 @@ describe("time grows with the length", () => {
     const small = textOf(64 * KIB, unit, head, tail);
     // One run first: a quadratic text takes seconds here already, and the larger sizes would take minutes.
     expect(millis(small), "64 KiB, ms").toBeLessThan(500);
-    // The floor keeps a timer's noise on a very fast text from deciding the ratio.
+    expect(millis(textOf(256 * KIB, unit, head, tail)), "256 KiB, ms").toBeLessThan(1500);
+    // Sixteen times the length: about 16 when linear, 256 when quadratic. The limit stands between them, far from both,
+    // so a busy machine does not decide it. The floor does the same for a very fast text.
     const at64 = Math.max(bestOfThree(small), 3);
-    const at256 = bestOfThree(textOf(256 * KIB, unit, head, tail));
-    expect(at256 / at64, `256 KiB (${at256.toFixed(1)} ms) against 64 KiB (${at64.toFixed(1)} ms)`).toBeLessThan(8);
-    expect(millis(textOf(1024 * KIB, unit, head, tail)), "1 MiB, ms").toBeLessThan(2000);
+    const at1024 = bestOfThree(textOf(1024 * KIB, unit, head, tail));
+    expect(at1024 / at64, `1 MiB (${at1024.toFixed(1)} ms) against 64 KiB (${at64.toFixed(1)} ms)`).toBeLessThan(64);
+    expect(at1024, "1 MiB, ms").toBeLessThan(2000);
   }, 60_000);
 });
 
