@@ -67,6 +67,10 @@ echo '192.0.2.8 relay.example.invalid'
 """,
             "nmap": """
 case " $* " in
+    *" --min-rate 1000 --max-retries 1 "*) ;;
+    *) echo "scan has no rate or retry budget" >&2; exit 9;;
+esac
+case " $* " in
     *" -6 "*)
         echo v6 >> "$SCANS"
         if [ "$FAULT" = no-route ]; then echo "Failed to determine route to 2001:db8::8" >&2; exit 1; fi
@@ -103,10 +107,17 @@ exec "{shutil.which("curl")}" "$@" --connect-to relay.example.invalid:443:127.0.
             elif fault in ("good", "no-aaaa"):
                 ipv4 = fault == "no-aaaa"
                 expected = passed + (" No IPv6 address is published." if ipv4 else "")
-                ok = (result.returncode == 0 and result.stdout.strip() == expected and
+                ok = (result.returncode == 0 and result.stdout.splitlines()[-1:] == [expected] and
                       scans.read_text().splitlines() == (["v4"] if ipv4 else ["v4", "v6"]))
             else:
                 ok = result.returncode not in (0, 3) and passed not in result.stdout
+            if fault in ("good", "no-aaaa", "no-route", "extra-v6"):
+                families = ["IPv4"] if fault == "no-aaaa" else ["IPv4", "IPv6"]
+                notices = result.stdout.splitlines()[:len(families)]
+                ok = ok and len(notices) == len(families) and all(
+                    family in line and "minute" in line for family, line in zip(families, notices))
+            if "scan has no rate or retry budget" in result.stderr:
+                raise AssertionError("nmap ran without the rate and retry options")
             if not ok:
                 failures.append((fault, result.returncode, result.stdout.strip(), scans.read_text().splitlines()))
         server.shutdown()
