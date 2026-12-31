@@ -30,7 +30,7 @@ final class PhoneWorkspace {
         return views
     }
     private var quickAnswers: [Cockpit.DecisionId: QuickAnswer] = [:]
-    private var quickAnswerFailures: [Cockpit.DecisionId: (words: String, label: String)] = [:]
+    private var quickAnswerFailures: [Cockpit.DecisionId: (words: String, label: String, keepWhileOpen: Bool)] = [:]
     private var briefVisit = 0
 
     private struct QuickAnswer {
@@ -197,8 +197,9 @@ final class PhoneWorkspace {
 
     private func refreshBrief() async {
         await brief.load()
-        let open = brief.readFailure == nil
-            ? Set(brief.view?.decisions.filter { $0.state == .open }.map(\.id) ?? []) : nil
+        let rows = brief.readFailure == nil ? brief.view?.decisions : nil
+        let listed = rows.map { Set($0.map(\.id)) }
+        let open = rows.map { Set($0.filter { $0.state == .open }.map(\.id)) }
         if let currentDecision, !currentDecision.acting { await currentDecision.load() }
         for (id, answer) in Array(quickAnswers) {
             if answer.outcome == .takenBack {
@@ -208,8 +209,14 @@ final class PhoneWorkspace {
             if case .refused = answer.outcome, open?.contains(id) != true { continue }
             guard !answer.model.acting else { continue }
             if answer.model !== currentDecision { await answer.model.load() }
-            guard quickAnswers[id]?.model === answer.model, answer.model.readFailureKind == nil,
-                  let detail = answer.model.view else { continue }
+            guard quickAnswers[id]?.model === answer.model else { continue }
+            if answer.outcome == .uncertain, answer.model.readFailureKind == .refused(status: 404),
+               listed?.contains(id) == false {
+                quickAnswers[id] = nil
+                quickAnswerFailures[id] = nil
+                continue
+            }
+            guard answer.model.readFailureKind == nil, let detail = answer.model.view else { continue }
             switch answer.outcome {
             case .uncertain: settleQuickAnswer(answer, from: answer.model, detail: detail)
             case .refused where detail.state == .open:
@@ -226,8 +233,11 @@ final class PhoneWorkspace {
             }
         }
         if let open {
-            quickAnswerFailures = quickAnswerFailures.filter { id, _ in
-                quickAnswers[id]?.outcome == .uncertain || (open.contains(id) && brief.detail(for: id) == nil)
+            quickAnswerFailures = quickAnswerFailures.filter { id, failure in
+                if quickAnswers[id]?.outcome == .uncertain { return true }
+                guard open.contains(id) else { return false }
+                guard let detail = brief.detail(for: id) else { return true }
+                return detail.state == .open && failure.keepWhileOpen
             }
         }
     }
@@ -255,8 +265,11 @@ final class PhoneWorkspace {
                                                model: model, note: note, outcome: outcome)
             }
         }
-        func showFailure(_ words: String) {
-            if position != nil, visit == briefVisit { quickAnswerFailures[id] = (words, shownLabel) }
+        func showFailure(_ words: String, keepWhileOpen: Bool = false) {
+            if position != nil, visit == briefVisit {
+                if keepWhileOpen { quickAnswers[id] = nil }
+                quickAnswerFailures[id] = (words, shownLabel, keepWhileOpen)
+            }
         }
         func refuse(status: Int?, words: String) -> String {
             var state = model.view?.state
@@ -264,7 +277,11 @@ final class PhoneWorkspace {
                due.timeIntervalSince1970 != 0, let now = brief.hubTime(at: .now), due <= now {
                 state = .expired
             }
-            keep(.refused(state), note: words)
+            if state == .open {
+                showFailure(words, keepWhileOpen: true)
+            } else {
+                keep(.refused(state), note: words)
+            }
             return words
         }
         quickAnswerFailures[id] = nil
@@ -295,6 +312,10 @@ final class PhoneWorkspace {
             switch model.commandFailureKind {
             case .refused(let status): return refuse(status: status, words: failure)
             case .uncertain:
+                if model.readFailureKind == nil, model.view?.state == .open {
+                    showFailure(failure, keepWhileOpen: true)
+                    return failure
+                }
                 keep(.uncertain, note: failure)
                 showFailure(failure)
                 if visit == briefVisit, let answer = quickAnswers[id], model.readFailureKind == nil, let detail = model.view {
@@ -331,14 +352,8 @@ final class PhoneWorkspace {
     func quickAnswerFailure(_ id: Cockpit.DecisionId) -> String? { quickAnswerFailures[id]?.words }
     func failedQuickAnswerLabel(_ id: Cockpit.DecisionId) -> String? { quickAnswerFailures[id]?.label }
     func hasKeptQuickAnswer(_ id: Cockpit.DecisionId) -> Bool { quickAnswers[id] != nil }
-
-    private func refusalState(of model: DecisionModel, row: Cockpit.BriefDecision) -> Cockpit.DecisionState? {
-        if let state = model.view?.state { return state }
-        // The hub stops serving the exact decision version when it expires.
-        if let due = row.dueAt.date, due.timeIntervalSince1970 != 0, let now = brief.hubTime(at: .now), due <= now {
-            return .expired
-        }
-        return nil
+    func needsQuickAnswerRefresh(_ id: Cockpit.DecisionId) -> Bool {
+        hasKeptQuickAnswer(id) || quickAnswerFailures[id]?.keepWhileOpen == true
     }
 
     func quickAnswerRefusalTitle(_ id: Cockpit.DecisionId) -> String? {
@@ -363,7 +378,7 @@ final class PhoneWorkspace {
         quickAnswerFailures[id] = nil
         await answer.model.undo()
         if let failure = answer.model.actionFailure {
-            if quickAnswers[id]?.model === answer.model { quickAnswerFailures[id] = (failure, answer.label) }
+            if quickAnswers[id]?.model === answer.model { quickAnswerFailures[id] = (failure, answer.label, false) }
             return failure
         }
         if quickAnswers[id]?.model === answer.model {

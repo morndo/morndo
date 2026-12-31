@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 struct PhoneDecisionMarkdown: View {
     let source: String
@@ -76,50 +75,15 @@ struct PhoneDecisionMarkdown: View {
 struct PhoneDecisionCode: View {
     let words: String
     var language: String? = nil
-    @ScaledMetric(relativeTo: .caption) private var fontSize: CGFloat = 13
-
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let language { Text(verbatim: language).phoneMono(12).foregroundStyle(PhoneColor.muted) }
-            WrappingCodeText(words: words, fontSize: fontSize)
+            Text(verbatim: words).phoneMono(13).textSelection(.enabled).phoneWrap()
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(PhoneColor.surface, in: RoundedRectangle(cornerRadius: 10))
-    }
-}
-
-private struct WrappingCodeText: UIViewRepresentable {
-    let words: String
-    let fontSize: CGFloat
-
-    func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
-        view.backgroundColor = .clear
-        view.isEditable = false
-        view.isSelectable = true
-        view.isScrollEnabled = false
-        view.textContainerInset = .zero
-        view.textContainer.lineFragmentPadding = 0
-        view.textContainer.lineBreakMode = .byCharWrapping
-        return view
-    }
-
-    func updateUIView(_ view: UITextView, context: Context) {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byCharWrapping
-        let text = NSAttributedString(string: words, attributes: [
-            .font: UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular),
-            .foregroundColor: UIColor(PhoneColor.text),
-            .paragraphStyle: paragraph,
-        ])
-        if view.attributedText != text { view.attributedText = text }
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
-        guard let width = proposal.width, width.isFinite else { return nil }
-        let fit = uiView.sizeThatFits(CGSize(width: width, height: CGFloat.greatestFiniteMagnitude))
-        return CGSize(width: width, height: ceil(fit.height))
     }
 }
 

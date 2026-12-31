@@ -318,7 +318,7 @@ struct PhoneBrief: View {
         guard sending.insert(row.id).inserted else { return }
         defer { sending.remove(row.id) }
         let failure = await workspace.answerQuickly(row.id, shownLabel: shownLabel)
-        if failure == nil || workspace.hasKeptQuickAnswer(row.id) { await workspace.refresh() }
+        if failure == nil || workspace.needsQuickAnswerRefresh(row.id) { await workspace.refresh() }
     }
 
     private func takeBack(_ id: Cockpit.DecisionId) async {
