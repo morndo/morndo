@@ -653,3 +653,15 @@ it("a thirty-day-old read expires even before the daily cleanup", async () => {
   expect(await post(g.who)).toMatchObject({ status: 400, body: { detail: changed } });
   expect(g.typed).not.toHaveBeenCalled();
 });
+
+it("binds the first read of an old empty transcript to its session", async () => {
+  const g = await grove();
+  g.advance(31 * 86_400_000);
+  await g.observation.poll();
+  g.who.cookie = await signedCookie(g.who.hub);
+  expect(await read(g.who)).toMatchObject({ messages: [], nextCursor: null });
+  expect(g.size).toHaveResolvedWith(0);
+  expect((await post(g.who)).status).toBe(200);
+  expect(g.typed).toHaveBeenCalledTimes(1);
+  expect(g.typed.mock.calls[0]?.at(4)).toBe("ash-session");
+});
