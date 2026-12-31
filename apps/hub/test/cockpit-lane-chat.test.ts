@@ -7,6 +7,7 @@ import { formatSessionLaneId, managerEchoId } from "@morndo/protocol";
 import type { ThreadView } from "@morndo/cockpit-api";
 import { ObservationService } from "../src/application/observation-service.ts";
 import { cockpitLaneId } from "../src/application/cockpit-views/common.ts";
+import { lastLaneRead } from "../src/application/manager-chat.ts";
 import { pruneOnce } from "../src/application/retention.ts";
 import { SendInDoubt, type SendOutcome } from "../src/application/ports.ts";
 import { SteeringService } from "../src/application/steering-service.ts";
@@ -52,6 +53,9 @@ async function grove(copy = Promise.resolve()) {
     logs.set(session, Buffer.concat([logs.get(session) ?? Buffer.alloc(0), Buffer.from(JSON.stringify(line) + "\n")]));
   };
   const log = (id: string) => logs.get(id) ?? Buffer.alloc(0);
+  const size = vi.fn(async (id: string): Promise<number | null> => log(id).length);
+  const readBytes = vi.fn(async (id: string, offset: number, max: number) =>
+    ({ bytes: log(id).subarray(offset, offset + max), eof: offset + max >= log(id).length }));
   const observation = new ObservationService({
     listWorkers: async () => ["manager", currentName, "elm", "maple"].map((name, i) => ({
       id: i === 3 ? relay : gone && i === 1 ? "%7" : "%" + (2 + i), name, location: "Grove", node: "birch", offline, conflict,
@@ -65,8 +69,7 @@ async function grove(copy = Promise.resolve()) {
     }).filter(([, info]) => !!info.sessionId)) },
     files: { register: async () => { await copy; return { id: "tree-picture", size: 12 }; } },
     transcripts: {
-      size: async id => log(id).length,
-      read: async (id, offset, max) => ({ bytes: log(id).subarray(offset, offset + max), eof: offset + max >= log(id).length }),
+      size, read: readBytes,
       locate: async (id, needle) => {
         const at = log(id).indexOf(needle);
         return at < 0 ? null : log(id).lastIndexOf(10, at) + 1;
@@ -86,7 +89,7 @@ async function grove(copy = Promise.resolve()) {
   clean.push(async () => { await hub.close(); rmSync(dir, { recursive: true, force: true }); });
   const who = { hub, cookie: await signedCookie(hub) };
   return {
-    who, observation, typed, add,
+    who, observation, typed, add, size, readBytes,
     clear() { logs.clear(); },
     async loseSession() { sessionId = ""; time += 11_000; await observation.poll(); },
     inventory(known: boolean) { inventory = known; },
@@ -329,6 +332,29 @@ it("pages and signals only opened lanes and drops the kept page after ten minute
   } finally { feed.ws.terminate(); shared.ws.terminate(); }
 });
 
+it("a send after a rename keeps echo and reply events until the original page expires", async () => {
+  const g = await grove();
+  await read(g.who);
+  g.advance(300_000);
+  await g.retitle();
+  expect((await post(g.who)).status).toBe(200);
+  expect(g.typed.mock.calls[0]?.[3]).toBe("cedar");
+  const feed = await openFeed(g.who.hub, "/api/cockpit/feed", g.who.cookie);
+  try {
+    g.add(g.typed.mock.calls[0]![1], "user");
+    await g.observation.poll();
+    expect(await heard(feed, 1, ["thread.changed"])).toMatchObject([{ threadId: ash }]);
+    g.add("The grove is clear.");
+    await g.observation.poll();
+    expect(await heard(feed, 2, ["thread.changed"])).toMatchObject([{ threadId: ash }, { threadId: ash }]);
+    g.advance(300_000);
+    g.add("A later update.");
+    await g.observation.poll();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(frames(feed).filter(event => event.type === "thread.changed")).toHaveLength(2);
+  } finally { feed.ws.terminate(); }
+});
+
 it("a rename keeps the question and answer with the same receipt", async () => {
   const g = await grove();
   await read(g.who);
@@ -440,6 +466,79 @@ it("the route pins a paste to the session read before a clear on the node", asyn
 
 
 const changed = "This agent has started a new conversation. Read it before you send.";
+it.each(["failed", "pending"])("an unread transcript blocks a paste until the first read recovers (%s)", async state => {
+  const g = await grove();
+  await read(g.who);
+  await g.replace(false);
+  g.add("A new plan.");
+  const gate = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  if (state === "failed") g.readBytes.mockRejectedValueOnce(new Error("Cannot read the grove."));
+  else g.readBytes.mockImplementationOnce(async (...args) => {
+    started.resolve();
+    await gate.promise;
+    return g.readBytes(...args);
+  });
+  const poll = g.observation.poll();
+  if (state === "pending") await started.promise;
+  else await poll;
+  const feed = await openFeed(g.who.hub, "/api/cockpit/feed", g.who.cookie);
+  try {
+    const view = await read(g.who);
+    expect.soft(view.sub).toBe("This agent’s conversation could not be loaded yet. Try again in a moment.");
+    expect.soft(lastLaneRead(g.who.hub.store, ash.slice(5), Date.now())).toBe("ash-session");
+    const answer = await post(g.who);
+    expect.soft(answer).toMatchObject({ status: 400, body: { detail: changed } });
+    expect.soft(g.typed).not.toHaveBeenCalled();
+    await heard(feed, 1, ["thread.changed"]); // refusal
+    gate.resolve();
+    await poll;
+    if (state === "failed") await g.observation.poll();
+    expect((await heard(feed, 2, ["thread.changed"]))[1]).toMatchObject({ threadId: ash });
+    expect((await read(g.who)).messages).toMatchObject([{ text: "A new plan." }]);
+    expect((await post(g.who, "ash-ready")).status).toBe(200);
+    expect(g.typed).toHaveBeenCalledTimes(1);
+  } finally {
+    gate.resolve();
+    await poll;
+    feed.ws.terminate();
+  }
+});
+
+it("a failed size check wakes the open thread even when recovery finds no transcript yet", async () => {
+  const g = await grove();
+  await g.replace(false);
+  const size = g.size.getMockImplementation()!;
+  g.size.mockImplementation(async id => {
+    if (id === "cedar-session") throw new Error("Cannot reach the grove.");
+    return size(id);
+  });
+  await g.observation.poll();
+  await read(g.who);
+  expect.soft(lastLaneRead(g.who.hub.store, ash.slice(5), Date.now())).toBeNull();
+  const feed = await openFeed(g.who.hub, "/api/cockpit/feed", g.who.cookie);
+  try {
+    g.size.mockImplementation(async id => id === "cedar-session" ? null : size(id));
+    await g.observation.poll();
+    expect(await heard(feed, 1, ["thread.changed"])).toMatchObject([{ threadId: ash }]);
+    await g.observation.poll();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(frames(feed).filter(event => event.type === "thread.changed")).toHaveLength(1);
+  } finally { feed.ws.terminate(); }
+});
+
+it("a new session known to have no transcript yet allows its first send", async () => {
+  const g = await grove();
+  await g.replace(false);
+  const size = g.size.getMockImplementation()!;
+  g.size.mockImplementation(async id => id === "cedar-session" ? null : size(id));
+  await g.observation.poll();
+  expect(await read(g.who)).toMatchObject({ sub: null, messages: [] });
+  expect((await post(g.who)).status).toBe(200);
+  expect(g.typed).toHaveBeenCalledTimes(1);
+  expect(g.typed.mock.calls[0]?.at(4)).toBe("cedar-session");
+});
+
 it.each(["expired", "restart"])("a read stays bound to its session after %s", async state => {
   const g = await grove();
   await read(g.who);
