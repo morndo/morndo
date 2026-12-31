@@ -16,3 +16,6 @@ readelf -d morndo-relay > dynamic-table
 if [[ $target == *musl ]] && grep -E "INTERP|NEEDED" program-headers dynamic-table; then exit 1; fi
 sha256sum morndo-relay > SHA256SUMS
 sha256sum -c SHA256SUMS
+# A previous release in the shared target must never certify a failed run.
+{ printf '%s %s\n' "${1:?commit}" "${2:?attempt}"; cat SHA256SUMS; } > BUILT.new
+mv BUILT.new BUILT

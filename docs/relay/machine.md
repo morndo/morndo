@@ -31,6 +31,15 @@ checking the first login. Compare the host key with the provider console.
 
 ## From the Mac
 
+Set `BUILDER` to an SSH login. By default Bash reads the build from
+standard input in a temporary directory under the login directory.
+Choose another parent with `BUILD_DIR`. Set `BUILD_WITH` to a trusted
+command ending in `bash` if the builder has a queue. The command must
+read standard input and reserve standard output for the tar file.
+The last build step records the commit, a fresh run identifier and the
+checksum. The Mac verifies all three before creating the output folder.
+A wrapper that hides a failed script cannot pass off a cached pair.
+
 The build login needs an offline Rust toolchain for
 `x86_64-unknown-linux-musl`, the matching C compiler, binutils and the
 locked crates. If the musl target or compiler is missing, use an
@@ -78,6 +87,29 @@ use sudo without reading a password from the pipe. Each key command
 replaces that agent's old key immediately. If delivery fails, repeat
 that command. Keep terminal recording off.
 
+## Package trust and boot
+
+The [Caddy stable signing page](https://cloudsmith.io/~caddy/repos/stable/pub-keys/)
+and the [repository key](https://dl.cloudsmith.io/public/caddy/stable/gpg.key)
+identify the primary fingerprint
+`65760C51EDEA2017CEA2CA15155B6D79CA56EA34`. A different key stops
+installation. Compare a rotation with the publisher before changing the
+pin. The installer reads the signed Release origin and adds it to
+unattended upgrades. Updating Caddy leaves Relay running.
+
+The first stable Caddy with a whole-field delete for `request_header -*`
+was [2.7.0](https://github.com/caddyserver/caddy/blob/v2.7.0/modules/caddyhttp/headers/headers.go).
+[2.6.4](https://github.com/caddyserver/caddy/blob/v2.6.4/modules/caddyhttp/headers/headers.go)
+treated a lone star as a substring wildcard. This file requires at
+least 2.11.0 for the complete configuration. The header test records
+what the upstream receives. Caddy uses TLS-ALPN on 443 with the HTTP
+challenge disabled.
+
+Read the detailed cloud-init output before continuing. Exit 2 means
+first boot finished with warnings. Exit 1 stops installation. If the
+storage image fails to mount, `nofail` lets the server reach SSH. The
+unit still asserts that the storage directory is a mount point.
+
 ## What to inspect
 
 Check that the firewall is attached, the DNS address matches and the
@@ -98,7 +130,11 @@ is 20 per second with a burst of 64. One maker's customers behind one
 address share that allowance. One busy customer can make the others
 wait. Existing connections keep working. The provider layer admits the
 same ports. Only the machine counts the connections. DNS uses TCP and
-UDP 53, time uses UDP 123 and certificate and package downloads use
+UDP 53. Ubuntu uses TCP 4460 for NTS key exchange and UDP 123 for
+time. Chrony has no fallback if key exchange is blocked. Both firewalls
+allow those ports. The inside check requires a synchronised clock before
+you issue a lease. DHCP renewals use UDP 68 to 67 and 546 to 547 with
+the reverse pair for replies. Certificate and package downloads use
 TCP 80 and 443. These rules restrict ports. They cannot identify a
 repository by name. IPv6 neighbour discovery and control errors keep
 the network working.
@@ -162,3 +198,33 @@ A container cannot establish that the provider filtered both families,
 the first login requires physical presence, the public name resolves,
 a public CA issues and renews, time stays correct across a real reboot,
 or the disk survives a power cut. Check those on the new machine.
+
+## Rehearse on an isolated network
+
+Use `bash test/relay-machine/whole.sh` after the restart-recall change has
+landed. It needs a cached Ubuntu 26.04 Docker image, Bash, Node, Python
+with PyYAML, Rust and the locked crates. Set `CACHE` to an offline mirror
+directory. Its `debs` directory contains the Ubuntu dependencies as
+`<package>.deb`. Include systemd-sysv, dbus, nftables, unattended-upgrades,
+OpenSSH server, sudo, curl, iproute2, gnupg, OpenSSL, Python 3, nmap,
+CA certificates and their dependencies for the image. Keep package
+families at matching versions. In `stable`, put the Cloudsmith key as
+`key.asc`, the signed InRelease and main/binary-amd64/Packages.gz
+under `dists/any-version`, and the Caddy deb at its indexed pool path.
+Use the official stable source linked above. APT checks the signature
+and package hash inside the container.
+
+The script uses a private, internal Docker network with two peers and
+publishes no port. The service container adds SYS_ADMIN for its private
+cgroup and mounts, and NET_ADMIN for nftables. It removes the default
+AppArmor restriction on those mounts. Use a disposable builder. The
+test removes its labelled containers, image and network on exit.
+
+A small reader applies the cloud-init files and commands. The test
+supplies the account, timezone and completed cloud-init status. It
+serves the real signed Caddy archive from local files, uses internal
+TLS, and binds a persistent folder for state. It fills a separate
+tmpfs for the storage test. It exercises two real builds of the same
+source with different debug settings. Check the image-backed ext4
+mount, provider DHCP and NTS, live updates and public certificate
+issuance on the server. A container shares the host clock.

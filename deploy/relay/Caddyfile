@@ -1,5 +1,8 @@
 {
 	admin off
+	cert_issuer acme {
+		disable_http_challenge
+	}
 	persist_config off
 	auto_https disable_redirects
 	log default {

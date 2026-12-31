@@ -4,6 +4,7 @@ disable_root: true
 ssh_pwauth: false
 users:
   - name: operator
+    primary_group: users
     lock_passwd: true
     shell: /bin/bash
     sudo: ["ALL=(ALL) NOPASSWD:ALL"]
@@ -43,7 +44,10 @@ packages:
   - debian-archive-keyring
   - ca-certificates
 runcmd:
-  - [/usr/sbin/sshd, -t]
+  - |
+    set -eu
+    mkdir -p /run/sshd
+    /usr/sbin/sshd -t
+    systemctl reload-or-restart ssh
   - [systemctl, restart, systemd-journald]
-  - [systemctl, reload, ssh]
   - [systemctl, enable, --now, apt-daily.timer, apt-daily-upgrade.timer]

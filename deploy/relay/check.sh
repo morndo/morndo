@@ -20,10 +20,12 @@ if [[ ${1:-} == --on-machine ]]; then
     for rule in 'allowusers operator' 'permitrootlogin no' 'disableforwarding yes' 'authenticationmethods publickey' 'passwordauthentication no'; do
         sshd -T | grep -Fx "$rule"
     done
+    timedatectl show -p NTPSynchronized --value | grep -Fx yes
     test "$(timedatectl show -p Timezone --value)" = Europe/Berlin
     apt-config dump | grep -F 'Unattended-Upgrade::Automatic-Reboot "true"'
     apt-config dump | grep -F 'Unattended-Upgrade::Automatic-Reboot-Time "03:30"'
     apt-config dump | grep -F 'APT::Periodic::Unattended-Upgrade "1"'
+    apt-config dump | grep -Fx 'Unattended-Upgrade::Origins-Pattern:: "origin=cloudsmith/caddy/stable";'
     mountpoint -q /var/lib/morndo-relay
     df -Pk / /var/lib/morndo-relay | awk 'NR > 1 && $4 < 65536 {exit 1}'
     ss -H -lnt | awk '
@@ -32,7 +34,7 @@ if [[ ${1:-} == --on-machine ]]; then
         $4 ~ /:443$/ { tls=1; next }
         $4 !~ /^(127\.|\[::1\])/ { bad=1 }
         END { exit !(relay && ssh && tls && !bad) }'
-    ss -H -lnu | awk '$4 !~ /^(127\.|\[::1\])/ {exit 1}'
+    ss -H -lnu | awk '$4 !~ /^(127\.|\[::1\])/ && $4 !~ /:(68|546)$/ {exit 1}'
     for chain in input output forward; do
         nft list chain inet relay "$chain" | grep 'policy drop'
     done
