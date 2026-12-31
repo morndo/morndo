@@ -33,14 +33,28 @@ it.each(["--design", "--plain"])("serves the phone roster's agent and transcript
     const thread = await fetch(root + "/threads/" + threadId);
     expect(thread.status).toBe(200);
     expect(await thread.json() as ThreadView).toMatchObject({ scope: "lane", id: threadId, suggestions: [] });
-    const send = await fetch(root + "/actions", {
+    const act = (key: string, command: object) => fetch(root + "/actions", {
       method: "POST",
-      headers: { "content-type": "application/json", "idempotency-key": "sample-phone-send" },
-      body: JSON.stringify({ type: "message.send", threadId, text: "Check the fold.", page: { kind: "lane", id: lane.id } }),
+      headers: { "content-type": "application/json", "idempotency-key": key },
+      body: JSON.stringify(command),
     });
-    expect(send.status).toBe(200);
+    const send = { type: "message.send", threadId, text: "Check the fold.", page: { kind: "lane", id: lane.id } };
+    expect((await act("sample-phone-send", send)).status).toBe(200);
     const after = await (await fetch(root + "/threads/" + threadId)).json() as ThreadView;
     expect(after.messages.at(-1)?.author.kind).toBe("person");
+
+    if (mode === "--design") {
+      const session = await (await fetch(root + "/lanes/help")).json() as LaneView;
+      expect(session.session?.state).toBe("running");
+      expect(lane.acts).toEqual(expect.arrayContaining([expect.objectContaining({ id: "stop" })]));
+      const stop = await act("sample-phone-stop", { type: "lane.act", act: "stop", laneId: lane.id });
+      expect(stop.status).toBe(200);
+      const stopped = await (await fetch(root + "/lanes/" + lane.id)).json() as LaneView;
+      expect(stopped.acts).toEqual([]);
+      const offline = await act("sample-offline-send", send);
+      expect(offline.status).toBe(200);
+      expect(await offline.json()).toMatchObject({ message: { delivery: { state: "failed" } } });
+    }
   } finally {
     child.kill();
     await closed;
