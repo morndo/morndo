@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FleetOpFailed, FleetUnavailable, type FleetClient } from "@morndo/fleet-client";
+import { LIMITS } from "@morndo/protocol";
 import { fleetDeliveries } from "../src/adapters/fleet-deliveries.ts";
 import { log } from "../src/adapters/log.ts";
 import { fleetDeliverText, type DeliverText } from "../src/application/board-inbox.ts";
@@ -62,6 +63,23 @@ async function rig(outside = true, at = T0) {
       return t.secret;
     },
   };
+}
+
+// Keep the window's idempotent queue across hub restarts, while rebuilding the real hub fleet port.
+function windowQueue(h: Awaited<ReturnType<typeof rig>>, tookFirst = false) {
+  const calls: { id: string; text: string }[] = [];
+  const taken = new Map<string, string>();
+  let answering = false;
+  const client = {
+    lanes: async () => [{ name: "manager", node: "pump", workerId: "pump.abcdef12.1", conflict: false }],
+    async deliver({ id, text }: { id: string; text: string }) {
+      calls.push({ id, text });
+      if ((answering || (tookFirst && calls.length === 1)) && !taken.has(id)) taken.set(id, text);
+      if (!answering) throw new FleetUnavailable("The answer was lost", true);
+      return { id, node: "pump", state: "queued", queuedAt: h.now(), notAfter: h.now() + MINUTE };
+    },
+  } as unknown as FleetClient;
+  return { calls, taken, reply: () => { answering = true; }, watcher: () => h.watcher(fleetDeliverText(fleetDeliveries(client, h.now))) };
 }
 
 async function refusal(r: Response, status: number, error: string) {
@@ -368,10 +386,152 @@ describe("the Manager's outside digest", () => {
     }
   });
 
+  it("paces a steady stream of later messages to 20 minutes during two hours of lost replies", async () => {
+    const h = await rig();
+    vi.spyOn(log, "warn").mockImplementation(() => {});
+    const handed: number[] = [];
+    const watch = () => h.watcher(async (_d, route) => {
+      if (route.target === "unbound") {
+        route.bind("window-queue");
+        handed.push(h.now());
+      }
+      return false;
+    });
+    let inbox = await watch();
+    for (let minute = 0; minute <= 120; minute++) {
+      if (minute === 63) {
+        await h.restart();
+        inbox = await watch();
+      }
+      await h.stored(`Reading ${minute}.`);
+      await inbox.tick();
+      h.advance(MINUTE);
+    }
+    expect(handed.length).toBeLessThanOrEqual(7);
+    expect(handed.map(at => (at - T0) / MINUTE)).toEqual([20, 40, 60, 80, 100, 120]);
+    for (let i = 1; i < handed.length; i++) expect(handed[i]! - handed[i - 1]!).toBeGreaterThanOrEqual(20 * MINUTE);
+  });
+
+  it("paces a now downgraded by the storm brake like a later during lost replies", async () => {
+    const h = await rig();
+    vi.spyOn(log, "warn").mockImplementation(() => {});
+    const handed: string[] = [];
+    const inbox = await h.watcher(async (d, route) => {
+      if (route.target === "unbound") {
+        route.bind("window-queue");
+        handed.push(d.text);
+      }
+      return false;
+    });
+    for (let i = 0; i < 6; i++) await h.stored(`Urgent reading ${i}.`, { level: "now" });
+    await inbox.tick();
+    h.advance(3 * MINUTE);
+    expect(await h.stored("Downgraded reading.", { level: "now" }))
+      .toMatchObject({ level: "later", because: "too_many_now" });
+    await inbox.tick();
+    expect(handed).toHaveLength(1);
+    h.advance(17 * MINUTE);
+    await inbox.tick();
+    expect(handed).toHaveLength(2);
+    expect(handed[1]).toContain("Downgraded reading.");
+  });
+
+  it("sends the first later at its own deadline after a healthy urgent handoff", async () => {
+    const h = await rig();
+    const inbox = await h.watcher(async (d, route) => {
+      if (h.sent.length === 0) {
+        h.advance(MINUTE);
+        await h.stored("The tank filled.");
+        h.advance(MINUTE);
+      }
+      route.bind("window-queue");
+      h.sent.push(d);
+      return true;
+    });
+    await h.stored("The pump stopped.", { level: "now" });
+    await inbox.tick();
+    expect(h.sent[0]!.text).not.toContain("The tank filled.");
+    h.advance(19 * MINUTE - 1);
+    await inbox.tick();
+    expect(h.sent).toHaveLength(1);
+    h.advance(1);
+    await inbox.tick();
+    expect(h.sent).toHaveLength(2);
+    expect(h.sent[1]!.text).toContain("The tank filled.");
+  });
+
+  it.each([false, true])("retries the same digest after three minutes away with prior fleet acceptance %s", async tookFirst => {
+    const h = await rig();
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
+    const fleet = windowQueue(h, tookFirst);
+    await h.stored("The pump stopped.", { level: "now" });
+    await (await fleet.watcher()).tick();
+    expect(fleet.taken.size).toBe(tookFirst ? 1 : 0);
+    expect(fleet.calls).toHaveLength(1);
+
+    await h.restart();
+    h.advance(3 * MINUTE);
+    fleet.reply();
+    const inbox = await fleet.watcher();
+    await inbox.tick();
+    await inbox.tick();
+    expect(fleet.calls).toEqual([fleet.calls[0], fleet.calls[0]]);
+    expect([...fleet.taken.values()]).toEqual([expect.stringContaining("The pump stopped.")]);
+    expect(warn).not.toHaveBeenCalled();
+    await h.stored("The valve closed.", { level: "now" });
+    await inbox.tick();
+    expect(fleet.calls[2]!.text).not.toContain("may not have arrived");
+  });
+
+  it("retires a final silent retry in the same pass and leaves later messages under the brake", async () => {
+    const h = await rig();
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
+    const fleet = windowQueue(h);
+    const first = await h.stored("The pump stopped.", { level: "now" });
+    await (await fleet.watcher()).tick();
+    await h.restart();
+    h.advance(3 * MINUTE);
+    await h.stored("The tank filled.");
+    const inbox = await fleet.watcher();
+    await inbox.tick();
+    expect(fleet.calls).toEqual([fleet.calls[0], fleet.calls[0]]);
+    expect(warn.mock.calls).toEqual([[expect.stringMatching(/1 .*message.*retired/i)]]);
+    expect(await (await h.call("GET", `${DOOR}?id=${first.id}`)).json())
+      .toMatchObject({ message: { text: "The pump stopped." } });
+    fleet.reply();
+    h.advance(17 * MINUTE - 1);
+    await inbox.tick();
+    expect(fleet.calls).toHaveLength(2);
+    h.advance(1);
+    await inbox.tick();
+    expect(fleet.calls).toHaveLength(3);
+    expect(fleet.calls[2]!.text).toContain("The tank filled.");
+    expect(fleet.calls[2]!.text).toContain("1 earlier message may not have arrived");
+    expect(fleet.calls[2]!.text).not.toContain("The pump stopped.");
+  });
+
+  it("retires an old bound digest without replaying it outside the fleet's window", async () => {
+    const h = await rig();
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
+    const fleet = windowQueue(h, true);
+    await h.stored("The pump stopped.", { level: "now" });
+    await (await fleet.watcher()).tick();
+    await h.restart();
+    h.advance(Math.min(LIMITS.deliveryKeepMs, LIMITS.doneKeyTtlMs) + 1);
+    fleet.reply();
+    await (await fleet.watcher()).tick();
+    expect(fleet.calls).toHaveLength(2);
+    expect(fleet.calls[1]!.id).not.toBe(fleet.calls[0]!.id);
+    expect(fleet.calls[1]!.text).toContain("1 earlier message may not have arrived");
+    expect(fleet.calls[1]!.text).not.toContain("The pump stopped.");
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it("sends a new now with the warning on the pass that retires a pending empty digest", async () => {
     const h = await rig();
     vi.spyOn(log, "warn").mockImplementation(() => {});
     const watch = async (receive = false) => h.watcher(async (d, route) => {
+      if (route.target !== "unbound") return false;
       route.bind("window-queue");
       h.sent.push(d);
       return receive;
@@ -409,7 +569,11 @@ describe("the Manager's outside digest", () => {
     expect(warn.mock.calls).toEqual([]);
 
     h.advance(1);
-    const inbox = await h.watcher();
+    const inbox = await h.watcher(async (d, route) => {
+      if (route.target !== "unbound") return false;
+      h.sent.push(d);
+      return true;
+    });
     await inbox.tick();
     await inbox.tick();
     expect(warn.mock.calls).toEqual([[expect.stringMatching(/2 .*messages.*retired/i)]]);
@@ -444,11 +608,16 @@ describe("the Manager's outside digest", () => {
     h.advance(20 * MINUTE);
     await (await watch()).tick();
     const warning = "1 earlier message may not have arrived: morndo-board outside.";
-    expect(rejected[1]).toContain(warning);
+    expect(rejected[1]).toBe(rejected[0]);
+    expect(rejected[2]).toContain(warning);
     await h.restart();
     h.advance(2 * MINUTE);
     await h.stored("Reading two.", { level: "now" });
-    await (await h.watcher()).tick();
+    await (await h.watcher(async (d, route) => {
+      if (route.target !== "unbound") return false;
+      h.sent.push(d);
+      return true;
+    })).tick();
     expect(h.sent[0]!.text).toContain(warning);
     await h.stored("Reading three.", { level: "now" });
     await (await h.watcher()).tick();
