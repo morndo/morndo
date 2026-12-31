@@ -48,7 +48,6 @@ struct MorndoApp: App {
                                  pins: KeychainPinStore(service: Self.pinService(options)))
         let model = AppModel(options: options, store: store, makeHub: CoreHub.make, signIn: signIn)
         let attention = LaneAttention(store: store)
-        attention.showWindow = MainWindow.reopen
         attention.prepare(model)
         let downloads: HubChatFiles? = hosting ? nil : .shared
         downloads?.removeDownloads()
