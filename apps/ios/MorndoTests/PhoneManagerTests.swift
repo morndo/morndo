@@ -162,8 +162,11 @@ private actor ConversationHub: Hub {
         let matches = restored.draft == writer.draft
         #expect(matches)
         #expect(window(second).draft.isEmpty)
+        #if !targetEnvironment(simulator)
+        // The simulator does not report the file protection attribute.
         let attrs = try FileManager.default.attributesOfItem(atPath: first.url.path)
         #expect(attrs[.protectionKey] as? FileProtectionType == .complete)
+        #endif
         #expect(await restored.send())
         #expect(!FileManager.default.fileExists(atPath: first.url.path))
         restored.suggest("What is stuck?")

@@ -18,7 +18,6 @@ final class DecisionJourneyTests: XCTestCase {
         let field = app.descendants(matching: .any)["manager-draft"]
         XCTAssertTrue(field.value as? String == "What is stuck?")
         XCTAssertFalse(app.staticTexts["What is stuck?"].exists)
-        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 14))
     }
 
     @MainActor func testManagerRefusal() {
@@ -33,15 +32,13 @@ final class DecisionJourneyTests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.24)).tap()
         XCTAssertTrue(tab("Brief", in: app).waitForExistence(timeout: 5))
         XCTAssertTrue(tab("Brief", in: app).isSelected)
-        field.tap()
-        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7))
     }
 
     @MainActor private func launchConversation() -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         let address = ProcessInfo.processInfo.environment["MORNDO_IOS_STANDIN"] ?? "http://127.0.0.1:44271"
-        app.launchArguments = ["--hub-url", address]
+        app.launchArguments = ["--hub-url", address, "--clear-manager-draft"]
         app.launch()
         let field = app.descendants(matching: .any)["manager-draft"]
         XCTAssertTrue(field.waitForExistence(timeout: 20))
@@ -58,7 +55,7 @@ final class DecisionJourneyTests: XCTestCase {
         XCTAssertTrue(manager.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Check the fold"].waitForExistence(timeout: 10))
         XCTAssertTrue(manager.isSelected)
-        XCTAssertTrue(app.staticTexts["Check the fold"].isHittable)
+        XCTAssertTrue(app.staticTexts["Check the fold"].wait(for: \.isHittable, toEqual: true, timeout: 5))
         field.tap()
         field.typeText("Next page")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
@@ -71,18 +68,17 @@ final class DecisionJourneyTests: XCTestCase {
         XCTAssertTrue(field.value as? String == "Next page")
         XCUIDevice.shared.press(.home)
         app.terminate()
+        app.launchArguments.removeAll { $0 == "--clear-manager-draft" }
         app.launch()
         XCTAssertTrue(field.waitForExistence(timeout: 20))
         XCTAssertTrue(field.value as? String == "Next page")
-        field.tap()
-        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 9))
     }
 
     @MainActor func testWorkingAgentOpensItsFiledDecision() {
         continueAfterFailure = false
         let app = XCUIApplication()
         let address = ProcessInfo.processInfo.environment["MORNDO_IOS_PLAIN"] ?? "http://127.0.0.1:44272"
-        app.launchArguments = ["--hub-url", address]
+        app.launchArguments = ["--hub-url", address, "--clear-manager-draft"]
         app.launch()
         let agents = tab("Agents", in: app)
         XCTAssertTrue(agents.waitForExistence(timeout: 20))
@@ -111,7 +107,7 @@ final class DecisionJourneyTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         let address = ProcessInfo.processInfo.environment["MORNDO_IOS_STANDIN"] ?? "http://127.0.0.1:44271"
-        app.launchArguments = ["--hub-url", address]
+        app.launchArguments = ["--hub-url", address, "--clear-manager-draft"]
         app.launch()
         let agents = tab("Agents", in: app)
         XCTAssertTrue(agents.waitForExistence(timeout: 20))
@@ -167,7 +163,7 @@ final class DecisionJourneyTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         let address = ProcessInfo.processInfo.environment["MORNDO_IOS_STANDIN"] ?? "http://127.0.0.1:44271"
-        app.launchArguments = ["--hub-url", address]
+        app.launchArguments = ["--hub-url", address, "--clear-manager-draft"]
         app.launch()
 
         let open = app.buttons.matching(identifier: "open-decision").firstMatch

@@ -15,10 +15,28 @@ final class PhoneSession {
     var addressText: String
     let captureScreen: Int?
 
+    #if DEBUG
+    private var draftToClear: HubOrigin?
+    #endif
+
+    func prepareDraft(for origin: HubOrigin, root: URL = .applicationSupportDirectory) -> PhoneDraftFile {
+        let file = PhoneDraftFile(origin: origin.value, root: root)
+        #if DEBUG
+        if origin == draftToClear {
+            draftToClear = nil
+            try? file.remove()
+        }
+        #endif
+        return file
+    }
+
     init(arguments: [String] = ProcessInfo.processInfo.arguments) {
         #if DEBUG
         let debugAddress = arguments.firstIndex(of: "--hub-url")
             .flatMap { arguments.dropFirst($0 + 1).first }
+        if arguments.contains("--clear-manager-draft"), let debugAddress, let url = Self.validatedAddress(debugAddress) {
+            draftToClear = HubOrigin(url)
+        }
         let debugAuth = arguments.contains("--auth-sheet-hook")
         captureScreen = arguments.firstIndex(of: "--capture-screen")
             .flatMap { arguments.dropFirst($0 + 1).first }.flatMap(Int.init)
@@ -101,7 +119,7 @@ final class PhoneSession {
                 self.disconnect()
             }
         ))
-        let file = captureScreen == nil ? PhoneDraftFile(origin: origin.value) : nil
+        let file = captureScreen == nil ? prepareDraft(for: origin) : nil
         let workspace = PhoneWorkspace(hub: hub, draftFile: file)
         self.workspace = workspace
         await workspace.sceneChanged(phase)
