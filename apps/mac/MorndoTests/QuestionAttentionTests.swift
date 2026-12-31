@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UserNotifications
 @testable import Morndo
 
 @MainActor
@@ -88,6 +89,138 @@ struct QuestionAttentionTests {
         let opened = ledger.update(address: address, rows: rows, page: .decision(rows[2].id), front: true)
         #expect(opened.removed == ["orchard-summary"])
         #expect(ledger.update(address: address, rows: Array(rows.dropFirst()), page: .brief, front: false).notices.isEmpty)
+    }
+
+    @Test func aSummaryStaysUntilItsLastQuestionIsAnsweredElsewhere() throws {
+        let rows = (1...4).map { question(.init("question-\($0)")) }
+        var ledger = try recorded(rows: rows, notice: "orchard-summary")
+        for count in (1..<rows.count).reversed() {
+            let remaining = Array(rows.prefix(count))
+            let answered = rows.dropFirst(count).map { question($0.id, state: .answered) }
+            let change = ledger.update(address: address, rows: remaining + answered, page: .brief, front: false)
+            #expect(change.removed.isEmpty)
+            #expect(change.notices.isEmpty)
+            #expect(ledger.contains(noticeID: "orchard-summary", address: address))
+        }
+        let change = ledger.update(address: address, rows: [], page: .brief, front: false)
+        #expect(change.removed == ["orchard-summary"])
+    }
+
+    @Test(arguments: [true, false])
+    func lanesAndBriefsPostWithNoViewAndDoNotRepeatAfterReopening(waitingAtLaunch: Bool) async throws {
+        let hub = MockHub.gtm()
+        let (model, attention, notices, _) = try await observedApp(hub, store: MemoryStore())
+        notices.active = true
+        try serveAttention(hub, waiting: waitingAtLaunch)
+        await model.start()
+        if !waitingAtLaunch {
+            #expect(notices.posted.isEmpty)
+            try serveAttention(hub, waiting: true)
+            await model.handle(.unreadable)
+        }
+        let expected = ["gtm/pear-lane", "brief/\(address)/2026-03-29T13:00"]
+        #expect(await notices.waitForPosts(2))
+        #expect(notices.posted.map(\.identifier).sorted() == expected.sorted())
+
+        var opened = false
+        attention.showWindow = {
+            opened = true
+            notices.windowVisible = true
+        }
+        await attention.openNotification(id: expected[1], info: ["morndoBriefModule": "gtm"],
+                                         action: UNNotificationDefaultActionIdentifier)
+        #expect(opened)
+        await model.handle(.unreadable)
+        notices.windowVisible = false
+        await model.handle(.unreadable)
+        #expect(notices.posted.map(\.identifier).sorted() == expected.sorted())
+    }
+
+    @Test(arguments: [Page.lane("pear-lane"), .brief, .decision("pear")])
+    func clickingANoticeActivatesThenShowsTheWindowBeforeOpeningThePage(page: Page) async throws {
+        let hub = MockHub.gtm()
+        try serveAttention(hub, waiting: false)
+        hub.scriptGet("/lanes/pear-lane", [:])
+        hub.scriptGet(Path.decision("pear"), [:])
+        let (model, attention, notices, _) = try await observedApp(hub, store: MemoryStore())
+        await model.start()
+        model.navigate(to: .skills)
+        attention.showWindow = {
+            #expect(notices.active)
+            #expect(model.page == .skills)
+            notices.windowShows += 1
+        }
+
+        let info: [String: String] = switch page {
+        case .lane: ["morndoLane": "pear-lane", "morndoModule": "gtm"]
+        case .decision: ["morndoQuestionAddress": address, "morndoQuestionModule": "gtm", "morndoQuestionDecision": "pear"]
+        default: ["morndoBriefModule": "gtm"]
+        }
+        await attention.openNotification(id: "orchard-notice", info: info, action: UNNotificationDefaultActionIdentifier)
+        #expect(notices.windowShows == 1)
+        #expect(model.page == page)
+    }
+
+    @Test func aFailedFirstQueueReadRetriesAndRemembersTheQuestionOnLater() async throws {
+        let hub = MockHub.gtm()
+        try serveAttention(hub, waiting: false)
+        hub.fail(Path.decisions, HubFailure.http(status: 503, problem: nil))
+        let store = MemoryStore()
+        let (model, attention, notices, _) = try await observedApp(hub, store: store)
+        await model.start()
+        let first = try #require(attention.questionQueueRead)
+        await first.value
+        #expect(!QuestionAttention(saved: store.string(for: .questionNotices)).hasMet(address: address))
+        try serveAttention(hub, waiting: false, rows: [question("pear")])
+        await model.handle(try changedQuestion("pear", seq: 1))
+        await attention.questionQueueRead?.value
+        #expect(notices.posted.isEmpty)
+        #expect(!QuestionAttention(saved: store.string(for: .questionNotices)).hasMet(address: address))
+
+        try serveAttention(hub, waiting: false, rows: [question("pear")])
+        hub.bytes(Path.decisions, try queueWithPlum(later: "2026-01-02T00:00:00.000Z"))
+        await model.handle(try changedQuestion("plum", seq: 2))
+        await attention.questionQueueRead?.value
+        let saved = QuestionAttention(saved: store.string(for: .questionNotices))
+        #expect(hub.reads.filter { $0 == Path.decisions }.count == 3)
+        #expect(saved.missing(address: address, rows: [question("pear")]) == ["plum"])
+
+        try serveAttention(hub, waiting: false, rows: [question("pear"), question("plum"), question("quince")])
+        await model.handle(try changedQuestion("plum", seq: 3))
+        #expect(await notices.waitForPosts(1))
+        #expect(notices.posted.compactMap { $0.content.userInfo["morndoQuestionDecision"] as? String } == ["quince"])
+    }
+
+    @Test(arguments: [true, false])
+    func endingTheSessionRemovesPendingAndDeliveredQuestionsAndKeepsThemSeen(revoked: Bool) async throws {
+        let hub = MockHub.gtm()
+        let store = MemoryStore()
+        let (model, attention, notices, tokens) = try await observedApp(hub, store: store)
+        try serveAttention(hub, waiting: false)
+        await model.start()
+        await attention.questionQueueRead?.value
+        let pear = question("pear")
+        try serveAttention(hub, waiting: false, rows: [pear])
+        await model.handle(try changedQuestion("pear", seq: 1))
+        try #require(await notices.waitForPosts(1))
+        let id = try #require(notices.posted.first?.identifier)
+
+        if revoked { await model.handle(.signedOut) } else { await model.signOut() }
+        #expect(notices.removedPending == [id])
+        #expect(notices.removedDelivered == [id])
+        let saved = QuestionAttention(saved: store.string(for: .questionNotices))
+        #expect(saved.missing(address: address, rows: []) == ["pear"])
+        #expect(!saved.contains(noticeID: id, address: address))
+
+        let origin = try #require(HubOrigin(URL(string: address)!))
+        await model.auth.load([origin])
+        try await tokens.save(DeviceToken("fixture-returning-session"), for: origin)
+        await model.start()
+        #expect(model.signedIn)
+        try serveAttention(hub, waiting: false, rows: [pear, question("quince")])
+        await model.handle(try changedQuestion("quince", seq: 2))
+        #expect(await notices.waitForPosts(2))
+        #expect(notices.posted.compactMap { $0.content.userInfo["morndoQuestionDecision"] as? String } == ["pear", "quince"])
     }
 
     @Test func aQuestionPutAsideStaysRememberedUntilItIsClosed() throws {
@@ -186,7 +319,7 @@ struct QuestionAttentionTests {
         try await tokens.save(DeviceToken("fixture-session"), for: origin)
         let signIn = SignInModel(store: tokens, sheet: UnavailableSheet(), device: "Orchard Mac", install: "orchard-install")
         let model = AppModel(options: LaunchOptions.parse(["--hub-url", address]), store: store,
-                             makeHub: { _ in QuestionQueueHub(base: hub, queue: queue) }, signIn: signIn, display: .plain)
+                             makeHub: { _ in QuestionTestHub(base: hub, queue: queue) }, signIn: signIn, display: .plain)
         let attention = LaneAttention(store: store, authorize: { _ in false })
         attention.observe(model)
         await model.start()
@@ -214,6 +347,43 @@ struct QuestionAttentionTests {
         return try JSONEncoder().encode(Cockpit.DecisionQueueView(items: [row], open: later == nil ? 1 : 0, total: 1))
     }
 
+    private func observedApp(_ hub: MockHub, store: MemoryStore) async throws
+        -> (AppModel, LaneAttention, NoticeRecorder, MemoryTokenStore) {
+        let origin = try #require(HubOrigin(URL(string: address)!))
+        let tokens = MemoryTokenStore()
+        try await tokens.save(DeviceToken("fixture-session"), for: origin)
+        let signIn = SignInModel(store: tokens, sheet: UnavailableSheet(), device: "Orchard Mac", install: "orchard-install")
+        let model = AppModel(options: LaunchOptions.parse(["--hub-url", address]), store: store,
+                             makeHub: { _ in QuestionTestHub(base: hub) },
+                             signIn: signIn, signOutRetryDelays: [], display: .plain)
+        let notices = NoticeRecorder()
+        let attention = LaneAttention(store: store, authorize: { _ in true }, delivery: notices.delivery,
+                                      windowInFront: { notices.active && notices.windowVisible },
+                                      activate: { notices.active = true })
+        attention.observe(model)
+        return (model, attention, notices, tokens)
+    }
+
+    private func serveAttention(_ hub: MockHub, waiting: Bool, rows: [Cockpit.BriefDecision] = []) throws {
+        var sidebar = Fixture.decode(Cockpit.SidebarView.self, "sidebar")
+        sidebar.groups = []
+        sidebar.managerLanes = waiting ? [.init(id: "pear-lane", fresh: false, leadName: "Orchard",
+                                               state: .warn, stateWord: "Waiting", title: "Sort pears")] : []
+        hub.bytes(Path.sidebar, try JSONEncoder().encode(sidebar))
+        var brief = Fixture.decode(Cockpit.BriefView.self, "brief")
+        brief.at = "2026-03-29T11:24:00Z"
+        brief.decisions = rows
+        brief.written = waiting ? .init(blocks: [], dueAt: "2026-03-29T11:00:00Z", filedAt: nil,
+                                        lede: "The pears are sorted.", slot: "2026-03-29T13:00",
+                                        state: .here, updatedAt: nil) : nil
+        hub.bytes(Path.brief, try JSONEncoder().encode(brief))
+    }
+
+    private func changedQuestion(_ id: String, seq: Int) throws -> FeedSignal {
+        let body = #"{"type":"decision.changed","decisionId":"\#(id)","state":"open","seq":\#(seq),"at":"2026-01-01T00:00:00.000Z"}"#
+        return .frame(try JSONDecoder().decode(Cockpit.FeedFrame.self, from: Data(body.utf8)))
+    }
+
     private func recorded(rows: [Cockpit.BriefDecision], notice: String) throws -> QuestionAttention {
         let entries = Dictionary(uniqueKeysWithValues: rows.map { ($0.id.rawValue, ["noticeID": notice]) })
         let data = try JSONEncoder().encode([address: entries])
@@ -232,6 +402,28 @@ struct QuestionAttentionTests {
         .init(id: id, canDecide: canDecide, context: "Evidence", doneNote: "",
               dueAt: "2026-01-01T00:00:00.000Z", laneId: lane, minutes: 0, need: need, proposer: nil,
               rule: nil, state: state, title: "Which basket?", topicId: "orchard", topicName: topic, whyYours: "")
+    }
+}
+
+@MainActor private final class NoticeRecorder {
+    var active = false
+    var windowVisible = false
+    var windowShows = 0
+    var posted: [UNNotificationRequest] = []
+    var removedPending: Set<String> = []
+    var removedDelivered: Set<String> = []
+
+    var delivery: LaneAttention.Delivery {
+        .init(add: { self.posted.append($0) }, removePending: { self.removedPending.formUnion($0) },
+              removeDelivered: { self.removedDelivered.formUnion($0) })
+    }
+
+    func waitForPosts(_ count: Int) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(1)
+        while posted.count < count && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return posted.count >= count
     }
 }
 
@@ -267,18 +459,19 @@ private actor HeldQuestionQueue {
     }
 }
 
-private struct QuestionQueueHub: Hub {
+private struct QuestionTestHub: Hub {
     let base: MockHub
-    let queue: HeldQuestionQueue
+    var queue: HeldQuestionQueue? = nil
     var actionKeys: ActionKeys { base.actionKeys }
     var clockOffset: TimeInterval? { base.clockOffset }
 
     func get(_ path: String) async throws -> Data {
-        if path == Path.decisions { return await queue.get() }
+        if path == Path.decisions, let queue { return await queue.get() }
         return try await base.get(path)
     }
 
     func act(_ command: Data, key: String) async throws -> Data { try await base.act(command, key: key) }
+    func signOut() async throws {}
     func subscribe(_ receive: @escaping @Sendable (FeedSignal) -> Void) -> any FeedSubscription { base.subscribe(receive) }
     func close() { base.close() }
 }

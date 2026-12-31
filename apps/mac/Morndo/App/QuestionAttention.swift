@@ -66,13 +66,12 @@ struct QuestionAttention: Equatable {
         let questions = Self.questions(rows).filter { active.insert(Self.identity($0.id)).inserted }
         let kept = active.union(deferred)
         let opened: String? = if case .decision(let id) = page { Self.identity(id) } else { nil }
-        var result = Change()
-        for (id, entry) in previous where !active.contains(id) || id == opened {
-            if let noticeID = entry.noticeID { result.removed.insert(noticeID) }
-        }
+        let activeNotices = previous.filter { active.contains($0.key) }.values.compactMap(\.noticeID)
+        var result = Change(removed: Set(previous.values.compactMap(\.noticeID)).subtracting(activeNotices))
+        if let opened, let noticeID = previous[opened]?.noticeID { result.removed.insert(noticeID) }
 
         var next = previous.filter { kept.contains($0.key) }
-        for (id, entry) in next where entry.noticeID.map(result.removed.contains) == true {
+        for (id, entry) in next where !active.contains(id) || entry.noticeID.map(result.removed.contains) == true {
             next[id] = Entry()
         }
         for id in kept where next[id] == nil { next[id] = Entry() }
@@ -83,8 +82,8 @@ struct QuestionAttention: Equatable {
                 return previous[id] == nil && opened != id
             }
             let prefix = "\(address.utf8.count):\(address)/"
-            if added.count > 3, let first = added.first {
-                let noticeID = "questions/\(prefix)\(Self.identity(first.id))"
+            if added.count > 3 {
+                let noticeID = "questions/\(prefix)\(UUID().uuidString)"
                 result.notices = [Notice(id: noticeID, title: "\(added.count) questions for you", body: "", page: .decide)]
                 for row in added { next[Self.identity(row.id)] = Entry(noticeID: noticeID) }
             } else {
@@ -110,5 +109,15 @@ struct QuestionAttention: Equatable {
         for (id, entry) in hubs[address, default: [:]] where entry.noticeID == noticeID {
             hubs[address]?[id] = Entry()
         }
+    }
+
+    mutating func dismissNotices(address: String) -> Set<String> {
+        var removed: Set<String> = []
+        for (id, entry) in hubs[address, default: [:]] {
+            guard let noticeID = entry.noticeID else { continue }
+            removed.insert(noticeID)
+            hubs[address]?[id] = Entry()
+        }
+        return removed
     }
 }

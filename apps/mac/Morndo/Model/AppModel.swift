@@ -52,6 +52,8 @@ final class AppModel {
     private(set) var sidebar: SidebarModel
     private(set) var brief: BriefModel
     private(set) var attentionDecisions: [Cockpit.BriefDecision]?
+    @ObservationIgnored var onLaneAttentionChange: (() -> Void)?
+    @ObservationIgnored var onBriefAttentionChange: (() -> Void)?
     @ObservationIgnored var onQuestionAttentionChange: (() -> Void)?
     @ObservationIgnored var onQuestionQueueInvalidated: ((Cockpit.DecisionId?) -> Void)?
     private(set) var queue: QueueModel
@@ -357,6 +359,7 @@ final class AppModel {
         directionDraft = ""
         directionEngine = .auto
         chatDockedHere = nil
+        onLaneAttentionChange?()
         onQuestionAttentionChange?()
     }
 
@@ -892,13 +895,20 @@ final class AppModel {
             async let members: Void = self.loadMembers()
             await self.lane?.load()
             await sidebar
-            if self.session == session { self.onQuestionAttentionChange?() }
+            if self.session == session {
+                self.onLaneAttentionChange?()
+                self.onQuestionAttentionChange?()
+            }
             // The roster may have moved the Manager between its window and its session.
             self.reconcileManagerLane()
             await self.managerLane?.load()
             await members
         }) }
-        if views.contains(.brief) { tasks.append(request(.brief) { await self.brief.load() }) }
+        if views.contains(.brief) { tasks.append(request(.brief) {
+            let previous = self.brief.view?.written
+            await self.brief.load()
+            if self.session == session, self.brief.view?.written != previous { self.onBriefAttentionChange?() }
+        }) }
         if views.contains(.queue), page == .decide { tasks.append(request(.queue) { await self.queue.load() }) }
         if views.contains(.manager), page == .manager { tasks.append(request(.manager) { await self.manager.load() }) }
         // The topic that is open when the read runs, not the one open when it was asked for: a read already running for

@@ -48,6 +48,7 @@ struct MorndoApp: App {
                                  pins: KeychainPinStore(service: Self.pinService(options)))
         let model = AppModel(options: options, store: store, makeHub: CoreHub.make, signIn: signIn)
         let attention = LaneAttention(store: store)
+        attention.showWindow = MainWindow.reopen
         attention.prepare(model)
         let downloads: HubChatFiles? = hosting ? nil : .shared
         downloads?.removeDownloads()
@@ -77,8 +78,6 @@ struct MorndoApp: App {
                         NSApp.activate()
                         Task { await model.open(url: url) }
                     }
-                    .onChange(of: model.waitingLanes, initial: true) { _, _ in attention.update(model) }
-                    .onChange(of: model.brief.view?.written, initial: true) { _, _ in attention.updateBrief(model) }
                     .onAppear(perform: startOnce)
             }
         } defaultValue: { .main }
@@ -148,7 +147,17 @@ struct MorndoApp: App {
     }
 }
 
-private enum MainWindow: String, Codable, Hashable { case main }
+private enum MainWindow: String, Codable, Hashable {
+    case main
+
+    @MainActor static func reopen() {
+        // Reopen the running app as the Dock does, after the old scene has closed.
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.allowsRunningApplicationSubstitution = false
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration,
+                                           completionHandler: nil)
+    }
+}
 
 private struct UpdateMenuItem: View {
     let updates: AppUpdates
@@ -208,11 +217,7 @@ private struct WindowConfigurator: NSViewRepresentable {
                 if window.isMiniaturized { window.deminiaturize(nil) }
                 window.makeKeyAndOrderFront(nil)
             } else {
-                // Reopen the running app as the Dock does, after the old scene has closed.
-                let configuration = NSWorkspace.OpenConfiguration()
-                configuration.allowsRunningApplicationSubstitution = false
-                NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration,
-                                                   completionHandler: nil)
+                MainWindow.reopen()
             }
         }
         DispatchQueue.main.async { [weak view] in
