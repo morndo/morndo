@@ -55,7 +55,7 @@ final class ChatModel {
     private(set) var draftAttempt: ChatDraftAttempt?
     private var sendAttempts: [Cockpit.ThreadId: (text: String, key: String)] = [:]
     private var refusedRetry: Cockpit.MessageId?
-    private var retryKeys: [Cockpit.MessageId: String] = [:]
+    private var retryAttempts: [Cockpit.MessageId: ChatDraftAttempt] = [:]
     private(set) var readFailure: String?
     private(set) var actionFailure: String?
     var failure: String? { actionFailure ?? readFailure }
@@ -97,14 +97,22 @@ final class ChatModel {
         draftAttempt = attempt
     }
 
+    func draftMatches(_ message: Cockpit.Message) -> Bool {
+        !message.text.isEmpty && draft.trimmingCharacters(in: .whitespacesAndNewlines) == message.text
+    }
+
     private func prepareDraftAttempt(text: String, page: Cockpit.TargetInput,
                                      retry: Cockpit.MessageId? = nil) -> ChatDraftAttempt? {
         guard let onDraftAttemptChange else { return nil }
-        if let attempt = draftAttempt, attempt.text == text,
-           retry == nil || attempt.retryMessageId == nil || attempt.retryMessageId == retry {
-            return attempt
+        if let attempt = draftAttempt, attempt.text == text { return attempt }
+        let attempt: ChatDraftAttempt
+        if let retry, let earlier = retryAttempts[retry], earlier.text == text {
+            // The row now matches the field. Persist its original request.
+            retryAttempts[retry] = nil
+            attempt = earlier
+        } else {
+            attempt = ChatDraftAttempt(text: text, key: hub.actionKeys.fresh(), page: page, retryMessageId: retry)
         }
-        let attempt = ChatDraftAttempt(text: text, key: hub.actionKeys.fresh(), page: page, retryMessageId: retry)
         draftAttempt = attempt
         onDraftAttemptChange()
         return attempt
@@ -202,13 +210,14 @@ final class ChatModel {
                     let state = loaded.messages.first(where: { $0.id == id })?.delivery?.state
                     if state != "failed" {
                         if failedReceipt?.id == id { failedReceipt = nil }
+                        let destination = place.page.kind == .lane ? "the conversation" : "the Manager page"
                         switch state {
                         case "arrived":
                             actionFailure = "This message was already sent."
                         case "waiting", "uncertain":
-                            actionFailure = "This message is not confirmed yet. Look at the Manager page before you send it again."
+                            actionFailure = "This message is not confirmed yet. Look at \(destination) before you send it again."
                         default:
-                            actionFailure = "This message may already be sent. Look at the Manager page before you send it again."
+                            actionFailure = "This message may already be sent. Look at \(destination) before you send it again."
                         }
                     }
                 }
@@ -386,24 +395,27 @@ final class ChatModel {
         actionFailure = nil
         refusedRetry = nil
         let page = source ?? place.page
-        let attempt = prepareDraftAttempt(text: message.text, page: page, retry: message.id)
-        let key = attempt?.key ?? retryKeys[message.id] ?? hub.actionKeys.fresh()
-        if attempt == nil { retryKeys[message.id] = key }
+        let attempt = draftMatches(message) ? prepareDraftAttempt(text: message.text, page: page, retry: message.id) : nil
+        let request = attempt ?? retryAttempts[message.id] ?? ChatDraftAttempt(
+            text: message.text, key: hub.actionKeys.fresh(), page: page, retryMessageId: message.id
+        )
+        if attempt == nil { retryAttempts[message.id] = request }
         let before = draft
+        let retried = request.retryMessageId ?? message.id
+        let phone = onDraftAttemptChange != nil
         var accepted = false
         do {
-            let retry = if let attempt { attempt.retryMessageId } else { Optional(message.id) }
-            let command = Cockpit.CommandMessageSend(page: attempt?.page ?? page, retryMessageId: retry,
-                                                      text: message.text, threadId: place.threadId)
-            let result = try await hub.send(.messageSend(command), key: key)
+            let command = Cockpit.CommandMessageSend(page: phone ? request.page : page,
+                                                      retryMessageId: request.retryMessageId,
+                                                      text: phone ? request.text : message.text,
+                                                      threadId: place.threadId)
+            let result = try await hub.send(.messageSend(command), key: request.key)
             if self.place == place { rememberSessionSend(result?.message, session: managerSession) }
-            retryKeys[message.id] = nil
+            if attempt == nil { retryAttempts[message.id] = nil }
             accepted = result?.message?.delivery?.state != "failed"
             if accepted {
-                if failedReceipt?.id == message.id { failedReceipt = nil }
-                if attempt != nil, draft == before, before.trimmingCharacters(in: .whitespacesAndNewlines) == message.text {
-                    draft = ""
-                }
+                if failedReceipt?.id == retried { failedReceipt = nil }
+                if attempt != nil, draft == before { draft = "" }
             } else if !reloadAfterSend, self.place == place {
                 // The Mac already shows the failure under the outgoing row.
                 actionFailure = "The message could not be sent."
@@ -416,8 +428,8 @@ final class ChatModel {
                 // A refusal is definite. A lost response must keep the same
                 // idempotency key and retry the original attempt.
                 if !reloadAfterSend, case .http(let status, _) = error as? HubFailure, status == 400 || status == 409 {
-                    retryKeys[message.id] = nil
-                    refusedRetry = message.id
+                    if attempt == nil { retryAttempts[message.id] = nil }
+                    refusedRetry = retried
                 }
             }
         }

@@ -4,7 +4,7 @@ import SwiftUI
 final class PhoneChat {
     let chat: ChatModel
     private let hub: any Hub
-    private let draftFile: PhoneDraftFile?
+    private var draftFile: PhoneDraftFile?
     private let page: Page
     var isAgent: Bool { if case .lane = page { true } else { false } }
     private(set) var posting = false
@@ -85,6 +85,11 @@ final class PhoneChat {
     // current field at flush time so no delayed task holds an older edit.
     func flushDraft() {
         if pendingSave != nil { saveDraft() }
+    }
+
+    func releaseDraftFile() {
+        flushDraft()
+        draftFile = nil
     }
 
     private func saveDraft() {
@@ -207,10 +212,11 @@ final class PhoneChat {
         guard canWrite, !posting else { return false }
         posting = true
         defer { posting = false }
+        let usesDraft = chat.draftMatches(row)
         let accepted = await chat.retryReporting(row, source: source?.chatPlace.page, deferRefusalRead: isAgent)
         guard accepted else {
             if isAgent { await refresh(.thread) }
-            flushDraft()
+            if usesDraft { flushDraft() }
             return false
         }
         await refresh(.thread)

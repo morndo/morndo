@@ -26,6 +26,11 @@ final class PhoneAgent {
         conversation = PhoneChat(hub: hub, draftFile: draftFile?.agent(id), page: .lane(id))
     }
 
+    func prepareToOpen() {
+        showsManager = false
+        updateVisibility(false)
+    }
+
     func selectManager(_ selected: Bool) async {
         showsManager = selected
         updateConversationVisibility()

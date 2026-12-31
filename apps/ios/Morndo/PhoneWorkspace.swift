@@ -7,7 +7,8 @@ final class PhoneWorkspace {
     let sidebar: SidebarModel
     let manager: PhoneManager
     let usage: UsageModel
-    private let draftFile: PhoneDraftFile?
+    private var draftFile: PhoneDraftFile?
+    @ObservationIgnored private var agents: [Cockpit.LaneId: PhoneAgent] = [:]
     private(set) var currentAgent: PhoneAgent?
     private(set) var currentAgentRow: PhoneAgents.Row?
     private var agentAtFront = false
@@ -142,6 +143,15 @@ final class PhoneWorkspace {
         hasConnected = false
     }
 
+    // A replacement workspace may open the same files while this one's
+    // pending commands finish. The pending attempts stay on disk for replay.
+    func retire() {
+        pause()
+        manager.releaseDraftFile()
+        for agent in agents.values { agent.conversation.releaseDraftFile() }
+        draftFile = nil
+    }
+
     private func handle(_ signal: FeedSignal) async {
         switch signal {
         case .frame(let frame):
@@ -178,8 +188,13 @@ final class PhoneWorkspace {
 
     func openAgent(_ row: PhoneAgents.Row) {
         currentAgent?.updateVisibility(false)
+        agentAtFront = false
+        let id = row.lane.id
+        let agent = agents[id] ?? PhoneAgent(hub: hub, id: id, draftFile: draftFile)
+        agents[id] = agent
+        agent.prepareToOpen()
         currentAgentRow = row
-        currentAgent = PhoneAgent(hub: hub, id: row.lane.id, draftFile: draftFile)
+        currentAgent = agent
     }
 
     func showChats(agent: Cockpit.LaneId?, manager: Bool) {
@@ -228,9 +243,13 @@ final class PhoneWorkspace {
         if batch.contains(.sidebar) {
             await sidebar.load()
             if let sidebar = sidebar.view {
-                if self.sidebar.readFailure == nil {
+                if self.sidebar.readFailure == nil, let draftFile {
                     let ids = sidebar.groups.flatMap(\.lanes).map(\.id) + sidebar.managerLanes.map(\.id)
-                    try? draftFile?.reconcileAgents(Set(ids + [sidebar.manager?.laneId].compactMap { $0 }), now: .now)
+                    try? draftFile.reconcileAgents(Set(ids + [sidebar.manager?.laneId].compactMap { $0 }), now: .now) { name in
+                        if let agent = agents.values.first(where: { draftFile.agent($0.id).url.lastPathComponent == name }) {
+                            agent.conversation.chat.restoreDraft("", attempt: nil)
+                        }
+                    }
                 }
                 let wasWindow = manager.canWrite
                 manager.adopt(sidebar.manager)

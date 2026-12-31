@@ -162,7 +162,7 @@ final class PhoneSession {
 
     private func disconnect() {
         generation += 1
-        workspace?.pause()
+        workspace?.retire()
         workspace?.hub.clearToken()
         workspace = nil
     }

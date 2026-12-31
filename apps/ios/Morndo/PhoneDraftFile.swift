@@ -29,7 +29,7 @@ struct PhoneDraftFile {
 
     /// The first roster without a lane starts its absence. An inaccessible
     /// hub does not age drafts, and reappearance clears the absence date.
-    func reconcileAgents(_ present: Set<Cockpit.LaneId>, now: Date) throws {
+    func reconcileAgents(_ present: Set<Cockpit.LaneId>, now: Date, didExpire: (String) -> Void = { _ in }) throws {
         let alive = Set(present.map { Self.digest($0.rawValue) })
         let files = FileManager.default
         let drafts: [URL]
@@ -50,6 +50,7 @@ struct PhoneDraftFile {
             } else if let since = try Double(absence.read()) {
                 if time - since >= 30 * 86_400 {
                     try Self(url: draft).remove()
+                    didExpire(draft.lastPathComponent)
                     try absence.remove()
                 }
             } else {
