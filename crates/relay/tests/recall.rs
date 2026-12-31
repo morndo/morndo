@@ -9,10 +9,10 @@ use std::sync::{
     atomic::{AtomicI64, Ordering::SeqCst},
 };
 
-fn original() -> Envelope {
+fn original(recall: i64) -> Envelope {
     // Keep the original signature valid across the lease gap.
     signed(
-        approval(AM, 1, 3).document.replace(
+        approval_with_recall(AM, 1, recall, 3).document.replace(
             &format!("until={}", AM + 60),
             &format!("until={}", AM + 1200),
         ),
@@ -23,7 +23,7 @@ fn original() -> Envelope {
 fn queued() -> Talk {
     let t = Talk::new();
     t.send_report();
-    send(&t, &original()).unwrap();
+    send(&t, &original(t.rows()["recall"].as_i64().unwrap())).unwrap();
     t
 }
 
@@ -164,7 +164,7 @@ fn old_approval_does_not_wake_a_recalled_question() {
     let t = queued();
     t.advance(601);
     assert_eq!(
-        send(&t, &original())
+        send(&t, &original(1))
             .expect_err("the old approval cannot wake the question")
             .code(),
         "approval"
@@ -441,7 +441,7 @@ fn a_full_database_accepts_the_first_lease_after_a_gap() {
 
 fn repeat_after_recall(confirm: bool) {
     let t = queued();
-    let receipt = send(&t, &original()).unwrap();
+    let receipt = send(&t, &original(1)).unwrap();
     let fetched = t.relay.fetch(&t.grok).unwrap();
     if confirm {
         t.relay
@@ -454,7 +454,7 @@ fn repeat_after_recall(confirm: bool) {
     }
     t.advance(601);
     assert_eq!(
-        send(&t, &original()).expect("a question Grok already had keeps its receipt"),
+        send(&t, &original(1)).expect("a question Grok already had keeps its receipt"),
         receipt
     );
 }
