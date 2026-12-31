@@ -45,8 +45,32 @@ host=${1:?supply public name}
 [[ $host =~ ^[a-z0-9][a-z0-9.-]+$ ]] || exit 2
 dir=$(mktemp -d)
 trap 'rm -r "$dir"' EXIT
-nmap -sT -Pn -n -p- --open "$host" > "$dir/scan"
-awk '/^[0-9]+\/tcp/ {print $1, $2}' "$dir/scan" | diff - <(printf '22/tcp open\n443/tcp open\n')
+scan() {
+    local rc=0
+    nmap -sT -Pn -n -p- --open "$@" > "$dir/scan" 2> "$dir/error" || rc=$?
+    if [[ $1 == -6 ]] && grep -Eiq 'no route|network is unreachable|failed to determine route' "$dir/error" "$dir/scan"; then
+        echo "This computer has no IPv6 route to $host." >&2
+        exit 3
+    fi
+    cat "$dir/error" >&2
+    test "$rc" = 0
+    awk '/^[0-9]+\/tcp/ {print $1, $2}' "$dir/scan" | diff - <(printf '22/tcp open\n443/tcp open\n')
+}
+scan "$host"
+# Ask for AAAA even on a computer without a configured IPv6 interface.
+if command -v getent >/dev/null; then
+    # Linux's hosts database tries IPv6 first and also sees local names.
+    getent hosts "$host" > "$dir/addresses"
+else
+    dig +short AAAA "$host" > "$dir/addresses"
+fi
+message="Public checks passed. No IPv6 address is published."
+while read -r address _; do
+    if [[ $address == *:* ]]; then
+        scan -6 "$address"
+        message="Public checks passed."
+    fi
+done < "$dir/addresses"
 if curl -q --noproxy '*' -s --max-time 5 "http://$host/" -o /dev/null; then exit 1; fi
 probe() {
     local path=$1 expected=$2 status
@@ -67,4 +91,4 @@ probe mcp 401 -H 'Accept: application/json, text/event-stream' -H 'Content-Type:
     -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"sample","version":"1"}}}'
 head -c 32769 /dev/zero > "$dir/large"
 probe mcp 413 --data-binary "@$dir/large"
-echo "Public checks passed."
+echo "$message"

@@ -2,6 +2,7 @@
 # The remote command reads a Bash program on stdin and returns a tar stream.
 set -euo pipefail
 out=${1:?supply an output directory}
+if [[ $out != /* ]]; then out=$PWD/$out; fi
 cd "$(dirname "$0")/../.."
 commit=$(git rev-parse --verify HEAD)
 tmp=$(mktemp -d)

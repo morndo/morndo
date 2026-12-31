@@ -2,6 +2,7 @@ name: Relay machine
 on:
   pull_request:
     paths:
+      - '.github/workflows/relay-machine.yml'
       - 'deploy/relay/**'
       - 'test/relay-machine/**'
       - 'test/relay-e2e/**'
@@ -16,8 +17,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Install verification tools from Ubuntu and Caddy stable
+        run: |
+          repo=https://dl.cloudsmith.io/public/caddy/stable
+          pinned=65760C51EDEA2017CEA2CA15155B6D79CA56EA34
+          curl -fsSL "$repo/gpg.key" -o "$RUNNER_TEMP/caddy.asc"
+          primary=$(gpg --batch --show-keys --with-colons "$RUNNER_TEMP/caddy.asc" |
+            awk -F: '$1=="pub" {key=1} $1=="fpr" && key {print $10; key=0}')
+          test "$primary" = "$pinned"
+          ring=/usr/share/keyrings/caddy-stable.gpg
+          gpg --dearmor < "$RUNNER_TEMP/caddy.asc" | sudo tee "$ring" >/dev/null
+          echo "deb [signed-by=$ring] $repo/deb/debian any-version main" | sudo tee /etc/apt/sources.list.d/caddy-stable.list
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends caddy nftables shellcheck
+      - name: Check the unit, firewall, front and scripts
+        run: sudo bash test/relay-machine/verify.sh
       - run: |
-          shellcheck deploy/relay/*.sh test/relay-machine/*.sh
           bash test/relay-machine/install.sh
           python3 test/relay-machine/check.py
           bash test/relay-machine/package.sh

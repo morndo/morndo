@@ -68,8 +68,9 @@ bash "$KIT/check.sh" "$RELAY"
 ```
 
 The inside check uses sudo. The outside check uses ordinary certificate
-verification and scans all TCP ports on the address nmap selects. Check
-both address families from a second network if both are published.
+verification and scans TCP ports on IPv4 and each published IPv6
+address. Exit 3 means the checking computer has no IPv6 route to the
+server. Repeat the check from a network with IPv6 before relying on it.
 Wait for DNS and the first certificate before checking. Caddy uses the
 TLS challenge on TCP 443. Port 80 stays closed. If provisioning is cut
 short, repeat the install command. A matching install keeps the running
@@ -149,11 +150,14 @@ burst allowance even with the test clock advancing by hours in seconds.
 The rate of 20 per second applies once that burst is spent. The rig
 prints these counts again on each run.
 
-DNS uses TCP and
-UDP 53. Ubuntu uses TCP 4460 for NTS key exchange and UDP 123 for
+DNS uses TCP and UDP 53. Ubuntu uses TCP 4460 for NTS key exchange and UDP 123 for
 time. Chrony has no fallback if key exchange is blocked. Both firewalls
 allow those ports. The inside check requires a synchronised clock before
-you issue a lease. DHCP renewals use UDP 68 to 67 and 546 to 547 with
+you issue a lease.
+
+[The provider firewall](https://docs.hetzner.com/cloud/firewalls/faq/) never filters DHCP, neighbour discovery or its own name servers, so only `nftables.conf` needs rules for those exchanges.
+
+DHCP renewals use UDP 68 to 67 and 546 to 547 with
 the reverse pair for replies. Certificate and package downloads use
 TCP 80 and 443. These rules restrict ports. They cannot identify a
 repository by name. IPv6 neighbour discovery and control errors keep
@@ -166,17 +170,25 @@ Leave the image, the live database and its side files together. Never
 replace them with a snapshot. A separate mount check prevents startup
 on an empty directory when the volume fails.
 
-For an upgrade, repeat the build, install and two checks. For one step
-back, first confirm the previous release can read the current schema.
-Run the following outside a talk. Only the executable moves. The same
-live file, WAL and stop counter stay in use. If the schema has changed
-incompatibly, fix forward.
+For an upgrade, repeat the build, install and two checks.
+
+### Before `back`
+
+There is no command to prove the previous release can read the live
+database. Use `back` only if the release notes list no database change.
+Run it outside a talk. Only the executable moves. The live file, WAL
+and stop counter stay together.
 
 ```sh
 bash "$KIT/owner.sh" "$RELAY" back
 bash "$KIT/owner.sh" "$RELAY" check
 bash "$KIT/check.sh" "$RELAY"
 ```
+
+If the database changed, press **Stop** at the hub and confirm the stop.
+Stop the service and put the entire live folder aside with its side files.
+Install the previous release with an empty database and issue new agent
+keys. Never restore an older copy of the database.
 
 ## Hand back
 

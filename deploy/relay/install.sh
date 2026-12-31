@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+caller=$PWD
 cd "$(dirname "$0")"
 case ${1:-} in
     --stage)
         root=${2:?}
         bundle=${3:?}
         host=${4:?}
+        if [[ $root != /* ]]; then root=$caller/$root; fi
+        if [[ $bundle != /* ]]; then bundle=$caller/$bundle; fi
         test -d "$root"
-        test "$root" != /
+        test "$(cd "$root" && pwd -P)" != /
         ;;
     --apply)
         test "$EUID" = 0
@@ -22,8 +25,12 @@ case ${1:-} in
         # The owner sends only the two public verification keys.
         stage=$(mktemp -d)
         trap 'rm -r "$stage"' EXIT
-        cp -- Caddyfile morndo-relay.service caddy.conf nftables.conf install.sh check.sh console.sh "$2/morndo-relay" "$2/SHA256SUMS" "$stage/"
-        grep -E '^(work|stop)_key = "[a-zA-Z0-9_-]{43}"$' "$3" > "$stage/public.toml"
+        bundle=${2:?supply build directory}
+        public=${3:?supply public settings}
+        if [[ $bundle != /* ]]; then bundle=$caller/$bundle; fi
+        if [[ $public != /* ]]; then public=$caller/$public; fi
+        cp -- Caddyfile morndo-relay.service caddy.conf nftables.conf install.sh check.sh console.sh "$bundle/morndo-relay" "$bundle/SHA256SUMS" "$stage/"
+        grep -E '^(work|stop)_key = "[a-zA-Z0-9_-]{43}"$' "$public" > "$stage/public.toml"
         test "$(wc -l < "$stage/public.toml")" -eq 2
         # shellcheck disable=SC2029
         COPYFILE_DISABLE=1 tar -C "$stage" -cf - . | ssh "operator@$host" \
