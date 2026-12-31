@@ -47,3 +47,19 @@ cp /bin/false "$d/morndo-relay"
 "${install[@]}"
 cmp /bin/true "$root/usr/local/bin/morndo-relay.previous"
 cmp /bin/false "$root/usr/local/bin/morndo-relay"
+
+# Exercise the Mac entry point with both input paths relative to the checkout.
+input=$(mktemp -d ./install.XXXXXXXX)
+trap 'rm -r "$d" "$input"' EXIT
+cp "$d/morndo-relay" "$d/SHA256SUMS" "$input/"
+printf '%s_key = "%043d"\n' work 1 stop 2 > "$input/public.toml"
+cat > "$d/ssh" <<'STUB'
+#!/bin/sh
+tar xf - -C "$DEST"
+STUB
+chmod +x "$d/ssh"
+mkdir "$d/bundle"
+DEST="$d/bundle" PATH="$d:$PATH" bash deploy/relay/install.sh relay.example.invalid "$input" "$input/public.toml"
+cmp "$input/public.toml" "$d/bundle/public.toml"
+cmp "$input/morndo-relay" "$d/bundle/morndo-relay"
+echo 'Installer received both caller files.'

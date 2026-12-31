@@ -15,7 +15,12 @@ shasum -a 256 morndo-relay > SHA256SUMS
 if [[ $MODE == missing ]]; then
     tar cf - morndo-relay SHA256SUMS
 else
-    { echo "stale attempt"; cat SHA256SUMS; } > BUILT
+    if [[ $MODE == fresh ]]; then
+        awk '/^bash deploy\/relay\/build.sh / {print $3, $4}' script > BUILT
+    else
+        echo "stale attempt" > BUILT
+    fi
+    cat SHA256SUMS >> BUILT
     tar cf - morndo-relay SHA256SUMS BUILT
 fi
 exit 0
@@ -29,3 +34,17 @@ for MODE in missing stale; do
 done
 grep -q BUILD_WITH deploy/relay/package.sh
 if grep -Eq 'sleep 60|[.]nvm' deploy/relay/package.sh; then exit 1; fi
+
+relative=$(mktemp -d ./package.XXXXXXXX)
+trap 'rm -r "$d" "$relative"' EXIT
+MODE=fresh bash deploy/relay/package.sh "$relative/release"
+cmp "$relative/release/morndo-relay" "$d/morndo-relay"
+echo 'Release in caller directory.'
+
+# The same relative spelling from another directory must stay there.
+kit=$PWD/deploy/relay
+(
+    cd "$relative"
+    MODE=fresh bash "$kit/package.sh" "$relative/nested"
+    cmp "$relative/nested/morndo-relay" "$d/morndo-relay"
+)

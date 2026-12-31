@@ -1,4 +1,4 @@
-"""Run the actual TLS checks on loopback. Simulate only the external port scan."""
+"""Use real TLS on loopback and simulate DNS and the public port scan."""
 import http.server
 import os
 import pathlib
@@ -58,7 +58,22 @@ with tempfile.TemporaryDirectory() as tmp:
         server.socket = context.wrap_socket(server.socket, server_side=True)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         for name, body in {
+            "dig": """
+[ "$FAULT" = no-aaaa ] || echo 2001:db8::8
+""",
+            "getent": """
+[ "$FAULT" = no-aaaa ] || echo '2001:db8::8 relay.example.invalid'
+echo '192.0.2.8 relay.example.invalid'
+""",
             "nmap": """
+case " $* " in
+    *" -6 "*)
+        echo v6 >> "$SCANS"
+        if [ "$FAULT" = no-route ]; then echo "Failed to determine route to 2001:db8::8" >&2; exit 1; fi
+        if [ "$FAULT" = extra-v6 ]; then echo '8765/tcp open relay'; fi
+        ;;
+    *) echo v4 >> "$SCANS";;
+esac
 [ "$FAULT" = ssh ] || echo '22/tcp open ssh'
 [ "$FAULT" = tls-port ] || echo '443/tcp open https'
 if [ "$FAULT" = extra ]; then echo '8765/tcp open relay'; fi
@@ -75,8 +90,25 @@ exec "{shutil.which("curl")}" "$@" --connect-to relay.example.invalid:443:127.0.
             tool = folder / name
             tool.write_text("#!/bin/bash\n" + body)
             tool.chmod(0o700)
-        for fault in "good dns certificate tls-port ssh extra http auth size unknown body version legacy host /MCP /%2Fmcp //mcp /mcp/ /%6dcp".split():
+        failures = []
+        scans = folder / "scans"
+        for fault in "good extra-v6 no-route no-aaaa dns certificate tls-port ssh extra http auth size unknown body version legacy host /MCP /%2Fmcp //mcp /mcp/ /%6dcp".split():
+            scans.write_text("")
             result = subprocess.run(["bash", deploy / "check.sh", "relay.example.invalid"],
-                                    env=dict(os.environ, PATH=tmp + ":" + os.environ["PATH"], FAULT=fault))
-            assert (result.returncode == 0) == (fault == "good"), fault
+                                    capture_output=True, text=True, env=dict(os.environ, SCANS=str(scans), PATH=tmp + ":" + os.environ["PATH"], FAULT=fault))
+            passed = "Public checks passed."
+            if fault == "no-route":
+                ok = (result.returncode == 3 and passed not in result.stdout and
+                      "no IPv6 route" in result.stderr and len(result.stderr.splitlines()) == 1)
+            elif fault in ("good", "no-aaaa"):
+                ipv4 = fault == "no-aaaa"
+                expected = passed + (" No IPv6 address is published." if ipv4 else "")
+                ok = (result.returncode == 0 and result.stdout.strip() == expected and
+                      scans.read_text().splitlines() == (["v4"] if ipv4 else ["v4", "v6"]))
+            else:
+                ok = result.returncode not in (0, 3) and passed not in result.stdout
+            if not ok:
+                failures.append((fault, result.returncode, result.stdout.strip(), scans.read_text().splitlines()))
         server.shutdown()
+        assert not failures, failures
+        print("Public checks and fault cases passed.")
