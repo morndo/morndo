@@ -29,6 +29,7 @@ export type Control = {
   since: number;
   by: string;
   last: number;
+  readIssued: number;
   lease: number;
   renew: number;
   granted: number;
@@ -54,6 +55,7 @@ export function initial(): Control {
     since: 0,
     by: "",
     last: 0,
+    readIssued: 0,
     lease: 0,
     renew: 0,
     granted: 0,
@@ -179,10 +181,6 @@ function observeRecall(h: Home, recall: number, reason: RecallReason) {
   recallQuestions(h, reason, true);
 }
 function acknowledgeSend(q: Pending) {
-  if (q.reason === "expired" && !q.recallReason) {
-    q.state = "approved";
-    delete q.reason;
-  }
   if (q.state === "approved") q.resend = false;
 }
 function decodeRow(h: Home, r: Row, now: number) {
@@ -367,9 +365,13 @@ export class Relay {
       }
       for (const t of h.talks.values()) {
         const q = t.pending;
+        // A signed send may have reached Relay before its message row reaches us.
+        // A read issued past the clock tolerance can rule out a late receipt.
+        const expired = q && q.until < now && !sent(t, q) &&
+          (q.state !== "approved" || c.readIssued > q.until + 30);
         // A refusal from an earlier build may still carry the whole form.
         if (q?.reason === refusal.reason) omit(t, t.report?.time ?? now);
-        else if (q && (t.closed || (q.until < now && !sent(t, q))) && q.state !== "dropped" && !questionReachedGrok(t)) {
+        else if (q && (t.closed || expired) && q.state !== "dropped" && !questionReachedGrok(t)) {
           q.state = "dropped";
           q.reason = t.closed ? "closed" : "expired";
           delete q.approval;
@@ -400,6 +402,7 @@ export class Relay {
         talks: [...talks.values()].reverse().map((t) => {
           const { pending, ...rest } = t;
           const reached = questionReachedGrok(t);
+          const wasSent = !!pending && sent(t, pending);
           return {
             ...rest,
             ...(t.omitted ? { omitted: { ...t.omitted, message: omission } } : {}),
@@ -414,7 +417,8 @@ export class Relay {
                     until: pending.until,
                     reason: pending.reason,
                     recallReason: pending.recallReason,
-                    sent: sent(t, pending),
+                    sent: wasSent,
+                    checkingReceipt: pending.state === "approved" && !wasSent && now > pending.until,
                     stop: pending.stop,
                     recall: c.recall,
                     review: pending.review ?? 0,
@@ -642,7 +646,8 @@ export class Relay {
       this.first = false;
     }
     if (saved.probe) return this.lease(saved);
-    const data = await this.post("read", { after: saved.cursor, issued: this.now(), nonce: this.nonce() });
+    const issued = this.now();
+    const data = await this.post("read", { after: saved.cursor, issued, nonce: this.nonce() });
     if (this.held()) return;
     check(Object.hasOwn(data, "after_mark"));
     if (data.after_mark !== null) {
@@ -747,6 +752,7 @@ export class Relay {
         c.renew = 0;
       }
       c.last = more ? 0 : now;
+      if (!more) c.readIssued = issued;
       if (fresh(c, now) && (c.gap !== "none" || now >= c.renew)) return c;
     });
     if (renew && !this.held()) await this.lease(renew);

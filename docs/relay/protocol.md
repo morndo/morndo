@@ -150,7 +150,7 @@ The first lease and the first lease after a stop and local start need
 no timed gap recall.
 
 A lease includes `recall`, the counter learned from the last complete
-read, and `gap`, which is `none`, `gap` (lost lease replies), or `drop`
+read, and `gap`, which is `none`, `gap` (elapsed time since a confirmed lease), or `drop`
 (an owner dropped a question that may still be at Relay). If a request
 names Relay's current counter, Relay recalls approvals with the requested
 reason. A newer counter already fulfills the request. When only Relay's
@@ -180,11 +180,13 @@ and records an `old_state` closure above that cursor. The stored stop
 number stays the same.
 
 Before using any part of a read response, compare its `after_mark` with
-the saved mark of the cursor sent as `after`. If it matches, use the
-page and advance to its last row and mark. Keep the saved cursor on an
-empty page. If `after_mark` differs or is null, discard the response and
-lease with the saved cursor and mark. For a valid lease within the gap
-limit, Relay answers `old_state`, closes, and revokes both keys.
+the saved mark of the cursor sent as `after` and check its recall counter.
+If the mark matches and the counter is at least the saved counter, use
+the page and advance to its last row and mark. Keep the saved cursor on
+an empty page. If the mark differs, is null, or the counter went
+backwards, discard the response and lease with the saved cursor, mark
+and recall counter. For a valid lease within the gap limit, Relay
+answers `old_state`, closes, and revokes both keys.
 
 After the `old_state` response, read from the saved cursor to learn
 Relay's current stop number. Send a signed stop above both that number

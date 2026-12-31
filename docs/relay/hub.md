@@ -100,6 +100,9 @@ page shows that Grok had already fetched the question.
 
 The owner may send or drop the same question. An accepted question stays
 “Sent” after `question_until` while Relay still offers it for lending.
+If the deadline passes before the hub sees an approved question's
+receipt, it checks whether Relay accepted the send. A complete read
+issued after the deadline plus 30 seconds can rule out acceptance.
 The hub expires a recalled question after the original deadline and
 explains that the time to tap has passed. A stop still ends the question
 permanently. A new approval uses the same question from the original

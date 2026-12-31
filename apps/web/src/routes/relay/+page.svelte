@@ -8,7 +8,7 @@
   type Pending = {
     text: string; hash: string; post: number; stop: number; until: number; recall: number; review: number;
     state: "waiting" | "approved" | "dropped"; reason?: string; checking?: boolean;
-    sent?: boolean; recallReason?: "gap" | "restart" | "drop";
+    sent?: boolean; checkingReceipt?: boolean; recallReason?: "gap" | "restart" | "drop";
   };
   const omittedMessage = "One question was left out: it seemed to ask Grok to buy, book, order or pay.";
   type Talk = {
@@ -208,7 +208,11 @@
         {/if}
         {#if q.state !== "dropped" && v.running && !v.old && !v.recover && q.stop === v.stop && v.current === t.talk}
           {#if q.state === "waiting" && !q.checking}<p>Send by {time(q.until)} Berlin time</p>{/if}
-          {#if q.state === "approved" && !q.sent && !q.checking}<p>Approved until {time(q.until)}.</p>{/if}
+          {#if q.checkingReceipt}
+            <p>Checking whether Relay accepted this question.</p>
+          {:else if q.state === "approved" && !q.sent && !q.checking}
+            <p>Approved until {time(q.until)}.</p>
+          {/if}
           <div class="actions">
             {#if q.state === "waiting" && !q.checking}
               <button type="button" class="btn" disabled={busy || stopping || failed || !v.reachable || v.gap} onclick={()=>decide(t.talk,q,"send")}>Send</button>
