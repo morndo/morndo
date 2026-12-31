@@ -1,14 +1,18 @@
 import SwiftUI
 
 @MainActor @Observable
-final class PhoneManager {
+final class PhoneChat {
     let chat: ChatModel
     private let hub: any Hub
     private let draftFile: PhoneDraftFile?
+    private let page: Page
+    var isAgent: Bool { if case .lane = page { true } else { false } }
+    private(set) var posting = false
+    private var agentWindow = false
     @ObservationIgnored private var pendingSave: Task<Void, Never>?
     private(set) var draftWarning: String?
     private var visible = false
-    private var stale: FeedRouter.Views = [.manager, .thread]
+    private var stale: FeedRouter.Views = []
     private var reading = false
     private var reference: Cockpit.ManagerRef?
     private var resolved = false
@@ -29,7 +33,13 @@ final class PhoneManager {
         didSet { chat.setNearBottom(atBottom) }
     }
     var followNewest: Bool { chat.shouldFollowNewest(nearBottom: atBottom) }
-    var canWrite: Bool { reference?.kind == .window }
+    var canWrite: Bool { isAgent ? agentWindow : reference?.kind == .window }
+    var messages: [Cockpit.Message] {
+        guard isAgent, let failed = chat.failedReceipt, !chat.messages.contains(where: { $0.id == failed.id }) else {
+            return chat.messages
+        }
+        return chat.messages + [failed]
+    }
     var records: [String] { Self.records(in: view) }
 
     static func records(in view: Cockpit.ManagerView?) -> [String] {
@@ -45,7 +55,8 @@ final class PhoneManager {
         }
     }
 
-    init(hub: any Hub, draftFile: PhoneDraftFile? = nil) {
+    init(hub: any Hub, draftFile: PhoneDraftFile? = nil, page: Page = .manager) {
+        self.page = page
         self.draftFile = draftFile
         self.hub = hub
         chat = ChatModel(hub: hub, offersEngines: false, reloadAfterSend: false)
@@ -56,7 +67,7 @@ final class PhoneManager {
         set {
             chat.draft = newValue
             guard draftFile != nil else { return }
-            if newValue.isEmpty {
+            if newValue.isEmpty || isAgent {
                 saveDraft()
             } else {
                 pendingSave?.cancel()
@@ -94,28 +105,43 @@ final class PhoneManager {
         view = nil
         failure = nil
         if canWrite {
-            chat.open(.manager)
+            open()
             stale = [.manager, .thread]
-            if let draftFile, chat.draft.isEmpty {
-                do {
-                    chat.draft = try draftFile.read()
-                } catch {
-                    draftWarning = "The saved draft could not be opened."
-                }
-            }
-            atBottom = true
         }
     }
 
-    func setVisible(_ value: Bool) async {
+    private func open() {
+        chat.open(page)
+        if let draftFile, chat.draft.isEmpty {
+            do {
+                chat.draft = try draftFile.read()
+            } catch {
+                draftWarning = "The saved draft could not be opened."
+            }
+        }
+        atBottom = true
+    }
+
+    func allowAgentWriting(_ enabled: Bool) {
+        guard agentWindow != enabled else { return }
+        agentWindow = enabled
+        if enabled && chat.place == nil { open() }
+    }
+
+    func updateVisibility(_ value: Bool) {
         visible = value
-        if visible { await refresh([]) }
+        if !value { flushDraft() }
+    }
+
+    func setVisible(_ value: Bool) async {
+        updateVisibility(value)
+        if value { await refresh([]) }
     }
 
     // Consume a dirty bit only when its read starts. A feed event that
     // arrives during the read then requests one further pass.
     func refresh(_ views: FeedRouter.Views) async {
-        stale.formUnion(views.intersection([.manager, .thread]))
+        stale.formUnion(views.intersection(isAgent ? .thread : [.manager, .thread]))
         guard visible, canWrite, !reading else { return }
         reading = true
         defer { reading = false }
@@ -150,30 +176,39 @@ final class PhoneManager {
         focusRequest += 1
     }
 
-    func send() async -> Bool {
-        guard canWrite, !chat.sending else { return false }
-        if let failedDraft = chat.failedReceipt,
-           failedDraft.text == chat.draft.trimmingCharacters(in: .whitespacesAndNewlines) {
-            return await retry(failedDraft)
+    func send(from source: Page? = nil) async -> Bool {
+        guard canWrite, !posting else { return false }
+        let lastOwn = isAgent ? chat.messages.last { $0.author.kind == .person } : nil
+        let attempted = chat.failedReceipt ?? lastOwn
+        if let attempted, attempted.delivery?.state == "failed",
+           attempted.text == chat.draft.trimmingCharacters(in: .whitespacesAndNewlines) {
+            return await retry(attempted, from: source)
         }
-        let accepted = await chat.sendReporting(keepFailedDraft: true)
+        posting = true
+        defer { posting = false }
+        let accepted = await chat.sendReporting(keepFailedDraft: true, source: source?.chatPlace.page)
         if accepted {
             saveDraft()
             atBottom = true
         } else {
             flushDraft()
         }
-        if accepted || chat.failedReceipt != nil { await refresh(.thread) }
+        if accepted || chat.failedReceipt != nil || needsNewRead {
+            await refresh(.thread)
+        }
         return accepted
     }
 
     @discardableResult
-    func retry(_ row: Cockpit.Message) async -> Bool {
-        guard canWrite, !chat.sending else { return false }
+    func retry(_ row: Cockpit.Message, from source: Page? = nil) async -> Bool {
+        guard canWrite, !posting else { return false }
+        posting = true
+        defer { posting = false }
         let before = chat.draft
-        let matchesDraft = chat.failedReceipt?.id == row.id
-        let accepted = await chat.retryReporting(row)
+        let matchesDraft = isAgent || chat.failedReceipt?.id == row.id
+        let accepted = await chat.retryReporting(row, source: source?.chatPlace.page, deferRefusalRead: isAgent)
         guard accepted else {
+            if isAgent { await refresh(.thread) }
             flushDraft()
             return false
         }
@@ -182,6 +217,14 @@ final class PhoneManager {
         }
         await refresh(.thread)
         return true
+    }
+
+    private var needsNewRead: Bool {
+        isAgent && chat.actionFailure == "This agent has started a new conversation. Read it before you send."
+    }
+
+    static func retryTitle(for row: Cockpit.Message) -> String? {
+        row.delivery?.state == "failed" ? "Try again" : nil
     }
 
     static func delivery(_ state: String) -> String {
@@ -197,3 +240,6 @@ final class PhoneManager {
         PhoneDecisionMarkdown(source: text)
     }
 }
+
+// The Brief and the Manager tab share this one conversation.
+typealias PhoneManager = PhoneChat

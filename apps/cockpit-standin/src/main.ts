@@ -15,7 +15,7 @@ import { relaySessions } from "./session-relay.ts";
 import { SESSION_REQUEST_LIMIT } from "./session-rpc.ts";
 import { Uploads } from "./uploads.ts";
 import { BASE, definitionFor, matchRoute, missing, Problem } from "./protocol.ts";
-import { DEMO_AT, World, type Module } from "./world.ts";
+import { DEMO_AT, World, type Module, type PhoneAgentSeed } from "./world.ts";
 
 const MAX_BODY = 1024 * 1024;
 
@@ -120,6 +120,7 @@ export async function start(
     projectSidebar?: (view: SidebarView) => SidebarView;
     projectManager?: (view: ManagerView) => ManagerView;
     seedManager?: (view: ThreadView) => ThreadView;
+    phoneAgents?: readonly PhoneAgentSeed[];
     projectUsage?: (view: UsageView) => UsageView;
     projectWorkspace?: (view: WorkspaceView) => WorkspaceView;
   },
@@ -140,7 +141,7 @@ export async function start(
     if (!world) {
       const at = now();
       const initialAt = Date.parse(at) < Date.parse(DEMO_AT) ? at : DEMO_AT;
-      world = new World(active, origin, host ? () => `new-${randomUUID()}` : undefined, initialAt, options?.seedDecision, options?.seedManager);
+      world = new World(active, origin, host ? () => `new-${randomUUID()}` : undefined, initialAt, options?.seedDecision, options?.seedManager, options?.phoneAgents);
       worlds.set(active, world);
     }
     world.setMacTrusted(macTrusted);

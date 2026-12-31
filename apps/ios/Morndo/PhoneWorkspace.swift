@@ -7,6 +7,11 @@ final class PhoneWorkspace {
     let sidebar: SidebarModel
     let manager: PhoneManager
     let usage: UsageModel
+    private let draftFile: PhoneDraftFile?
+    private(set) var currentAgent: PhoneAgent?
+    private(set) var currentAgentRow: PhoneAgents.Row?
+    private var agentAtFront = false
+    private var managerAtFront = false
     private(set) var office: Cockpit.WorkspaceView?
     var officeZone: TimeZone {
         TimeZone(identifier: office?.timezone ?? "") ?? .current
@@ -89,6 +94,7 @@ final class PhoneWorkspace {
 
     init(hub: any Hub, draftFile: PhoneDraftFile? = nil) {
         self.hub = hub
+        self.draftFile = draftFile
         brief = BriefModel(hub: hub)
         sidebar = SidebarModel(hub: hub)
         manager = PhoneManager(hub: hub, draftFile: draftFile)
@@ -99,10 +105,12 @@ final class PhoneWorkspace {
         switch phase {
         case .inactive:
             manager.flushDraft()
+            currentAgent?.conversation.flushDraft()
         case .background:
             pause()
         case .active where needsForegroundRead:
             needsForegroundRead = false
+            updateChatVisibility()
             let (signals, continuation) = AsyncStream<FeedSignal>.makeStream()
             feed = hub.subscribe { signal in continuation.yield(signal) }
             feedTask = Task { [weak self] in
@@ -116,14 +124,16 @@ final class PhoneWorkspace {
             if !needsForegroundRead, hasConnected, connection == .connected, !failedReads.isEmpty {
                 await refresh(failedReads)
             }
+        case .active:
+            await currentAgent?.refresh()
         default:
             break
         }
     }
 
     func pause() {
-        manager.flushDraft()
         needsForegroundRead = true
+        updateChatVisibility()
         feedTask?.cancel()
         feedTask = nil
         feed?.cancel()
@@ -136,8 +146,11 @@ final class PhoneWorkspace {
         switch signal {
         case .frame(let frame):
             var views = FeedRouter.affected(by: frame)
-            if case .event(let event) = frame, !PhoneManager.readsChat(event.body) {
-                views.remove(.thread)
+            if case .event(let event) = frame {
+                if !PhoneManager.readsChat(event.body) { views.remove(.thread) }
+                await currentAgent?.receive(event.body)
+            } else {
+                await currentAgent?.refresh()
             }
             await refresh(views)
         case .unreadable:
@@ -158,7 +171,35 @@ final class PhoneWorkspace {
         }
     }
 
-    func refresh() async { await refresh(.all) }
+    func refresh() async {
+        async let agent: Void? = currentAgent?.refresh()
+        await refresh(.all)
+        await agent
+    }
+
+    func openAgent(_ row: PhoneAgents.Row) {
+        currentAgent?.updateVisibility(false)
+        currentAgentRow = row
+        currentAgent = PhoneAgent(hub: hub, id: row.lane.id, draftFile: draftFile)
+    }
+
+    func showChats(agent: Cockpit.LaneId?, manager: Bool) {
+        let showsAgent = agent != nil && agent == currentAgent?.id
+        let showsManager = manager || (showsAgent && currentAgent?.showsManager == true)
+        let openedAgent = showsAgent && !agentAtFront
+        let openedManager = showsManager && !managerAtFront
+        agentAtFront = showsAgent
+        managerAtFront = showsManager
+        updateChatVisibility()
+        guard !needsForegroundRead else { return }
+        if openedAgent, let currentAgent { Task { await currentAgent.refresh() } }
+        if openedManager { Task { await self.manager.refresh([]) } }
+    }
+
+    private func updateChatVisibility() {
+        manager.updateVisibility(managerAtFront && !needsForegroundRead)
+        currentAgent?.updateVisibility(agentAtFront && !needsForegroundRead)
+    }
 
     private func refresh(_ views: FeedRouter.Views) async {
         let affected = views.intersection([.brief, .decision, .sidebar, .usage, .workspace, .manager, .thread])
@@ -188,6 +229,10 @@ final class PhoneWorkspace {
         if batch.contains(.sidebar) {
             await sidebar.load()
             if let sidebar = sidebar.view {
+                if self.sidebar.readFailure == nil {
+                    let ids = sidebar.groups.flatMap(\.lanes).map(\.id) + sidebar.managerLanes.map(\.id)
+                    try? draftFile?.reconcileAgents(Set(ids + [sidebar.manager?.laneId].compactMap { $0 }), now: .now)
+                }
                 let wasWindow = manager.canWrite
                 manager.adopt(sidebar.manager)
                 if !wasWindow && manager.canWrite { reads.formUnion([.manager, .thread]) }

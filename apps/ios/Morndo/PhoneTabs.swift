@@ -14,8 +14,24 @@ struct PhoneTabs {
         }
     }
 
+    enum Route: Hashable, ExpressibleByStringLiteral {
+        case decision(Cockpit.DecisionId)
+        case agent(Cockpit.LaneId)
+
+        init(stringLiteral value: String) { self = .decision(.init(value)) }
+
+        var agent: Cockpit.LaneId? {
+            if case .agent(let id) = self { return id }
+            return nil
+        }
+    }
+
+    mutating func open(_ row: PhoneAgents.Row) {
+        path.append(.agent(row.lane.id))
+    }
+
     var selected: Tab = .brief
-    var path: [Cockpit.DecisionId] = []
+    var path: [Route] = []
     private(set) var topRequest = 0
     var barVisible: Bool { path.isEmpty }
     var showsManager: Bool { selected == .manager && path.isEmpty }
@@ -65,10 +81,11 @@ struct PhoneHome: View {
                 })
                 .background(PhoneColor.background.ignoresSafeArea())
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if tabs.barVisible {
+                    // Preserve the roster's viewport while its page covers the tab bar.
+                    if tabs.barVisible || tabs.selected == .agents {
                         VStack(spacing: 10) {
                             if workspace.manager.canWrite && (tabs.selected == .brief || tabs.selected == .manager) {
-                                PhoneComposer(manager: workspace.manager, focused: $writing, capture: session.captureScreen) {
+                                PhoneComposer(conversation: workspace.manager, focused: $writing, capture: session.captureScreen) {
                                     tabs.selected = .manager
                                 }
                             }
@@ -84,29 +101,40 @@ struct PhoneHome: View {
                             .ignoresSafeArea(edges: .bottom)
                             .allowsHitTesting(false)
                         }
+                        .opacity(tabs.barVisible ? 1 : 0)
+                        .accessibilityHidden(!tabs.barVisible)
+                        .allowsHitTesting(tabs.barVisible)
                     }
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: Cockpit.DecisionId.self) { id in
-                PhoneDecision(workspace: workspace, id: id, captureScreen: session.captureScreen,
-                              origin: tabs.selected.rawValue)
+            .navigationDestination(for: PhoneTabs.Route.self) { route in
+                switch route {
+                case .decision(let id):
+                    PhoneDecision(workspace: workspace, id: id, captureScreen: session.captureScreen,
+                                  origin: tabs.selected.rawValue)
+                case .agent(let id):
+                    if let agent = workspace.currentAgent, agent.id == id {
+                        PhoneAgentPage(workspace: workspace, agent: agent, capture: session.captureScreen) {
+                            tabs.path.append(.decision($0))
+                        }
+                    }
+                }
             }
         }
         .tint(PhoneColor.white)
         .transaction { transaction in
             if reduceMotion { transaction.animation = nil }
         }
-        .onChange(of: tabs.showsManager, initial: true) {
-            let visible = tabs.showsManager
-            Task { await workspace.manager.setVisible(visible) }
-        }
+        .onChange(of: tabs.showsManager, initial: true) { showChats() }
+        .onChange(of: workspace.currentAgent?.showsManager) { showChats() }
         .onChange(of: workspace.manager.canWrite) {
             if !workspace.manager.canWrite { writing = false }
         }
         .onChange(of: tabs.path) { _, path in
-            if path.isEmpty { workspace.closeDecision() }
-            else if tabs.selected == .brief { workspace.leaveBrief() }
+            showChats()
+            if !path.contains(where: { if case .decision = $0 { true } else { false } }) { workspace.closeDecision() }
+            if !path.isEmpty && tabs.selected == .brief { workspace.leaveBrief() }
         }
         .onChange(of: tabs.selected) { old, _ in
             if old == .brief { workspace.leaveBrief() }
@@ -115,11 +143,15 @@ struct PhoneHome: View {
             guard tabs.path.isEmpty else { return }
             switch session.captureScreen {
             case 15, 25, 35: tabs.selected = .manager
-            case 16, 26: tabs.selected = .agents
+            case 16, 26, 17, 27, 37, 47, 57: tabs.selected = .agents
             case 18, 28: tabs.selected = .usage
             default: break
             }
         }
+    }
+
+    private func showChats() {
+        workspace.showChats(agent: tabs.path.last?.agent, manager: tabs.showsManager)
     }
 
     private func button(_ tab: PhoneTabs.Tab) -> some View {
@@ -203,7 +235,7 @@ struct PhonePage: View {
                         TimelineView(.everyMinute) { tick in
                             let now = workspace.brief.hubTime(at: tick.date) ?? tick.date
                             PhoneAgents(view: roster, decisions: workspace.decisionRows, zone: workspace.officeZone, now: now) {
-                                tabs.path.append($0)
+                                openAgent($0)
                             }
                         }
                     } else if page == .usage, let usage = workspace.usage.view {
@@ -221,6 +253,28 @@ struct PhonePage: View {
             .refreshable { await workspace.refresh() }
         }
         .foregroundStyle(PhoneColor.text)
+        .task(id: captureAgent?.lane.id) {
+            if let captureAgent { openAgent(captureAgent) }
+        }
+    }
+
+    private var captureAgent: PhoneAgents.Row? {
+        guard page == .agents, let roster = workspace.sidebar.view, tabs.path.isEmpty, tabs.selected == .agents else {
+            return nil
+        }
+        let name = switch capture {
+        case 17, 37, 47: "Site builder"
+        case 27: "Labels"
+        case 57: "Help desk"
+        default: ""
+        }
+        return PhoneAgents.sections(roster, decisions: workspace.decisionRows)
+            .flatMap(\.rows).first { $0.lane.title == name }
+    }
+
+    private func openAgent(_ row: PhoneAgents.Row) {
+        workspace.openAgent(row)
+        tabs.open(row)
     }
 
     static func stamp(_ date: Date, zone: TimeZone) -> String {

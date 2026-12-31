@@ -6,6 +6,9 @@ import { briefView } from "../../hub/src/application/cockpit-views/brief.ts";
 import { decisionIdOf, watchDecisions } from "../../hub/src/application/cockpit-views/decisions.ts";
 import { filedComparison } from "./markdown-brief.mjs";
 import { cockpitLaneId } from "../../hub/src/application/cockpit-views/common.ts";
+import { laneActor, owner } from "../../hub/src/application/cockpit-views/actors.ts";
+import { laneView } from "../../hub/src/application/cockpit-views/lane.ts";
+import { SESSION_LANE_POINTER } from "../../hub/src/application/manager-chat.ts";
 import { managerView } from "../../hub/src/application/cockpit-views/manager.ts";
 import { sidebarView } from "../../hub/src/application/cockpit-views/sidebar.ts";
 import { accountViews } from "../../hub/src/application/cockpit-views/accounts.ts";
@@ -163,7 +166,7 @@ function plainFixture() {
 }
 
 function thinPages() {
-  const sidebar = sidebarView([
+  const roster = [
     ["manager", "active", at],
     ["Labels", "active", at],
     ["Paper", "quiet", at],
@@ -173,21 +176,29 @@ function thinPages() {
   ].map(([name, state, changed]) => ({
     id: name.toLowerCase(), node: "desk", name, location: "desk", offline: name === "Binding",
     title: null, state, needsYou: false, waitingOn: null, changedAt: Date.parse(changed), lastMessageAt: null,
-  })));
+  }));
+  const sidebar = sidebarView(roster);
   const { usage } = accountViews({
     now: Date.parse(at), nodes: [{ runtime: "claude", node: "desk", accounts: [
       { name: "paper", email: null, plan: null, signedIn: "ok", retired: false },
     ] }],
     usage: [], statusLineUsage: () => undefined, laneRecords: [], lanes: [],
   });
-  return { projectSidebar: () => sidebar, projectUsage: () => usage };
+  const phoneAgents = roster.filter(row => row.id !== "manager").map(row => {
+    const lane = laneView(row, "You");
+    const messages = row.id === "labels" ? [
+      agentMessage("m90001", laneActor(row.id, row.name), at, "The labels are ready to check."),
+    ] : [];
+    return { lane, thread: agentThread(lane, row.name, messages) };
+  });
+  return { projectSidebar: () => sidebar, projectUsage: () => usage, phoneAgents };
 }
 
 // The interactive brief keeps the stand-in's lane ids so its undo and feed still refer to the same decision.
 const siteId = "search-budget";
 const offerId = "sequence-b";
 
-function designSidebar(view) {
+function designRoster() {
   const agents = [
     [siteId, "Site builder", "Website", "warn", "Waits for your OK on the price.", "09:18"],
     [offerId, "Offer writer", "Clients", "warn", "The yearly offer is ready to send.", "08:47"],
@@ -202,13 +213,67 @@ function designSidebar(view) {
       agents.push([`archive-${index}`, `Archive ${index}`, "Library", "idle", "Filed the draft.", "05:30"]);
     }
   }
-  const groups = agents.map(([id, title, name, state, doing, hour]) => {
+  return agents;
+}
+
+function designSidebar(view) {
+  const groups = designRoster().map(([id, title, name, state, doing, hour]) => {
     const stateWord = { warn: "needs you", ok: "working", idle: "idle" }[state];
     const changedAt = "2026-12-30T" + hour + ":00+01:00";
     const lane = { id, title, state, stateWord, doing, changedAt, leadName: "You", fresh: false };
     return { id, name, stateWord, icon: "pen", kind: "project", open: true, mark: null, lanes: [lane] };
   });
   return { ...view, groups, manager: { kind: "window", laneId: "paper" }, managerLanes: [] };
+}
+
+function agentMessage(id, author, time, text) {
+  return {
+    id, author, at: time, text, actions: [], addressee: null, attachment: null, decisionId: null,
+    model: null, label: null, threadCard: null, readBack: null, page: null, audience: { kind: "owner" },
+  };
+}
+
+function agentThread(lane, name, messages) {
+  return {
+    id: `lane:${lane.id}`, title: name, scope: "lane", placeholder: `Message ${name}`,
+    sub: lane.session ? SESSION_LANE_POINTER
+      : lane.state === "parked" ? "This agent is offline. Try again when it reconnects." : null,
+    reading: null, since: null, pinned: null,
+    agents: null, messages, nextCursor: null, suggestions: [],
+  };
+}
+
+function designAgents() {
+  const stamp = time => `2026-12-30T${time}:00+01:00`;
+  return designRoster().map(([id, name, project, state, , hour]) => {
+    const session = id === "help" ? { engine: "claude", host: "desk", sessionId: "help-session", state: "running" } : null;
+    const lane = laneView({
+      id, name, node: "desk", location: project, offline: false, changedAt: Date.parse(stamp(hour)),
+      state: state === "idle" ? "quiet" : "active", needsYou: state === "warn",
+    }, "You", session);
+    // Keep the click-through IDs used by the interactive demo.
+    lane.id = id;
+    const messages = [];
+    if (id === siteId) {
+      lane.title = "The new price page";
+      lane.stateWord = "Needs you";
+      lane.openedAt = "2026-12-28T07:10:00+01:00";
+      lane.acts = [{ id: "stop", label: "Stop", personId: null, target: null, tone: "quiet" }];
+      const site = laneActor(id, name);
+      messages.push(
+        { ...agentMessage("m90002", site, stamp("07:10"), "5 quiet steps since 07:10"),
+          notes: ["Read", "Check", "Read", "Search", "Read"].map((text, i) => ({
+            id: `site-note-${i}`, kind: "activity", sender: name, at: stamp("07:10"), text,
+          })) },
+        agentMessage("m90003", site, stamp("08:52"), "The page with the price is ready."),
+        agentMessage("m90004", owner("You"), stamp("08:57"), "Does it work on small phones?"),
+        agentMessage("m90005", laneActor("layout", "Layout check"), stamp("09:04"),
+          "Yes. I tried four sizes. The price stays in view on all of them."),
+        agentMessage("m90006", site, stamp("09:18"), "Then only your OK is missing."),
+      );
+    }
+    return { lane, thread: agentThread(lane, name, messages) };
+  });
 }
 
 // The world's meters have already rolled over by capture day. Keep each
@@ -271,7 +336,7 @@ function seedManager(thread) {
 }
 
 const fixture = plain ? { ...plainFixture(), ...thinPages() } : {
-  projectSidebar: designSidebar, projectUsage: designUsage,
+  projectSidebar: designSidebar, projectUsage: designUsage, phoneAgents: designAgents(),
   projectWorkspace: view => ({ ...view, workspace: { ...view.workspace, name: "Fernhill" },
     module: { ...view.module, name: "Studio" } }),
   ...(design && { projectBrief, seedDecision }),

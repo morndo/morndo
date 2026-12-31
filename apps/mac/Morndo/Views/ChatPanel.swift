@@ -239,7 +239,7 @@ private struct ChatMessages: View {
             }
         } else {
             VStack(alignment: mine ? .trailing : .leading, spacing: 5) {
-                MessageRow(message: message, mine: mine)
+                MessageRow(message: message, mine: mine, lane: chat.place?.page.kind == .lane)
                 if let file = message.attachment {
                     Button {
                         Task { await chat.openFile(file) }
@@ -599,12 +599,23 @@ struct DirectionEngineMenu: View {
 
 /// One message: yours as a soft bubble on the right (`.said`); anyone else's with their avatar, name and time, then
 /// the words (`.msg`).
-private struct MessageRow: View {
+struct MessageRow: View {
     let message: Cockpit.Message
     let mine: Bool
+    let lane: Bool
+
+    var authorName: String {
+        lane && message.author.kind == .agent ? message.author.name : message.author.shortName
+    }
+
+    private var words: String? { ChatMessageCopy.words(message.text, fileName: message.attachment?.name) }
+
+    var spokenLabel: String {
+        let name = mine ? "You" : authorName
+        return words.map { "\(name): \($0)" } ?? name
+    }
 
     var body: some View {
-        let words = ChatMessageCopy.words(message.text, fileName: message.attachment?.name)
         Group {
             if mine {
                 if let words {
@@ -619,7 +630,7 @@ private struct MessageRow: View {
                     HStack(spacing: 10) {
                         ConversationAvatar(author: author, size: 24)
                         HStack(alignment: .firstTextBaseline, spacing: 7) {
-                            Text(message.author.shortName).font(Fonts.sans(Tokens.FontSize.fsUi, weight: 600)).foregroundStyle(Palette.text)
+                            Text(authorName).font(Fonts.sans(Tokens.FontSize.fsUi, weight: 600)).foregroundStyle(Palette.text)
                             if let time = Clock.local(message.at) {
                                 Text(time).font(Fonts.sans(Tokens.FontSize.fs2xs)).foregroundStyle(Palette.muted)
                             }
@@ -637,7 +648,7 @@ private struct MessageRow: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(words.map { "\(mine ? "You" : message.author.shortName): \($0)" } ?? (mine ? "You" : message.author.shortName))
+        .accessibilityLabel(spokenLabel)
         .accessibilityIdentifier("chat.message.\(message.id)")
     }
 

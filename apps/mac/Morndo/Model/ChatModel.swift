@@ -330,7 +330,8 @@ final class ChatModel {
         _ = await retryReporting(message, managerSession: managerSession)
     }
 
-    func retryReporting(_ message: Cockpit.Message, managerSession: String? = nil) async -> Bool {
+    func retryReporting(_ message: Cockpit.Message, managerSession: String? = nil,
+                        source: Cockpit.TargetInput? = nil, deferRefusalRead: Bool = false) async -> Bool {
         guard let place, message.delivery?.state == "failed", !sending else { return false }
         sending = true
         defer { sending = false }
@@ -340,7 +341,7 @@ final class ChatModel {
         retryKeys[message.id] = key
         var accepted = false
         do {
-            let result = try await hub.send(.messageSend(.init(page: place.page, retryMessageId: message.id, text: message.text, threadId: place.threadId)), key: key)
+            let result = try await hub.send(.messageSend(.init(page: source ?? place.page, retryMessageId: message.id, text: message.text, threadId: place.threadId)), key: key)
             if self.place == place { rememberSessionSend(result?.message, session: managerSession) }
             retryKeys[message.id] = nil
             accepted = result?.message?.delivery?.state != "failed"
@@ -362,7 +363,7 @@ final class ChatModel {
             }
         }
         // Even a hidden composer needs the current receipt after a refusal.
-        if self.place == place, reloadAfterSend || refusedRetry == message.id { await load() }
+        if self.place == place, reloadAfterSend || (!deferRefusalRead && refusedRetry == message.id) { await load() }
         return accepted
     }
 
@@ -439,7 +440,8 @@ final class ChatModel {
     func send(managerSession: String? = nil) async { _ = await sendReporting(managerSession: managerSession) }
 
     /// `send`, saying whether the words went out (the Manager's session thread then shows them as waiting).
-    func sendReporting(managerSession: String? = nil, keepFailedDraft: Bool = false) async -> Bool {
+    func sendReporting(managerSession: String? = nil, keepFailedDraft: Bool = false,
+                       source: Cockpit.TargetInput? = nil) async -> Bool {
         guard canSend, !sending, let place else { return false }
         sending = true
         defer { sending = false }
@@ -451,13 +453,14 @@ final class ChatModel {
         let key = self.key
         let decision = changing
         let isManager = place.threadId.rawValue == "manager" || place.threadId.rawValue == "general"
-        let attempt = isManager && decision == nil ? (sendAttempts[place.threadId].flatMap { $0.text == text ? $0.key : nil } ?? hub.actionKeys.fresh()) : nil
+        let isPhoneLane = keepFailedDraft && place.page.kind == .lane
+        let attempt = (isManager || isPhoneLane) && decision == nil ? (sendAttempts[place.threadId].flatMap { $0.text == text ? $0.key : nil } ?? hub.actionKeys.fresh()) : nil
         if let attempt { sendAttempts[place.threadId] = (text, attempt) }
         do {
             if let decision {
                 try await hub.send(.decisionChange(.init(decisionId: decision, text: text)))
             } else {
-                let result = try await hub.send(.messageSend(.init(model: engine, page: place.page, text: text, threadId: place.threadId)), key: attempt)
+                let result = try await hub.send(.messageSend(.init(model: engine, page: source ?? place.page, text: text, threadId: place.threadId)), key: attempt)
                 if self.place == place {
                     sentMessage = result?.message?.id
                     rememberSessionSend(result?.message, session: managerSession)
@@ -473,6 +476,9 @@ final class ChatModel {
                 }
             }
         } catch {
+            if isPhoneLane, case .http(let status, _) = error as? HubFailure, status == 400 || status == 409 {
+                sendAttempts[place.threadId] = nil
+            }
             if self.place == place {
                 actionFailure = (error as? HubFailure).map { decision == nil ? $0.words() : $0.words(record: "decision") }
                     ?? "The hub cannot be reached."
