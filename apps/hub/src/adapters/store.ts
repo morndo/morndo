@@ -425,6 +425,10 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
     this.db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, JSON.stringify(value));
   }
 
+  deleteSetting(key: string) {
+    this.db.prepare("DELETE FROM settings WHERE key = ?").run(key);
+  }
+
   // Append-only log (ADR-0004: every device change is recorded; ADR-0006: every Decision too).
   record(events: AuditEvent[]) {
     const ins = this.db.prepare("INSERT INTO audit (at, type, body) VALUES (?, ?, ?)");

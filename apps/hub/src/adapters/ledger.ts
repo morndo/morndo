@@ -7,6 +7,8 @@
 // "summary" (one sentence), "minutes", "options" ([{key, label}], the recommended first), "link" and "details". Each is
 // optional; one that doesn't fit is left out, never guessed. "kind" stays: "tap" a decision, "time" a task.
 import { readFileSync, statSync } from "node:fs";
+import { briefDue } from "@morndo/protocol";
+import { hubTimeZone } from "../application/time-zone.ts";
 import { optionsProblem, type ButtonOption } from "./manager-protocol.ts";
 
 export type LedgerItem = {
@@ -36,13 +38,9 @@ export type LedgerRead = { ok: true; items: LedgerItem[]; at: number } | { ok: f
 const str = (v: unknown, max = 600) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
 
 // "2026-10-01" is a whole day: due at its end, in the hub's time zone. Anything else must parse as a time.
-export function parseDeadline(v: unknown): number | null {
+export function parseDeadline(v: unknown, zone = hubTimeZone().zone): number | null {
   const s = str(v, 40);
-  if (!s) return null;
-  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
-  if (day) return new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3]), 23, 59, 59).getTime();
-  const t = Date.parse(s);
-  return Number.isNaN(t) ? null : t;
+  return s ? briefDue(s, zone) : null;
 }
 // One line: a title or a sentence never breaks.
 const line = (v: unknown, max: number) => { const t = str(v, max * 2)?.replace(/\s+/g, " "); return t ? t.slice(0, max) : null; };
@@ -69,7 +67,7 @@ const time = (...vs: unknown[]) => {
   return null;
 };
 
-function item(x: Record<string, unknown>, closedList: boolean): LedgerItem | null {
+function item(x: Record<string, unknown>, closedList: boolean, zone: string): LedgerItem | null {
   const id = str(x.id, 40);
   if (!id || !/^[A-Za-z0-9_-]{1,32}$/.test(id)) return null;
   const status = str(x.status, 40);
@@ -87,7 +85,7 @@ function item(x: Record<string, unknown>, closedList: boolean): LedgerItem | nul
     details: str(x.details, 4000),
     ifNoAnswer: str(x.default, 300),
     recommendation: str(x.recommendation, 600),
-    deadline: parseDeadline(x.deadline),
+    deadline: parseDeadline(x.deadline, zone),
     blocking: x.blocking === true,
     project: str(x.task, 80),
     addedAt: time(x.ts, x.added, x.addedAt),
@@ -97,24 +95,25 @@ function item(x: Record<string, unknown>, closedList: boolean): LedgerItem | nul
   };
 }
 
-export function parseLedger(doc: unknown): LedgerItem[] {
+export function parseLedger(doc: unknown, zone = hubTimeZone().zone): LedgerItem[] {
   const d = (doc ?? {}) as Record<string, unknown>;
   const list = (k: string) => (Array.isArray(d[k]) ? (d[k] as unknown[]) : []).filter((x): x is Record<string, unknown> => !!x && typeof x === "object");
   const out = new Map<string, LedgerItem>();
-  for (const x of list("needsYouClosed")) { const i = item(x, true); if (i) out.set(i.id, i); }
-  for (const x of list("needsYou")) { const i = item(x, false); if (i) out.set(i.id, i); }   // the live list wins
+  for (const x of list("needsYouClosed")) { const i = item(x, true, zone); if (i) out.set(i.id, i); }
+  for (const x of list("needsYou")) { const i = item(x, false, zone); if (i) out.set(i.id, i); }   // the live list wins
   return [...out.values()];
 }
 
-// Re-reads only when the file changed; a file that can't be read or parsed (missing, half-written) is "not ok",
+// Re-reads when the file or the zone changes. A file that can't be read or parsed (missing, half-written) is "not ok",
 // never an empty list, so nothing is taken as closed because of a bad read.
-export function ledgerReader(path: string, now: () => number = Date.now) {
-  let cache: { mtimeMs: number; size: number; items: LedgerItem[] } | null = null;
+export function ledgerReader(path: string, now: () => number = Date.now, timeZone = () => hubTimeZone().zone) {
+  let cache: { mtimeMs: number; size: number; zone: string; items: LedgerItem[] } | null = null;
   return (): LedgerRead => {
     try {
       const st = statSync(path);
-      if (!cache || cache.mtimeMs !== st.mtimeMs || cache.size !== st.size) {
-        cache = { mtimeMs: st.mtimeMs, size: st.size, items: parseLedger(JSON.parse(readFileSync(path, "utf8"))) };
+      const zone = timeZone();
+      if (!cache || cache.mtimeMs !== st.mtimeMs || cache.size !== st.size || cache.zone !== zone) {
+        cache = { mtimeMs: st.mtimeMs, size: st.size, zone, items: parseLedger(JSON.parse(readFileSync(path, "utf8")), zone) };
       }
       return { ok: true, items: cache.items, at: now() };
     } catch (e) {

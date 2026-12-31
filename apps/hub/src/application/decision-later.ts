@@ -1,8 +1,7 @@
 import { laterTimes, type DecisionView } from "@morndo/cockpit-api";
 import type { Store } from "../adapters/store.ts";
 import { log } from "../adapters/log.ts";
-import { safeZone } from "@morndo/domain";
-import { timeZoneOf } from "./cockpit-views/common.ts";
+import { hubTimeZone } from "./time-zone.ts";
 import type { LaterFor } from "./cockpit-views/decisions.ts";
 import type { EscalationView } from "./escalation-service.ts";
 
@@ -29,7 +28,7 @@ export class DecisionLater {
     this.#timers = timers;
   }
 
-  zone(): string { return safeZone(timeZoneOf(this.#store.setting("time_zone"))); }
+  zone(): string { return hubTimeZone(this.#store).zone; }
 
   #rows(): Row[] {
     return this.#store.db.prepare("SELECT ask_id, version, until_at FROM decision_later").all() as Row[];

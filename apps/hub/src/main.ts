@@ -47,7 +47,8 @@ import { fileStore } from "./adapters/files.ts";
 import { PEOPLE_USAGE, parsePeopleArgs, runPeople } from "./console/people.ts";
 import { parseTopicsArgs, printTopicsUsage, runTopics } from "./console/topics.ts";
 import { WorkModel } from "./application/work-model.ts";
-import { principalName, timeZoneOf } from "./application/cockpit.ts";
+import { principalName } from "./application/cockpit.ts";
+import { hubTimeZone, TIME_ZONE_SETTING } from "./application/time-zone.ts";
 import { parseConsoleArgs } from "./console/args.ts";
 import { processIo, runLanes } from "./console/lanes.ts";
 import { noteMissingFfmpeg, uploadInbox } from "./adapters/uploads.ts";
@@ -98,6 +99,8 @@ const HELP = `morndo: your agents, on your phone.
   morndo pair             show a one-time QR (10 minutes) to pair a phone or laptop
   morndo devices          list paired devices
   morndo people           invite, list or remove people
+  morndo time-zone [<zone> | --machine]
+                          show, set or clear the hub's time zone
   morndo revoke <id>      revoke a device; its sessions end at once (morndo revoke --help)
   morndo audit [count]    the latest device and session events (morndo audit --help)
   morndo lanes …          every node's lanes through the fleet: list, peek, send, keys, start, stop, status,
@@ -172,7 +175,7 @@ if (peopleArgs?.kind === "invalid") {
 // A word that is none of the hub's commands prints the usage and opens nothing: no database is made and no keyring is needed
 // for it. Asked for (`help`, `--help`, `-h`) the usage is on stdout and the exit 0; any other word is a usage error: the usage
 // on stderr and exit 2, as every console command refuses.
-if (!["relay", "serve", "pair", "devices", "revoke", "audit", "agent-token", "memory", "topics", "people"].includes(process.argv[2] ?? "serve")) {
+if (!["relay", "serve", "pair", "devices", "revoke", "audit", "agent-token", "memory", "topics", "people", "time-zone"].includes(process.argv[2] ?? "serve")) {
   if (["help", "--help", "-h"].includes(process.argv[2] ?? "")) { process.stdout.write(`${HELP}\n`); await exitAfterOutput(0); }
   process.stderr.write(`morndo: unknown command "${process.argv[2]}".\n${HELP}\n`);
   await exitAfterOutput(2);
@@ -218,10 +221,20 @@ if (process.argv[2] === "relay") {
   await exitAfterOutput(0);
 }
 const store = openStore(config.dataDir);
+const timeZone = () => hubTimeZone(store).zone;
+if (consoleArgs.kind === "time-zone") {
+  try {
+    if (consoleArgs.zone === null) store.deleteSetting(TIME_ZONE_SETTING);
+    else if (consoleArgs.zone !== undefined) store.saveSetting(TIME_ZONE_SETTING, consoleArgs.zone);
+    const { zone, source } = hubTimeZone(store);
+    process.stdout.write(`${zone} (${source})\n`);
+  } finally { store.close(); }
+  await exitAfterOutput(0);
+}
 if (topicsArgs && topicsArgs.kind !== "help" && topicsArgs.kind !== "invalid") {
   let code: number;
   try {
-    code = runTopics(topicsArgs, new WorkModel(store, Date.now, () => timeZoneOf(store.setting("time_zone"))), principalName(config.officeName));
+    code = runTopics(topicsArgs, new WorkModel(store, Date.now, timeZone), principalName(config.officeName));
   } finally { store.close(); }
   await exitAfterOutput(code);
 }
@@ -272,7 +285,7 @@ switch (cmd) {
     try {
       code = runPeople(peopleArgs, {
         access, store, ownerName: principalName(config.officeName), origin: config.origin, fingerprint: identity.fingerprint,
-        topicExists: id => new WorkModel(store, Date.now, () => timeZoneOf(store.setting("time_zone"))).topic(id) !== null,
+        topicExists: id => new WorkModel(store, Date.now, timeZone).topic(id) !== null,
       });
     } finally { store.close(); }
     await exitAfterOutput(code);
@@ -375,7 +388,7 @@ switch (cmd) {
       audit: entry => { store.record([entry as SignInAudit]); },
     }) : null;
     // The manager's needs-you list: the decision cards read it, and so do a block's card waits (B18).
-    const ownersList = config.ledgerPath ? ledgerReader(config.ledgerPath) : null;
+    const ownersList = config.ledgerPath ? ledgerReader(config.ledgerPath, Date.now, timeZone) : null;
     const escalations = new EscalationService({
       watch: {
         workers,

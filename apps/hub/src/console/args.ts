@@ -1,9 +1,11 @@
 // `serve`, `pair`, `devices`, `revoke` and `agent-token` answer `--help` before main.ts reads settings or the database:
 // `revoke --help` is usage, not a device named "--help". A command this file does not know is left to run.
 import { AGENT_SCOPES } from "@morndo/protocol";
+import { namedTimeZone } from "../application/time-zone.ts";
 
 export type ConsoleArgs =
   | { kind: "run" }
+  | { kind: "time-zone"; zone?: string | null }
   | { kind: "help"; usage: string }
   | { kind: "refused"; command: string; why: string; synopsis: string };
 
@@ -80,6 +82,19 @@ function agentToken(args: readonly string[]): ConsoleArgs {
   return refused("agent-token", `unknown command "${sub}".`, AGENT_SYNOPSIS);
 }
 
+function timeZone(args: readonly string[]): ConsoleArgs {
+  const command = "time-zone";
+  const synopsis = "usage: morndo time-zone [<zone> | --machine]";
+  if (asksForHelp(args)) return { kind: "help", usage: synopsis };
+  if (args.length > 1) return refused(command, "expected one zone or --machine.", synopsis);
+  const [arg] = args;
+  if (arg === undefined) return { kind: "time-zone" };
+  if (arg === "--machine") return { kind: "time-zone", zone: null };
+  if (arg.startsWith("-")) return refused(command, `unknown option "${arg}".`, synopsis);
+  const zone = namedTimeZone(arg);
+  return zone ? { kind: "time-zone", zone } : refused(command, `unknown time zone ${JSON.stringify(arg)}.`, synopsis);
+}
+
 // `argv` is `process.argv.slice(2)`: the command, then its arguments. No command is `serve`.
 export function parseConsoleArgs(argv: string[]): ConsoleArgs {
   const [command = "serve", ...args] = argv;
@@ -92,6 +107,7 @@ export function parseConsoleArgs(argv: string[]): ConsoleArgs {
       if (asksForHelp(args)) return { kind: "help", usage: synopsis };
       return oneId("revoke", synopsis, args, "device id");
     }
+    case "time-zone": return timeZone(args);
     case "agent-token": return agentToken(args);
     default: return run();
   }

@@ -3,7 +3,7 @@
 // is left on the draft so lintBrief reports unknown_section (DB6), and the domain then lints the result. JSON
 // callers skip this adapter. The blank itself is brief-template-text.ts, the guide's fence byte for byte.
 import {
-  BRIEF_NUMBER_COLUMNS, BRIEF_NUMBER_LIMIT, TABLE_PIPE, numberChecker,
+  BRIEF_NUMBER_COLUMNS, BRIEF_NUMBER_LIMIT, TABLE_PIPE, numberChecker, utcAtLocal,
   type BriefBlock, type BriefNumber, type BriefProblem, type BriefSide, type PictureFile,
 } from "@morndo/domain";
 import { BRIEF_TEMPLATE, TASK_TEMPLATE } from "./brief-template-text.ts";
@@ -52,15 +52,7 @@ export function briefDue(value: string, timeZone: string): number | null {
     return Number.isNaN(t) ? null : t;
   }
   try {
-    const utcGuess = Date.UTC(Number(day[1]), Number(day[2]) - 1, Number(day[3]), 23, 59, 59);
-    const fmt = new Intl.DateTimeFormat("en-US", {
-      timeZone, hourCycle: "h23",
-      year: "numeric", month: "2-digit", day: "2-digit",
-      hour: "2-digit", minute: "2-digit", second: "2-digit",
-    });
-    const parts = Object.fromEntries(fmt.formatToParts(new Date(utcGuess)).flatMap(p => p.type === "literal" ? [] : [[p.type, p.value]]));
-    const asUTC = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute), Number(parts.second));
-    return utcGuess - (asUTC - utcGuess);
+    return utcAtLocal(Number(day[1]), Number(day[2]), Number(day[3]), 23, timeZone, 59, 59);
   } catch {
     return null;
   }

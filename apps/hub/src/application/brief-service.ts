@@ -4,7 +4,7 @@
 // token, never the text. A refusal is a log line of its codes, not an audit row.
 import {
   HUB_TTL_MS, KEEP_SETTLED_MS,
-  BRIEF_REF, briefPictures, briefQuestionScore, decidedChoice, isTaskBrief, safeZone, zonedClock,
+  BRIEF_REF, briefPictures, briefQuestionScore, decidedChoice, isTaskBrief, zonedClock,
   type Asker, type BoardActor, type BriefProblem, type FiledBrief,
 } from "@morndo/domain";
 import { lintRequestForFiling, parseBriefMarkdown } from "../adapters/brief-template.ts";
@@ -13,6 +13,7 @@ import { log } from "../adapters/log.ts";
 import { wordsLinePrefix } from "../adapters/manager-protocol.ts";
 import type { BriefAudit, BriefRecord, BriefState, Store } from "../adapters/store.ts";
 import type { EscalationService } from "./escalation-service.ts";
+import { hubTimeZone } from "./time-zone.ts";
 
 export type Filing = ({ kind: "markdown"; text: string } | { kind: "json"; value: unknown }) & { pictures?: unknown };
 const MAX_OPEN = 20;
@@ -140,7 +141,7 @@ export class BriefService {
   file(body: Filing, actor: BoardActor, dry: boolean, again: string | null = null): FileResult {
     const who = filer(actor);
     if (!who) return { ok: false, problem: "not_allowed" };
-    const { draft, problems } = body.kind === "markdown" ? parseBriefMarkdown(body.text, this.#zone()) : { draft: body.value, problems: [] as BriefProblem[] };
+    const { draft, problems } = body.kind === "markdown" ? parseBriefMarkdown(body.text, hubTimeZone(this.#store).zone) : { draft: body.value, problems: [] as BriefProblem[] };
     return this.#accept(draft, problems, body.pictures, who, dry, null, again);
   }
 
@@ -151,7 +152,7 @@ export class BriefService {
     if (!row || !this.#canSee(row, who)) return { ok: false, problem: "unknown" };
     if (!this.#isAsker(row, who)) return { ok: false, problem: "not_allowed" };
     if (row.state !== "open" && row.state !== "draft") return { ok: false, problem: "not_open" };
-    const { draft, problems } = body.kind === "markdown" ? parseBriefMarkdown(body.text, this.#zone()) : { draft: body.value, problems: [] as BriefProblem[] };
+    const { draft, problems } = body.kind === "markdown" ? parseBriefMarkdown(body.text, hubTimeZone(this.#store).zone) : { draft: body.value, problems: [] as BriefProblem[] };
     return this.#accept(draft, problems, body.pictures, who, dry, row);
   }
 
@@ -319,11 +320,6 @@ export class BriefService {
     return t;
   }
 
-  #zone(): string {
-    const z = this.#store.setting<string>("time_zone");
-    return typeof z === "string" && z.trim() ? z.trim() : "UTC";
-  }
-
   #earlierRefusal<P>(brief: FiledBrief<P>, who: Filer, again: string | null): BriefRefusal | null {
     // The manager's list can close an ask between requests, including during a dry run.
     this.#refresh();
@@ -347,7 +343,7 @@ export class BriefService {
     }
     if (matches.some(({ row }) => row.id === again)) return null;
     log.info(`brief refused (${matches.length}): already_answered (${matches.map(({ row }) => row.id).join(", ")})`);
-    const zone = safeZone(this.#zone());
+    const zone = hubTimeZone(this.#store).zone;
     const problems = matches.map(({ row, decision, at }): BriefProblem => {
       const { id, brief: earlier, resolution } = row;
       const { year, month, day } = zonedClock(at, zone);

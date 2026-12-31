@@ -5,6 +5,7 @@ import type { EscalationService, EscalationView } from "../escalation-service.ts
 import { cockpitLaneId, stamp } from "./common.ts";
 import { laterOffers } from "@morndo/cockpit-api";
 import { redactKeyMaterial } from "@morndo/protocol";
+import { hubTimeZone } from "../time-zone.ts";
 import type { DecisionLater } from "../decision-later.ts";
 
 function decisionBase(id: string): string {
@@ -104,7 +105,6 @@ export function briefDecisions(asks: readonly EscalationView[], later: LaterFor 
   return orderedOpen(asks.filter(ask => later(ask) === null), noLater).map(ask => ({ ...openCard(ask, null), ...cardDetails(ask), doneNote: "", context: ask.summary ?? ask.context ?? "" }));
 }
 
-const dueWords = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
 const numberText = (text: string) => stripInlineMarkdown(text).replaceAll("\\|", "|");
 
 function decisionView(open: readonly EscalationView[], index: number, ask: EscalationView, now: number, later: LaterFor, zone: string): DecisionView {
@@ -116,7 +116,9 @@ function decisionView(open: readonly EscalationView[], index: number, ask: Escal
     context,
     sections: details && details !== context?.trim() ? [{ title: "Details", text: details }] : [],
   };
-  const due = ask.deadline === null ? "No deadline" : `Due ${dueWords.format(ask.deadline)} UTC`;
+  const due = ask.deadline === null ? "No deadline" : `Due ${new Intl.DateTimeFormat("en-GB", {
+    day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: zone, timeZoneName: "short",
+  }).format(ask.deadline)}`;
   const brief = ask.brief && !isTaskBrief(ask.brief) ? ask.brief : null;
   const numbers = brief?.numbers ?? [];
   const { quickAnswers } = cardOf({ ...ask, brief });
@@ -214,7 +216,7 @@ export function watchDecisions(
     stop,
     read: (id: string) => {
       const match = find(id);
-      return match && decisionView(match.open, match.index, match.source, match.at, match.later, later?.zone() ?? "UTC");
+      return match && decisionView(match.open, match.index, match.source, match.at, match.later, later?.zone() ?? hubTimeZone().zone);
     },
     picture(id: string, picture: string) {
       const match = find(id);

@@ -1,4 +1,4 @@
-import { safeZone, utcAtLocal, zonedClock } from "@morndo/domain";
+import { utcAtLocal, zonedClock } from "@morndo/domain";
 import type { WrittenBrief } from "@morndo/cockpit-api";
 import type { Store } from "../adapters/store.ts";
 import type { DeliverText } from "./board-inbox.ts";
@@ -61,7 +61,7 @@ export class ScheduledBriefs {
   start() {
     if (this.#schedule()) return;
     const now = this.#o.now();
-    this.#o.store.saveSetting(SETTING, { since: now, checked: now, count: this.#o.count(), zone: safeZone(this.#o.zone()) });
+    this.#o.store.saveSetting(SETTING, { since: now, checked: now, count: this.#o.count(), zone: this.#o.zone() });
     this.#o.publish("brief.changed");
   }
 
@@ -82,7 +82,7 @@ export class ScheduledBriefs {
   #near(now: number): Slot[] {
     const plan = this.#schedule();
     if (!plan) return [];
-    const zone = safeZone(this.#o.zone());
+    const zone = this.#o.zone();
     const rows = new Map(slots(now, zone, this.#o.count(), 1, 2)
       .filter(s => s.due_at >= Math.max(now, plan.since)).map(s => [s.slot, s]));
     for (const slot of slots(now, plan.zone, plan.count, 1, 0)) {
@@ -98,7 +98,7 @@ export class ScheduledBriefs {
       "SELECT MAX(covered_at) AS at FROM brief_editions WHERE due_at < ? AND sealed_text IS NOT NULL",
     ).get(slot.due_at) as { at: number | null };
     if (row.at !== null) return row.at;
-    const earlier = slots(slot.due_at, safeZone(this.#o.zone()), this.#o.count(), 1)
+    const earlier = slots(slot.due_at, this.#o.zone(), this.#o.count(), 1)
       .filter(s => s.due_at < slot.due_at).at(-1);
     return earlier?.due_at ?? now - 24 * 60 * MINUTE;
   }
@@ -124,7 +124,7 @@ export class ScheduledBriefs {
     const prior = this.#schedule();
     if (!prior) return;
     const now = this.#o.now();
-    const zone = safeZone(this.#o.zone()), count = this.#o.count();
+    const zone = this.#o.zone(), count = this.#o.count();
     let boundary = false;
     const request = this.#o.store.transaction(() => {
       if (now > prior.checked) {
@@ -213,7 +213,7 @@ export class ScheduledBriefs {
   next(): string | null {
     const now = this.#o.now();
     const next = this.#near(now).find(s => s.due_at > now);
-    return next ? zonedStamp(next.due_at, safeZone(this.#o.zone())) : null;
+    return next ? zonedStamp(next.due_at, this.#o.zone()) : null;
   }
 
   facts() {
@@ -228,11 +228,11 @@ export class ScheduledBriefs {
       this.#o.store.db.prepare("UPDATE brief_editions SET facts_at = ? WHERE slot = ?").run(now, filing.slot);
     }
     const lines = facts.slice(0, 24).map(({ text, link }) => briefFactLine(text, link));
-    return { since: zonedStamp(since, safeZone(this.#o.zone())), slot: slot?.slot ?? null, next: this.next(), lines, more: Math.max(0, facts.length - lines.length) };
+    return { since: zonedStamp(since, this.#o.zone()), slot: slot?.slot ?? null, next: this.next(), lines, more: Math.max(0, facts.length - lines.length) };
   }
 
   file(raw: string) {
-    const now = this.#o.now(), zone = safeZone(this.#o.zone());
+    const now = this.#o.now(), zone = this.#o.zone();
     const slot = this.#filingWindow(now)?.slot;
     if (!slot) {
       const near = this.#near(now);
@@ -271,7 +271,7 @@ export class ScheduledBriefs {
   #view(slot: Slot, archived = false): WrittenBrief {
     const row = this.#row(slot.slot);
     const copy = row && row.due_at <= this.#o.now() ? this.#copy(row)?.copy : undefined;
-    const zone = safeZone(this.#o.zone());
+    const zone = this.#o.zone();
     // Keep the original hour in the offset timestamp even if the workspace zone changed.
     const delta = (Date.parse(slot.slot + "Z") - slot.due_at) / MINUTE;
     const offset = `${delta < 0 ? "-" : "+"}${pad(Math.floor(Math.abs(delta) / 60))}:${pad(Math.abs(delta) % 60)}`;

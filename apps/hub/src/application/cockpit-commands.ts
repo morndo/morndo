@@ -36,7 +36,8 @@ import { memberActor } from "./cockpit-views/actors.ts";
 import { laterEvents } from "@morndo/cockpit-api";
 import type { DecisionLater } from "./decision-later.ts";
 import { askForDecision, recommendedOption } from "./cockpit-views/decisions.ts";
-import { cockpitLaneId, cockpitProblem, leadForEngine, owner, OWNER_ID, timeZoneOf } from "./cockpit.ts";
+import { cockpitLaneId, cockpitProblem, leadForEngine, owner, OWNER_ID } from "./cockpit.ts";
+import { hubTimeZone } from "./time-zone.ts";
 import type { CockpitFeed, NewEvent } from "./cockpit-feed.ts";
 import type { LaneIdentity } from "./lane-records.ts";
 import type { RecordInput } from "./record-store.ts";
@@ -170,7 +171,7 @@ export class CockpitCommands {
 
   constructor(o: CockpitCommandsOptions) {
     this.#o = o;
-    this.#work = o.work ?? new WorkModel(o.store, o.now, () => timeZoneOf(o.store.setting("time_zone")));
+    this.#work = o.work ?? new WorkModel(o.store, o.now, () => hubTimeZone(o.store).zone);
     this.#commands = new CommandStore(o.store, person => o.log?.(`a create in doubt for ${person} was dropped after 7 days; its retry is a new command`));
     this.rights = o.rights ?? new CockpitRights({
       store: o.store, laneTopic: id => {

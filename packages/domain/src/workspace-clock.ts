@@ -20,8 +20,8 @@ export function zonedClock(ms: number, timeZone: string): { year: number; month:
   };
 }
 
-export function utcAtLocal(year: number, month: number, day: number, hour: number, timeZone: string): number {
-  const want = Date.UTC(year, month - 1, day, hour, 0, 0);
+export function utcAtLocal(year: number, month: number, day: number, hour: number, timeZone: string, minute = 0, second = 0): number {
+  const want = Date.UTC(year, month - 1, day, hour, minute, second);
   let utc = want;
   for (let pass = 0; pass < 4; pass += 1) {
     const shown = zonedClock(utc, timeZone);
@@ -29,5 +29,6 @@ export function utcAtLocal(year: number, month: number, day: number, hour: numbe
     if (have === want) return utc;
     utc += want - have;
   }
+  // A clock change can skip the requested time. Keep the last estimate after the bounded search.
   return utc;
 }

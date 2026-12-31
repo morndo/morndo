@@ -50,9 +50,26 @@ Scan the QR with the phone's camera. The app shows the hub identity: compare it 
 | `MORNDO_CONTROL_PLANE_NODE` | unset | The fleet node name of the node agent that runs beside the hub, on the control plane's own machine. The Updates page shows that machine once, as "This machine", instead of again as a node with a rollback hint. Not `MORNDO_ENGINE_NODE`: that names where the engine lanes run, which can be another machine. If that node is offline, rolled back or above the control plane, the "This machine" row says so. Trimmed and lower-cased (node names are `a-z0-9-`); a name the fleet does not list is warned once in the log. Unset: every node keeps its own row. |
 | `MORNDO_ENGINES` | none (no Engines page) | The engine layer's CLI, `engine-layer/bin/engines` (ADR-0013). The Engines page reads and writes the per-role provider settings only through it; its own `ENGINES_CONFIG` and `ENGINES_STATE` pass through. |
 
+### Time zone
+
+The hub uses its set time zone for due dates, Later and briefs. When the setting is missing, blank or unknown, the hub uses
+the zone Node reports for its machine (`Intl.DateTimeFormat().resolvedOptions().timeZone`), or UTC if that zone is unavailable.
+
+Run these on the hub's console with the same `MORNDO_HOME` and `TZ` as the running hub.
+
+```sh
+morndo time-zone
+morndo time-zone Europe/Berlin
+morndo time-zone --machine
+```
+
+The first command shows the zone and where it comes from. The second sets a named time zone. An unknown name exits with
+code 2. The third clears the setting. When running from source, use `node apps/hub/src/main.ts` in place of `morndo`.
+The running hub picks up the change on its next read.
+
 ## Cockpit
 
-The Mac app reads these routes. They answer from this hub's own records: the office name, the time zone setting, the lane roster, and how many asks are open. A caller is the device cookie, the same session as `/api`, or the Mac's device token (`Authorization: Bearer`). A bearer does not fall back to a cookie, and it does not need this hub's Origin. A cookie write still does. A read with `x-morndo-background: 1` does not keep either session awake. Errors are the cockpit contract's ApiError (`unauthorized` when the caller is signed out, revoked, or expired; `step_up_required` when a command needs a fresh passkey). `?as=` is refused: the hub has one principal. A route this hub does not serve is 404.
+The Mac app reads these routes. They answer from this hub's own records: the office name, the hub's time zone, the lane roster, and how many asks are open. A caller is the device cookie, the same session as `/api`, or the Mac's device token (`Authorization: Bearer`). A bearer does not fall back to a cookie, and it does not need this hub's Origin. A cookie write still does. A read with `x-morndo-background: 1` does not keep either session awake. Errors are the cockpit contract's ApiError (`unauthorized` when the caller is signed out, revoked, or expired; `step_up_required` when a command needs a fresh passkey). `?as=` is refused: the hub has one principal. A route this hub does not serve is 404.
 
 Before anything carries its token, a registration or a code, the Mac asks the hub to prove its identity key: `GET /api/cockpit/identity?nonce=` (16 to 64 random bytes, base64url; no cookie, bearer or Origin; a look, limited like a poll, and served while the hub is updating) answers the key, its Ed25519 signature over `morndo-hub-identity:` and the nonce, and the statement of the TLS keys that key signs for this hub's origin, signed under `morndo-hub-tls-keys:`. Until the hub ends TLS itself the statement lists none (version 0). The Mac pins the key at its first sign-in and stops when another one answers (ADR-0051, addendum).
 
