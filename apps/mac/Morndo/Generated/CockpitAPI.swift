@@ -2737,6 +2737,10 @@ extension Cockpit {
         /// Person who changed, or null when the change concerns the list as a whole.
         @Present var personId: PersonId?
     }
+    /// Re-read the list and any open page with this slug.
+    struct EventPageChanged: Codable, Hashable, Sendable {
+        var slug: PageSlug
+    }
     /// A change notification delivered to cockpit readers.
     enum Event: Codable, Hashable, Sendable {
         case commentChanged(EventCommentChanged)
@@ -2773,6 +2777,7 @@ extension Cockpit {
         case resourceChanged(EventResourceChanged)
         case forecastScored(EventForecastScored)
         case membersChanged(EventMembersChanged)
+        case pageChanged(EventPageChanged)
         /// A tag a newer hub sends that this reader does not know.
         case unknown(String)
 
@@ -2815,6 +2820,7 @@ extension Cockpit {
             case "resource.changed": self = .resourceChanged(try EventResourceChanged(from: decoder))
             case "forecast.scored": self = .forecastScored(try EventForecastScored(from: decoder))
             case "members.changed": self = .membersChanged(try EventMembersChanged(from: decoder))
+            case "page.changed": self = .pageChanged(try EventPageChanged(from: decoder))
             default: self = .unknown(tag)
             }
         }
@@ -2923,6 +2929,9 @@ extension Cockpit {
                 try value.encode(to: encoder)
             case .membersChanged(let value):
                 try container.encode("members.changed", forKey: .tag)
+                try value.encode(to: encoder)
+            case .pageChanged(let value):
+                try container.encode("page.changed", forKey: .tag)
                 try value.encode(to: encoder)
             case .unknown(let tag): try container.encode(tag, forKey: .tag)
             }
@@ -3102,6 +3111,10 @@ extension Cockpit {
         /// Person who changed, or null when the change concerns the list as a whole.
         @Present var personId: PersonId?
     }
+    /// Re-read the list and any open page with this slug.
+    struct FeedEventBodyPageChanged: Codable, Hashable, Sendable {
+        var slug: PageSlug
+    }
     enum FeedEventBody: Codable, Hashable, Sendable {
         case commentChanged(FeedEventBodyCommentChanged)
         case decisionChanged(FeedEventBodyDecisionChanged)
@@ -3137,6 +3150,7 @@ extension Cockpit {
         case resourceChanged(FeedEventBodyResourceChanged)
         case forecastScored(FeedEventBodyForecastScored)
         case membersChanged(FeedEventBodyMembersChanged)
+        case pageChanged(FeedEventBodyPageChanged)
         /// A tag a newer hub sends that this reader does not know.
         case unknown(String)
 
@@ -3179,6 +3193,7 @@ extension Cockpit {
             case "resource.changed": self = .resourceChanged(try FeedEventBodyResourceChanged(from: decoder))
             case "forecast.scored": self = .forecastScored(try FeedEventBodyForecastScored(from: decoder))
             case "members.changed": self = .membersChanged(try FeedEventBodyMembersChanged(from: decoder))
+            case "page.changed": self = .pageChanged(try FeedEventBodyPageChanged(from: decoder))
             default: self = .unknown(tag)
             }
         }
@@ -3287,6 +3302,9 @@ extension Cockpit {
                 try value.encode(to: encoder)
             case .membersChanged(let value):
                 try container.encode("members.changed", forKey: .tag)
+                try value.encode(to: encoder)
+            case .pageChanged(let value):
+                try container.encode("page.changed", forKey: .tag)
                 try value.encode(to: encoder)
             case .unknown(let tag): try container.encode(tag, forKey: .tag)
             }
@@ -5377,6 +5395,45 @@ extension Cockpit {
         @Present var rounds: Int64?
         /// Whether the action sent something outside the workspace. Such an action cannot be undone.
         var sentOutside: Bool
+    }
+
+    /// Slug of an agent-written page.
+    struct PageSlug: RawRepresentable, Codable, Hashable, Sendable, Comparable, ExpressibleByStringLiteral, CustomStringConvertible {
+        var rawValue: String
+        init(rawValue: String) { self.rawValue = rawValue }
+        init(_ rawValue: String) { self.rawValue = rawValue }
+        init(stringLiteral value: String) { self.rawValue = value }
+        init(from decoder: any Decoder) throws { rawValue = try decoder.singleValueContainer().decode(String.self) }
+        func encode(to encoder: any Encoder) throws { var container = encoder.singleValueContainer(); try container.encode(rawValue) }
+        var description: String { rawValue }
+        static func < (left: PageSlug, right: PageSlug) -> Bool { left.rawValue < right.rawValue }
+    }
+
+    /// A page's entry in the owner's list.
+    struct PageSummary: Codable, Hashable, Sendable {
+        /// Display name of the agent that last filed the page.
+        var by: String
+        var slug: PageSlug
+        /// The page's one-line title.
+        var title: String
+        var updatedAt: Timestamp
+    }
+
+    /// One page with the HTML to open in the app's isolated view.
+    struct PageView: Codable, Hashable, Sendable {
+        /// Display name of the agent that last filed the page.
+        var by: String
+        /// The complete, untrusted HTML document, up to 4 MiB in UTF-8.
+        var html: String
+        var slug: PageSlug
+        /// The page's one-line title.
+        var title: String
+        var updatedAt: Timestamp
+    }
+
+    /// The owner's pages, newest first.
+    struct PagesView: Codable, Hashable, Sendable {
+        var items: [PageSummary]
     }
 
     /// An invitation the reader holds and has not accepted.

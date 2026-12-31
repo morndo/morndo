@@ -50,6 +50,35 @@ What a lane may do is the hub's rule, not the prompt's: a worker token can't ass
 says, and the record keeps who changed what. The prompt is there so the agents keep the board true without being
 told each time.
 
+## Pages inside Morndo
+
+File one UTF-8 HTML document from a file or from stdin.
+
+```sh
+morndo-board page put sample-inventory --title "Juniper shed inventory" sample.html
+morndo-board page put sample-inventory --title "Juniper shed inventory" - < sample.html
+morndo-board page list --json
+morndo-board page remove sample-inventory
+```
+
+A second put to the same slug replaces the page. Paste its printed link into a
+brief, decision, task or chat, for example
+`[Juniper shed inventory](morndo://page/sample-inventory)`. The owner can also
+find it in Pages in the Mac palette or at `morndo://pages`.
+
+Use 1 to 64 lowercase letters, digits or hyphens in the slug, starting with a
+letter or digit. Keep the title to one line of 1 to 120 characters, and the HTML
+to 4 MiB. Embed pictures as `data:` URLs and put CSS in the document. The put
+command gives advice when it finds scripts, event handlers, network pictures or
+styles, or forms. For a Copy button, use
+`<button data-copy="JUN-04">Copy</button>`. To copy text already on the page, use
+`data-copy-from="order-code"` with an element whose ID is `order-code`.
+
+A worker can replace and remove pages it created under the same token and lane.
+The Manager can replace or remove any page. The hub holds up to 100 live pages
+and expires each page 60 days after its last put. Use `page list` to see the
+current slugs. The owner reads the pages in the Mac app.
+
 ## Messages from outside
 
 On the hub console, run `morndo agent-token new rain-gauge --role worker --scope outside`. Give the script

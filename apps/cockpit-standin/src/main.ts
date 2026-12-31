@@ -234,6 +234,10 @@ export async function start(
         res.end(req.method === "HEAD" ? undefined : phoneFile);
         return;
       }
+      if (url.pathname === BASE + "/pages" || url.pathname.startsWith(BASE + "/pages/")) {
+        res.setHeader("cache-control", "no-store");
+        res.setHeader("x-content-type-options", "nosniff");
+      }
       const route = matchRoute(url.pathname);
       if (!route) throw missing("route");
       const method = req.method?.toLowerCase() ?? "";

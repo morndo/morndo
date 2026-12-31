@@ -1109,6 +1109,10 @@ export type FeedEvent1 =
        */
       personId: PersonId | null;
       type: "members.changed";
+    }
+  | {
+      slug: PageSlug;
+      type: "page.changed";
     };
 /**
  * Identifier of a sidebar pin.
@@ -1131,6 +1135,13 @@ export type ThreadId = string;
  * via the `definition` "ModuleId".
  */
 export type ModuleId = "gtm" | "dev";
+/**
+ * Slug of an agent-written page.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "PageSlug".
+ */
+export type PageSlug = string;
 /**
  * Phase of a CLI sign-in. Readers keep the state when a newer hub adds a phase.
  *
@@ -1643,6 +1654,10 @@ export type Event =
        */
       personId: PersonId | null;
       type: "members.changed";
+    }
+  | {
+      slug: PageSlug;
+      type: "page.changed";
     };
 /**
  * A change event or an unsequenced control message on the feed.
@@ -1892,6 +1907,10 @@ export type FeedEvent2 = {
        */
       personId: PersonId | null;
       type: "members.changed";
+    }
+  | {
+      slug: PageSlug;
+      type: "page.changed";
     }
 );
 /**
@@ -8649,6 +8668,55 @@ export interface NightStat {
          */
         text: string;
       };
+}
+/**
+ * A page's entry in the owner's list.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "PageSummary".
+ */
+export interface PageSummary {
+  /**
+   * Display name of the agent that last filed the page.
+   */
+  by: string;
+  slug: PageSlug;
+  /**
+   * The page's one-line title.
+   */
+  title: string;
+  updatedAt: Timestamp;
+}
+/**
+ * One page with the HTML to open in the app's isolated view.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "PageView".
+ */
+export interface PageView {
+  /**
+   * Display name of the agent that last filed the page.
+   */
+  by: string;
+  /**
+   * The complete, untrusted HTML document, up to 4 MiB in UTF-8.
+   */
+  html: string;
+  slug: PageSlug;
+  /**
+   * The page's one-line title.
+   */
+  title: string;
+  updatedAt: Timestamp;
+}
+/**
+ * The owner's pages, newest first.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "PagesView".
+ */
+export interface PagesView {
+  items: PageSummary[];
 }
 /**
  * Pin for the cockpit.

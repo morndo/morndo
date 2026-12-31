@@ -5739,6 +5739,23 @@
             "personId"
           ],
           "type": "object"
+        },
+        {
+          "description": "Re-read the list and any open page with this slug.",
+          "properties": {
+            "slug": {
+              "$ref": "#/$defs/PageSlug"
+            },
+            "type": {
+              "const": "page.changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "slug"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -6478,6 +6495,23 @@
           "required": [
             "type",
             "personId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Re-read the list and any open page with this slug.",
+          "properties": {
+            "slug": {
+              "$ref": "#/$defs/PageSlug"
+            },
+            "type": {
+              "const": "page.changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "slug"
           ],
           "type": "object"
         }
@@ -10642,6 +10676,83 @@
         "checks",
         "pullId",
         "sentOutside"
+      ],
+      "type": "object"
+    },
+    "PageSlug": {
+      "description": "Slug of an agent-written page.",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+      "type": "string"
+    },
+    "PageSummary": {
+      "description": "A page's entry in the owner's list.",
+      "properties": {
+        "by": {
+          "description": "Display name of the agent that last filed the page.",
+          "type": "string"
+        },
+        "slug": {
+          "$ref": "#/$defs/PageSlug"
+        },
+        "title": {
+          "description": "The page's one-line title.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "slug",
+        "title",
+        "by",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "PageView": {
+      "description": "One page with the HTML to open in the app's isolated view.",
+      "properties": {
+        "by": {
+          "description": "Display name of the agent that last filed the page.",
+          "type": "string"
+        },
+        "html": {
+          "description": "The complete, untrusted HTML document, up to 4 MiB in UTF-8.",
+          "type": "string"
+        },
+        "slug": {
+          "$ref": "#/$defs/PageSlug"
+        },
+        "title": {
+          "description": "The page's one-line title.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "slug",
+        "title",
+        "by",
+        "updatedAt",
+        "html"
+      ],
+      "type": "object"
+    },
+    "PagesView": {
+      "description": "The owner's pages, newest first.",
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/PageSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
       ],
       "type": "object"
     },
@@ -15379,5 +15490,5 @@
   },
   "$id": "urn:morndo:cockpit-api:1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-contract-version": "1.23.0"
+  "x-contract-version": "1.24.0"
 }

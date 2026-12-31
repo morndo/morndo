@@ -29,6 +29,8 @@ import { ScheduledBriefs } from "../application/scheduled-briefs.ts";
 import { scheduledFacts } from "../application/scheduled-brief-facts.ts";
 import { OUTSIDE_PASS_MS, outsideBody, type OutsideInbox } from "../application/outside-inbox.ts";
 import { OutsideStore } from "./outside-store.ts";
+import { pageInput } from "./page-input.ts";
+import { PageStore } from "./page-store.ts";
 import type { DeliverText } from "../application/board-inbox.ts";
 import { fleetDeliveries } from "./fleet-deliveries.ts";
 import { DecisionLater } from "../application/decision-later.ts";
@@ -88,7 +90,7 @@ import { servingHeaders, type Files } from "./files.ts";
 import type { Inbox } from "./uploads.ts";
 import { LANE_NAME, MAX_UPLOAD_BYTES, unreachable, workerId } from "@morndo/domain";
 import {
-  AnswerBody, AppPairVerifyBody, AppStepUpBody, AppStepUpVerifyBody, AppTokenBody, BoardActionBody, BoardCreateBody, CancelBody, ClientFeedFrames, ClientTerminalFrames, EnginesSaveBody, IdentityProveBody,
+  AGENT_PAGES_PATH, PAGE_SLUG, AnswerBody, AppPairVerifyBody, AppStepUpBody, AppStepUpVerifyBody, AppTokenBody, BoardActionBody, BoardCreateBody, CancelBody, ClientFeedFrames, ClientTerminalFrames, EnginesSaveBody, IdentityProveBody,
   LinkDecisionBody, LIMITS as PROTO_LIMITS, MemoryInvalidateBody, MemoryRememberBody, NarrowCommand, PairCheckBody, PairOptionsBody, PasskeyVerifyBody, PolicyBody, PriorityCommand, PushSubscriptionBody,
   RevokeCommand, RoleCommand, RequestSignInBody, SendBody, SignInCodeBody, StartSignInBody, TranscriptionCancelBody, TranscriptionCreateBody, UPLOAD_NAME_HEADER, UpdatesApplyBody, UpdatesResumeBody, UpdatesRollbackBody, UsageForgetBody, UsageLeaseBody, UsageLimitBody, UsagePoolBody, UsageReadingsBody, UsageReportBody, UsageSeatClearBody,
   decode, isSessionLaneId, isWorkerOrLegacyId, parseBody, parseSessionLaneId, type CommandKind, type FrameOf, type Output, type Schema,
@@ -404,6 +406,7 @@ export function startHttp(p: {
   const refusesWhenHeld = (method: string, path: string) => {
     if (method === "GET" || method === "HEAD" || method === "OPTIONS") return false;
     if (path === "/api/relay/stop" || path === "/api/agent/relay/stop") return false;
+    if (path.startsWith(AGENT_PAGES_PATH + "/")) return true;
     if (path.endsWith("/revoke") || path.endsWith("/narrow")) return false;
     if (path.startsWith("/api/cockpit/auth/link/") && path.endsWith("/cancel")) return false;
     // Every cockpit write is held: a command acts on nodes now, and an upload and a sign-in (the sheet's registration,
@@ -859,6 +862,7 @@ export function startHttp(p: {
   }
 
   const outside = new OutsideStore(p.store);
+  const pages = new PageStore(p.store);
   const agentAccess = p.board?.agents ?? p.memory?.agents ?? p.relayAgents;
   const agentIdentity = (res: ServerResponse, who: NonNullable<ReturnType<typeof agentCaller>>) =>
     json(res, 200, { actor: who.actor, token: { id: who.token.id, name: who.token.name, role: who.token.role, scopes: who.token.scopes } });
@@ -883,9 +887,38 @@ export function startHttp(p: {
     return json(res, 429, { error: admitted.error }, { "Retry-After": "300" });
   }
 
+  async function agentPages(req: IncomingMessage, res: ServerResponse, path: string, method: string) {
+    if (!agentAccess) return json(res, 404, { error: "board_off" });
+    const who = agentCaller(req, res, agentAccess);
+    if (!who) return;
+    if (who.actor.kind === "principal" || who.token.scopes.includes("outside")) return json(res, 403, { error: "not_allowed" });
+    const noStore = { "Cache-Control": "no-store" };
+    if (path === AGENT_PAGES_PATH && method === "GET") return json(res, 200, pages.list(clock()), noStore);
+    if (path === AGENT_PAGES_PATH && method === "POST") {
+      const input = await pageInput(req);
+      if ("error" in input) {
+        return json(res, input.status, { error: input.error }, input.close ? { ...noStore, Connection: "close" } : noStore);
+      }
+      const result = pages.put(who.actor, input, clock());
+      if ("error" in result) return json(res, result.error === "not_yours" ? 403 : 409, { error: result.error }, noStore);
+      pageChanged(input.slug);
+      return json(res, result.created ? 201 : 200, result.page, noStore);
+    }
+    if (path !== AGENT_PAGES_PATH && method === "DELETE") {
+      const slug = path.slice(AGENT_PAGES_PATH.length + 1);
+      if (!PAGE_SLUG.test(slug)) return json(res, 400, { error: "bad_slug" }, noStore);
+      const error = pages.remove(who.actor, slug, clock());
+      if (error) return json(res, error === "not_yours" ? 403 : 404, { error }, noStore);
+      pageChanged(slug);
+      return json(res, 200, { removed: true }, noStore);
+    }
+    return json(res, 405, { error: "method_not_allowed" }, { ...noStore, Allow: path === AGENT_PAGES_PATH ? "GET, POST" : "DELETE" });
+  }
+
   async function agentApi(req: IncomingMessage, res: ServerResponse, path: string) {
     const method = req.method ?? "GET";
     if (path === "/api/agent/outside" && (method === "GET" || method === "POST")) return agentOutside(req, res, method);
+    if (path === AGENT_PAGES_PATH || path.startsWith(AGENT_PAGES_PATH + "/")) return agentPages(req, res, path, method);
     if (path.startsWith("/api/agent/memory/")) {
       if (!p.memory) return json(res, 404, { error: "memory_off" });
       const who = agentCaller(req, res, p.memory.agents);
@@ -1158,6 +1191,7 @@ export function startHttp(p: {
           return answer;
         },
         scheduled,
+        pages,
         comments,
         asks: () => escalations.board().items,
         later: () => decisionLater.read(),
@@ -1800,6 +1834,16 @@ export function startHttp(p: {
   const rights = new CockpitRights({ store: p.store, laneTopic: laneTopicOf });
   const forWhom = (event: Event) => rights.audience(event);
   const cockpitFeed = new CockpitFeed(clock, undefined, undefined, (person, frame) => rights.sees(person, frame));
+  const pageChanged = (slug: string) => {
+    cockpitFeed.publish([{ type: "page.changed", slug }], { actor: OWNER_ID, audience: [OWNER_ID] });
+  };
+  const sweepPages = () => {
+    if (heldNow()) return;
+    try { for (const slug of pages.expire(clock())) pageChanged(slug); }
+    catch (error) { log.error("could not expire pages", error); }
+  };
+  const pageSweep = setInterval(sweepPages, 60_000).unref();
+  sweepPages();
   const publishDecisions = (events: Event[]) => {
     cockpitFeed.publish(events, { actor: OWNER_ID, audience: [OWNER_ID] });
   };
@@ -2892,6 +2936,7 @@ export function startHttp(p: {
       const stopped = stopRelay?.();
       watch.stop();
       clearInterval(outsideTimer);
+      clearInterval(pageSweep);
       stopCockpitRoster();
       stopPulls?.();
       stopManagerQueue?.();

@@ -172,6 +172,9 @@ pub enum Event {
         /// Person who changed, or null when the change concerns the list as a whole.
         person_id: Present<crate::PersonId>,
     },
+    /// Re-read the list and any open page with this slug.
+    #[serde(rename = "page.changed")]
+    PageChanged { slug: crate::PageSlug },
     #[serde(other)]
     #[schemars(skip)]
     Unknown,

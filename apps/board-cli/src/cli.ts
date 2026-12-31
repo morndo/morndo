@@ -5,7 +5,8 @@
 // be reached or didn't answer in a shape this CLI knows.
 import { inboxItems, isDecisionAnswered, isIdleForStale, outsideSender, staleMessage, staleTasks, watchedKeys, type JudgedWait, type MergeRecord, type MergedView, type OutsideMessage, type Task, type TaskEvent, type TaskKey, type TaskStatus, type Wait } from "@morndo/domain";
 import { mapLimit } from "@morndo/service-kit";
-import { LaneUsage } from "@morndo/protocol";
+import { AGENT_PAGES_PATH, LaneUsage, PAGE_HTML_MAX, PAGE_SLUG } from "@morndo/protocol";
+import { pageLink, pageNotes, pageRefusal } from "./page.ts";
 import { promptFor } from "./prompt.ts";
 import { lintWhy, proofBlock, whyTokens, type ProofView } from "./proof-text.ts";
 import { USAGE_PATH, usageLines } from "./usage.ts";
@@ -15,7 +16,7 @@ export type Io = {
   lane: () => Promise<string | null>;        // this lane's name when the environment doesn't say (tmux's window name)
   out: (line: string) => void;
   err: (line: string) => void;
-  readFile?: (path: string) => Promise<string>;   // what `brief --file <file>` reads (main.ts wires the disk)
+  readFile?: (path: string, maxBytes?: number) => Promise<string>;   // main.ts wires files and stdin
 };
 export type Env = { MORNDO_HUB?: string | undefined; MORNDO_AGENT_TOKEN?: string | undefined; MORNDO_LANE?: string | undefined; MORNDO_ACCOUNT?: string | undefined };
 
@@ -59,6 +60,9 @@ export const HELP = `morndo-board: the team's board, for the manager and the lan
   tell [--now] [--from <who>] [--key <key>] "<text>"|-
                                         leave a message for the Manager
   Use --now only when production is harmed, somebody is in danger or a break-in, a person waits for an answer today, a deadline within the hour.
+  page put <slug> --title "<t>" <file>|-  file or replace an HTML page and print its link
+  page list [--json]                     list the pages the hub holds
+  page remove <slug>                    remove an HTML page
   outside [<id>] [--json]               the last seven days of outside messages (manager only)
   whoami                                who the hub takes this call for
   prompt --role manager|worker          the instructions block for a lane's prompt
@@ -298,7 +302,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
   const outside = cmd === "tell" || cmd === "outside";
   const redact = (line: string) => {
     const credential = env.MORNDO_AGENT_TOKEN;
-    return outside && credential ? line.replaceAll(credential, "[redacted]") : line;
+    return (outside || cmd === "page") && credential ? line.replaceAll(credential, "[redacted]") : line;
   };
   const text = (f: string) => (typeof flags[f] === "string" ? (flags[f] as string) : undefined);
   // Under --json, stdout is exactly one JSON document (jq reads it), so every sentence that is not that document goes
@@ -321,7 +325,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
     const token = env.MORNDO_AGENT_TOKEN ?? "";
     if (!hub || !token) throw new Usage("set MORNDO_HUB (the hub's address) and MORNDO_AGENT_TOKEN (from `morndo agent-token new`)");
     const lane = outside ? null : env.MORNDO_LANE?.trim() || (await io.lane());
-    const call = async (method: "GET" | "POST", path: string, body?: unknown, markdown?: string): Promise<Record<string, unknown>> => {
+    const call = async (method: "GET" | "POST" | "DELETE", path: string, body?: unknown, markdown?: string): Promise<Record<string, unknown>> => {
       let res: Response;
       try {
         res = await io.fetch(`${hub}${path}`, {
@@ -337,6 +341,10 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
       try { data = await res.json(); } catch { throw new Unreachable(`the hub at ${hub} answered ${res.status} without JSON`); }
       if (typeof data !== "object" || data === null) throw new Unreachable(`the hub answered ${res.status} in a shape this CLI doesn't know`);
       const d = data as Record<string, unknown>;
+      if (!res.ok && cmd === "page") {
+        const words = pageRefusal(d.error);
+        if (words) throw new Refused(words, res.status);
+      }
       if (!res.ok && outside) throw new Refused(outsideRefusal(d.error, res.status), res.status);
       if (!res.ok) throw new Refused(explain(typeof d.error === "string" ? d.error : `http_${res.status}`, typeof d.other === "string" ? d.other : undefined, typeof d.from === "string" ? d.from : undefined, typeof d.detail === "string" ? d.detail : undefined), res.status);
       return d;
@@ -453,6 +461,39 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
         } else throw new Usage(usage);
         io.out(asJson ? JSON.stringify(data) : String(data.id));
         return 0;
+      }
+      case "page": {
+        const [action, slug, file] = rest;
+        const usage = 'usage: morndo-board page put <slug> --title "<t>" <file>|-, page list [--json], or page remove <slug>';
+        if (action === "list" && rest.length === 1 && Object.keys(flags).every(f => f === "json")) {
+          const data = await call("GET", AGENT_PAGES_PATH);
+          const items = data.items as { slug: string; title: string; by: string; updatedAt: string }[] | undefined;
+          if (!Array.isArray(items)) throw new Unreachable("the hub didn't give a page list");
+          if (asJson) io.out(redact(JSON.stringify(data)));
+          else if (!items.length) io.out("No pages.");
+          else for (const page of items) io.out(redact(`${pageLink(page.slug)}  ${page.title}  (${page.by})`));
+          return 0;
+        }
+        if (!slug || !PAGE_SLUG.test(slug)) throw new Usage(pageRefusal("bad_slug") ?? usage);
+        const title = text("title");
+        if (action === "put" && rest.length === 3 && file && title && Object.keys(flags).every(f => f === "title") && io.readFile) {
+          let html: string;
+          try { html = await io.readFile(file, PAGE_HTML_MAX); }
+          catch (error) {
+            if (error instanceof RangeError) throw new Usage("the page can hold at most 4 MiB of UTF-8 HTML");
+            throw new Usage(file === "-" ? "couldn't read the HTML from stdin" : "couldn't read the HTML file");
+          }
+          await call("POST", AGENT_PAGES_PATH, { slug, title, html });
+          io.out(pageLink(slug));
+          for (const note of pageNotes(html)) io.err(note);
+          return 0;
+        }
+        if (action === "remove" && rest.length === 2 && !Object.keys(flags).length) {
+          await call("DELETE", `${AGENT_PAGES_PATH}/${slug}`);
+          io.out(`Removed ${slug}.`);
+          return 0;
+        }
+        throw new Usage(usage);
       }
       case "tell": {
         const usage = 'usage: morndo-board tell [--now] [--from <who>] [--key <key>] "<text>"|-';

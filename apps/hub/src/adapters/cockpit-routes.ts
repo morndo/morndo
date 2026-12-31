@@ -25,6 +25,8 @@ import { draftsView } from "../application/cockpit-views/lists.ts";
 import { settingsView } from "../application/cockpit-views/settings.ts";
 import { log } from "./log.ts";
 import { isManagerThread } from "../application/manager-chat.ts";
+import type { PageStore } from "./page-store.ts";
+import { PAGE_SLUG } from "@morndo/protocol";
 import { redactFeed } from "./view-redact.ts";
 
 export type CockpitHttp = {
@@ -59,6 +61,7 @@ export type CockpitHttp = {
   signIn: (id: string) => Promise<SignInState | null>;
   asks: () => readonly EscalationView[];
   scheduled: ScheduledBriefs;
+  pages: PageStore;
   later?: () => LaterFor;
   /** The topics, lanes and history the reader may see, by the topic page's own rule. */
   briefFacts: (person: string, since: number) => BriefFacts;
@@ -118,7 +121,7 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
   }
   const place = officeNameOf(http.officeName, who.person === OWNER_ID ? hostname() : "Morndo");
   // What only the owner reads: refused before any lookup, so a member learns nothing of what is there (H22 c).
-  if (reader.kind !== "owner" && (parts[0] === "comments" || parts[0] === "briefs" || (parts.length === 3 && parts[0] === "topics" && parts[2] === "access")
+  if (reader.kind !== "owner" && (parts[0] === "pages" || parts[0] === "comments" || parts[0] === "briefs" || (parts.length === 3 && parts[0] === "topics" && parts[2] === "access")
     || (parts.length === 1 && OWNER_VIEWS.has(parts[0] ?? "")))) {
     return refuse(res, http.headers, 403, "forbidden", "This is the owner's.");
   }
@@ -133,6 +136,17 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
     });
     res.end(method === "HEAD" ? undefined : file.bytes);
     return;
+  }
+  if (parts[0] === "pages" && parts.length <= 2) {
+    if (method !== "GET") {
+      // The response body for HEAD is suppressed by the HTTP server.
+      const headers = { ...http.headers, Allow: "GET" };
+      return refuse(res, headers, 405, "methodNotAllowed", "Use GET for pages.");
+    }
+    const slug = parts[1];
+    if (slug === undefined) return send(res, http.headers, 200, http.pages.list(http.now()));
+    const page = PAGE_SLUG.test(slug) ? http.pages.read(slug, http.now()) : null;
+    return page ? send(res, http.headers, 200, page) : refuse(res, http.headers, 404, "notFound", "No page with that slug.");
   }
   if (parts[0] === "briefs" && parts.length <= 2) {
     if (method !== "GET" && method !== "HEAD") return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for earlier briefs.");

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::Present;
 
 /// Current version of the cockpit wire contract.
-pub const CONTRACT_VERSION: &str = "1.23.0";
+pub const CONTRACT_VERSION: &str = "1.24.0";
 /// Schema identifier for this major version.
 pub const CONTRACT_ID: &str = "urn:morndo:cockpit-api:1";
 
@@ -62,10 +62,12 @@ fn id_pattern_matches(pattern: &str, value: &str) -> bool {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
         }),
+        PAGE_PATTERN => value.len() <= 64 && slug(value),
         _ => slug(value),
     }
 }
 
+const PAGE_PATTERN: &str = "^[a-z0-9][a-z0-9-]{0,63}$";
 const MESSAGE_PATTERN: &str = "^m[0-9]+$";
 const THREAD_PATTERN: &str =
     "^(?:manager|general|(?:topic|lane|decision):[a-z0-9][a-z0-9-]{0,199})$";
@@ -96,6 +98,7 @@ slug_ids! {
     ReportId => "Identifier of a status report.",
     CheckId => "Identifier of a spot check.",
 }
+id!(PageSlug, "Slug of an agent-written page.", PAGE_PATTERN);
 id!(MessageId, "Identifier of a message.", "^m[0-9]+$");
 id!(SignInId, "Identifier of a CLI sign-in.", SIGN_IN_PATTERN);
 id!(
