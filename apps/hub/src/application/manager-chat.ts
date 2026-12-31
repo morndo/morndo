@@ -23,7 +23,6 @@ type Send = Extract<Command, { type: "message.send" }>;
 type Delivery = ManagerChatDelivery & { state: "waiting" | "arrived" | "failed" | "uncertain" };
 type Row = {
   lane?: ChatLane;
-  sessionChanged?: boolean;
   id: string; receipt: string; endpoint: string; request: string; text: string; uploads: string[];
   at: number; attemptedAt: number; confirmedAt?: number; delivery: Delivery;
 };
@@ -84,7 +83,39 @@ const response = (row: Row): Answer => ({
 const refuse = (status: 400 | 403 | 409, code: "badRequest" | "step_up_required" | "idempotencyKeyReused", words: string): Answer =>
   ({ status, body: cockpitProblem(status, code, words) });
 
-export const newConversation = () => refuse(400, "badRequest", SESSION_CHANGED);
+const newConversation = () => refuse(400, "badRequest", SESSION_CHANGED);
+const READ_PREFIX = LANE + "read.";
+const RETENTION_MS = 30 * 24 * 3_600_000;
+type LaneRead = { session: string; at: number };
+
+export function rememberLaneRead(store: Store, id: string, session: string, now: number) {
+  const key = READ_PREFIX + id;
+  store.saveSetting(key, store.seals.seal(JSON.stringify({ session, at: now }), seal(key)));
+}
+
+function readBinding(store: Store, key: string): LaneRead | null {
+  const value = store.setting<string>(key);
+  if (!value) return null;
+  try { return JSON.parse(store.seals.open(value, seal(key))) as LaneRead; }
+  catch { return null; }
+}
+
+export function lastLaneRead(store: Store, id: string, now: number): string | null {
+  const read = readBinding(store, READ_PREFIX + id);
+  return read && read.at >= now - RETENTION_MS ? read.session : null;
+}
+
+export function refuseUnread(store: Store, id: string, retryId?: string | null) {
+  if (retryId) {
+    const key = messagePrefix({ id }) + retryId;
+    const row = readRow(store, key);
+    if (row?.delivery.state === "failed") {
+      const updated = { ...row, delivery: failed(SESSION_CHANGED) };
+      store.saveSetting(key, store.seals.seal(JSON.stringify(updated), seal(key)));
+    }
+  }
+  return newConversation();
+}
 
 type ManagerChatOptions = {
   lane?: ChatLane;
@@ -150,7 +181,7 @@ export class ManagerChat {
       if (!row || row.receipt !== previous.receipt) {
         return refuse(409, "idempotencyKeyReused", "This message has since been tried again.");
       }
-      return row.sessionChanged ? newConversation() : response(this.#current(row));
+      return row.delivery.reason === SESSION_CHANGED ? newConversation() : response(this.#current(row));
     }
     return null;
   }
@@ -164,7 +195,6 @@ export class ManagerChat {
     const replay = this.#replay(command, key, this.#indexes);
     if (replay) return replay;
     const retry = command.retryMessageId ? this.#read(command.retryMessageId) : null;
-    if (lane && command.retryMessageId && (!retry || retry.sessionChanged)) return newConversation();
 
     if (command.retryMessageId && (!retry || this.#current(retry).delivery.state !== "failed" || this.#running.has(retry.receipt))) {
       return refuse(400, "badRequest", "Only a message that could not be sent can be tried again.");
@@ -212,16 +242,14 @@ export class ManagerChat {
     const confirmedAt = "at" in result && !result.delivery ? result.at : current.confirmedAt;
     const saved: Row = {
       ...current, delivery,
-      ...(!result.ok && result.problem === "session_changed" ? { sessionChanged: true } : {}),
       ...(confirmedAt === undefined ? {} : { confirmedAt }),
     };
     this.#write(saved);
     this.#awaitEcho(saved);
     this.#o.changed();
     if (!result.ok && result.problem === "step_up") return refuse(403, "step_up_required", "This command needs a fresh passkey.");
-    // A changed target requires a fresh read. Keep the refusal for replays while the
-    // composer keeps the draft and the page offers no retry into a different session.
-    return saved.sessionChanged ? newConversation() : response(saved);
+    // A refusal keeps the draft in the composer and the failed row available after the next read.
+    return saved.delivery.reason === SESSION_CHANGED ? newConversation() : response(saved);
   }
 
   observe(messages: readonly ObservedMessage[]) {
@@ -315,7 +343,7 @@ export class ManagerChat {
       .all(this.#prefix + "*") as { key: string }[];
     return recent.reverse().flatMap(({ key }) => {
       const row = this.#read(key.slice(this.#prefix.length));
-      return row && !row.sessionChanged ? [row] : [];
+      return row ? [row] : [];
     });
   }
 
@@ -327,7 +355,9 @@ export class ManagerChat {
   #read(id: string): Row | null {
     const row = readRow(this.#o.store, this.#prefix + id);
     const lane = this.#o.lane;
-    if (lane && (!row?.lane || row.lane.session !== lane.session || row.lane.name !== lane.name)) return null;
+    // A failed paste never reached a conversation. Its owner can try the original words
+    // again after reading the current one. Every other receipt belongs to its session.
+    if (lane && row && row.delivery.state !== "failed" && row.lane?.session !== lane.session) return null;
     return row;
   }
 
@@ -420,18 +450,23 @@ function storedRows(store: Store, prefix = messagePrefix()): Row[] {
 }
 
 export function pruneManagerChat(store: Store, now: number) {
-  const before = now - 30 * 24 * 3_600_000;
+  const before = now - RETENTION_MS;
   const expired = new Set<string>();
-  const messages: string[] = [];
+  const records: string[] = [];
   for (const row of [...storedRows(store), ...storedRows(store, LANE + "message.")]) {
     if (row.attemptedAt >= before || (!row.lane && row.delivery.state === "waiting")) continue;
     expired.add(row.id);
-    messages.push(messagePrefix(row.lane) + row.id);
+    records.push(messagePrefix(row.lane) + row.id);
   }
-  if (!expired.size) return;
+  for (const { key } of keys(store, READ_PREFIX)) {
+    const read = readBinding(store, key);
+    if (!read || read.at < before) records.push(key);
+  }
+  if (!records.length) return;
   const drop = store.db.prepare("DELETE FROM settings WHERE key = ?");
   store.transaction(() => {
-    for (const key of messages) drop.run(key);
+    for (const key of records) drop.run(key);
+    if (!expired.size) return;
     for (const { key } of [...keys(store, MANAGER + "request."), ...keys(store, LANE + "request.")]) {
       const request = store.setting<{ id: string }>(key);
       if (request && expired.has(request.id)) drop.run(key);

@@ -14,17 +14,27 @@ owner has its name, caption and link. Both use the Manager’s redaction.
 Other tool calls show only the tool name. Their arguments and results
 stay on the hub.
 
-A sealed send under `lane.chat.` records the window, agent name and
-transcript session. The hub pins the paste to that name and session.
-The node checks them against the live window and session registry. If
-the session changed, a refusal keeps the draft available for review.
-A retry or receipt cannot follow a window into
-another conversation. The transcript still shows the owner’s words
-when history follows a rename or a change of session.
+The hub types only into the conversation the owner last read. A read of
+the newest page records the transcript session for that lane across the
+owner’s devices. Its sealed record under `lane.chat.read.` survives page
+expiry and restart. Each newest read renews it for thirty days. Older
+pages and sends cannot renew it.
 
-The hub drops the page and stops change events ten minutes after the
-last read. A waiting receipt can still match a live echo until its
-deadline. After a restart, only the newest page decides whether a
+A send carries the recorded session and the window’s current name to
+the node. A refusal prompts a fresh inventory check. Only a different
+session in the same window calls for another read. The hub never
+redirects the paste.
+
+A failed send never reached the agent. Its words stay visible across
+renames and session changes. The owner can retry after reading the
+current conversation. Waiting and uncertain receipts follow the window
+and its transcript session through a rename. A conversation that carries
+its history forward still shows the owner’s words.
+
+The hub drops the page and stops routine changes ten minutes after the
+last read. A refusal for a missing or stale read still tells the owner’s
+open chat to reload. A waiting receipt can still match a live echo
+until its deadline. After a restart, only the newest page decides whether a
 waiting send has its echo. A missing reply stays uncertain and the
 hub never types it again on its own.
 

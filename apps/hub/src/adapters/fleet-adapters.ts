@@ -293,7 +293,10 @@ export function fleetPorts(client: FleetClient, o: { files: LocalFileStore | nul
       // It may be in the pane: the caller keeps it in doubt, with the store it went to (spec §3.1). A code that is itself
       // "uncertain" is in doubt whatever its executed says.
       if (e.executed === "maybe" || e.code === "uncertain") throw new SendInDoubt(r.store, `pane.send: ${e.code}: ${e.message}`, { storeSeq: r.storeSeq });
-      if (expectedSession !== undefined && e.code === "no_pane") return refused("session_changed");
+      if (expectedSession !== undefined && e.code === "no_pane") {
+        const now = await sameWindowNewSession(id, pane);
+        return refused(now?.sessionId ? "session_changed" : "no_pane");
+      }
       if (BEFORE_PASTE.has(e.code)) return refused(e.code as SendProblem);
       if (e.code === "node_offline") { view.setStatus(ref.node, "offline"); return refused("node_offline"); }
       if (e.code === "timeout") return refused("busy");                     // the deadline came before typing began

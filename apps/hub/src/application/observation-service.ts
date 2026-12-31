@@ -50,6 +50,7 @@ export type Listener = {
   history(workerId: string, messages: Message[]): void;    // replaces what the watcher holds (a follow was rebuilt)
   transcript?(workerId: string, messages: readonly Message[]): void; // new text for any lane, including a rebuilt follow
   // A message's files once their copies were made (they showed as pending): they replace that message's attachments.
+  watchesAttachments?(workerId: string): boolean;
   attachments?(workerId: string, messageId: string, attachments: Attachment[]): void;
   watching(): string | null;
   // Whether the fleet answers, each time that changes (Task 14; fleet core §7): "unavailable" while no listing can be
@@ -236,7 +237,11 @@ export class ObservationService {
       messages.push(Promise.all(copies)
         .then(() => {
           if (!shown.now) return;
-          for (const l of this.#listeners) if (l.watching() === workerId) l.attachments?.(workerId, message.id, message.attachments ?? []);
+          for (const l of this.#listeners) {
+            if (l.watchesAttachments?.(workerId) ?? (l.watching() === workerId)) {
+              l.attachments?.(workerId, message.id, message.attachments ?? []);
+            }
+          }
         })
         .catch((e: unknown) => { log.warn(`telling a watcher about ${workerId}'s files failed`, e); }));
     }
