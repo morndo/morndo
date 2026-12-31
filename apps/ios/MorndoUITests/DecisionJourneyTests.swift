@@ -58,6 +58,7 @@ final class DecisionJourneyTests: XCTestCase {
         XCTAssertTrue(manager.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Check the fold"].waitForExistence(timeout: 10))
         XCTAssertTrue(manager.isSelected)
+        XCTAssertTrue(app.staticTexts["Check the fold"].isHittable)
         field.tap()
         field.typeText("Next page")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))

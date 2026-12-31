@@ -83,7 +83,7 @@ describe("cockpit feed mapping", () => {
       { body: { type: "WorkerBecameActive", workerId: workerId("node.server.1"), changedAt: 2 } },
       { body: { type: "WorkerNeedsYouChanged", workerId: workerId("node.server.1"), needsYou: false, waitingOn: null } },
       { body: { type: "WorkerMoved", workerId: workerId("node.server.2"), location: "other" } },
-      { body: { type: "WorkerSpoke", workerId: workerId("node.server.1"), at: 3 } },
+      { body: { type: "WorkerSpoke", workerId: workerId("node.server.2"), at: 3 } },
     ]);
     expect(ids).toEqual(["node.server.1"]);
   });

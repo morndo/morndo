@@ -6,6 +6,27 @@ import Testing
 @testable import Morndo
 
 @MainActor struct FirstRunTests {
+    #if DEBUG
+    @Test func aJourneyClearsOnlyItsFirstLaunchAddress() throws {
+        let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let origin = "https://fold.example"
+        let file = PhoneDraftFile(origin: origin, root: root)
+        let other = PhoneDraftFile(origin: "https://leaf.example", root: root)
+        try file.save("Index")
+        try other.save("Fold")
+        let session = PhoneSession(arguments: ["--hub-url", origin, "--clear-manager-draft"])
+        session.prepareDraft(file)
+        #expect(!FileManager.default.fileExists(atPath: file.url.path))
+        #expect(FileManager.default.fileExists(atPath: other.url.path))
+        try file.save("Page")
+        session.prepareDraft(file)
+        #expect(FileManager.default.fileExists(atPath: file.url.path))
+        PhoneSession(arguments: ["--hub-url", origin]).prepareDraft(file)
+        #expect(FileManager.default.fileExists(atPath: file.url.path))
+    }
+    #endif
+
     @Test func feedRereadsTheAffectedPhonePages() async throws {
         let hub = TestHub()
         let app = PhoneWorkspace(hub: hub)

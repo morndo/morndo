@@ -18,6 +18,14 @@ private actor ConversationHub: Hub {
     private let failure: HubFailure?
     private let held: Bool
     private var failedReceipt = false
+    private var secondFailure: HubFailure?
+    private var deliveryState = "failed"
+    private var failsAgain = false
+    func failRetry(with failure: HubFailure? = nil, current: String = "failed") {
+        secondFailure = failure
+        deliveryState = current
+        failsAgain = failure == nil
+    }
     private(set) var retried: Cockpit.MessageId?
     func failFirstDelivery() { failedReceipt = true }
     private var release: CheckedContinuation<Void, Never>?
@@ -41,15 +49,17 @@ private actor ConversationHub: Hub {
         if let failure, keys.count == 1 { throw failure }
         if failedReceipt {
             retried = command.retryMessageId
+            if keys.count == 2, let secondFailure { throw secondFailure }
+            let failed = keys.count == 1 || (keys.count == 2 && failsAgain)
             let data = transcript(older: false)
             let thread = try JSONDecoder().decode(Cockpit.ThreadView.self, from: data)
             guard var item = thread.messages.first else { throw HubFailure.unreachable("fixture") }
             item.notes = nil
             item.text = command.text
-            item.delivery = .init(at: nil, echoId: nil, reason: nil, state: keys.count == 1 ? "failed" : "arrived")
+            item.delivery = .init(at: nil, echoId: nil, reason: nil, state: failed ? "failed" : "arrived")
             let row = String(decoding: try JSONEncoder().encode(item), as: UTF8.self)
             return Data("""
-                {"ok":\(keys.count > 1),"message":\(row),"events":[],"receipt":null,"laneId":null}
+                {"ok":\(!failed),"message":\(row),"events":[],"receipt":null,"laneId":null}
                 """.utf8)
         }
         return Data("{}".utf8)
@@ -68,7 +78,7 @@ private actor ConversationHub: Hub {
     }
 
     private func transcript(older: Bool) -> Data {
-        let delivery = failedReceipt ? #","delivery":{"at":null,"echoId":null,"reason":null,"state":"failed"}"# : ""
+        let delivery = failedReceipt ? #","delivery":{"at":null,"echoId":null,"reason":null,"state":"\#(deliveryState)"}"# : ""
         let note = #"{"id":"one","kind":"note","at":"2026-03-04T10:00:00Z","sender":"Paper","text":"Filed"}"#
         return Data("""
             {"id":"manager","agents":null,"pinned":null,"placeholder":"","reading":null,"scope":null,
@@ -356,6 +366,62 @@ private actor ConversationHub: Hub {
         #expect(await hub.retried == "last")
         #expect(await hub.conversationReads == 0)
         #expect(manager.chat.draft.isEmpty)
+    }
+
+    private func refusedWindow(_ hub: ConversationHub) async -> PhoneManager {
+        await hub.failFirstDelivery()
+        let manager = PhoneManager(hub: hub)
+        manager.adopt(.init(kind: .window, laneId: "paper"))
+        manager.draft = "Sample"
+        #expect(!(await manager.send()))
+        return manager
+    }
+
+    @Test func theSecondFailedReceiptExplainsWhyTheWordsRemain() async {
+        let hub = ConversationHub()
+        let manager = await refusedWindow(hub)
+        await hub.failRetry()
+        #expect(!(await manager.send()))
+        #expect(manager.chat.actionFailure == "The message could not be sent.")
+        #expect(!manager.draft.isEmpty)
+    }
+
+    @Test func refusalOnTheBriefChecksTheRowBeforeOfferingANewSend() async {
+        let hub = ConversationHub()
+        let manager = await refusedWindow(hub)
+        await hub.failRetry(with: .http(status: 400, problem: nil), current: "arrived")
+        #expect(!(await manager.send()))
+        #expect(await hub.conversationReads == 1)
+        #expect(manager.chat.actionFailure == "This message was already sent.")
+        #expect(!manager.draft.isEmpty)
+        #expect(await hub.keys.count == 2)
+        #expect(await manager.send())
+        #expect(await hub.retried == nil)
+        #expect(await hub.keys.count == 3)
+    }
+
+    @Test func aLostAnswerKeepsTheRetryKey() async {
+        let hub = ConversationHub()
+        let manager = await refusedWindow(hub)
+        await hub.failRetry(with: .unreachable("offline"), current: "arrived")
+        #expect(!(await manager.send()))
+        #expect(await hub.conversationReads == 0)
+        #expect(await manager.send())
+        let keys = await hub.keys
+        #expect(keys.count == 3 && keys[1] == keys[2])
+        #expect(await hub.retried == "last")
+    }
+
+    @Test func theSentTargetAppearsOnlyWhenTheRowHasLoaded() async {
+        let hub = ConversationHub()
+        let manager = await refusedWindow(hub)
+        manager.atBottom = false
+        #expect(manager.chat.sentMessage != nil)
+        #expect(manager.arrivedSend == nil)
+        await manager.setVisible(true)
+        #expect(manager.arrivedSend == "last")
+        #expect(!manager.followsLastRow(me: "reader"))
+        #expect(manager.followsLastRow(me: "paper"))
     }
 
     @Test func onlyTheManagerThreadRefreshesTheChat() {
