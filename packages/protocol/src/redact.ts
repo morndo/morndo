@@ -37,15 +37,18 @@ const KEY_SHAPES: readonly { prefix: string; min: number; body: RegExp }[] = [
 
 const ALNUM = /[A-Za-z0-9]/;
 
-// The unfinished key this line ends in, if it does. Only a key whose body runs to the end of the line counts, so each
-// shape is looked for in and just before the line's trailing run of body characters, not from every prefix in it.
+// The unfinished key this line ends in, if it does. A prefix can qualify only if its end reaches the trailing run of
+// body characters. Find the first prefix before scanning that run, since no candidate ends before it does.
 function unfinishedAtEnd(line: string): { body: RegExp } | null {
   // The longest prefix that runs to the end of the line wins, so `sk-ant-` is not also read as a short `sk-`.
   let best: { at: number; prefixLen: number; short: boolean; body: RegExp } | null = null;
   for (const shape of KEY_SHAPES) {
+    const first = line.indexOf(shape.prefix);
+    if (first < 0) continue;
+    const end = first + shape.prefix.length;
     let tail = line.length;
-    while (tail > 0 && shape.body.test(line[tail - 1] ?? "")) tail--;
-    let at = line.indexOf(shape.prefix, Math.max(0, tail - shape.prefix.length));
+    while (tail > end && shape.body.test(line[tail - 1] ?? "")) tail--;
+    let at = line.indexOf(shape.prefix, tail - shape.prefix.length);
     while (at > 0 && ALNUM.test(line[at - 1] ?? "")) at = line.indexOf(shape.prefix, at + 1);
     if (at < 0) continue;
     if (best === null || at < best.at || (at === best.at && shape.prefix.length > best.prefixLen)) {
@@ -61,17 +64,18 @@ function unwrapKeyLines(text: string): string {
   const out: string[] = [];
   for (const line of lines) {
     const prev = out.at(-1);
-    const open = prev !== undefined ? unfinishedAtEnd(prev) : null;
     // The lookahead keeps a long indent before a `\r` from being tried again at every length.
-    const indented = open ? /^[ \t]+(?![ \t])(.*)$/.exec(line) : null;
-    const rest = indented?.[1];
-    if (open && prev !== undefined && rest) {
-      let n = 0;
-      while (n < rest.length && open.body.test(rest[n] ?? "")) n++;
-      if (n > 0) {
-        out[out.length - 1] = prev + rest.slice(0, n);
-        if (n < rest.length) out.push(rest.slice(n));
-        continue;
+    const rest = /^[ \t]+(?![ \t])(.+)$/.exec(line)?.[1];
+    if (prev !== undefined && rest) {
+      const open = unfinishedAtEnd(prev);
+      if (open) {
+        let n = 0;
+        while (n < rest.length && open.body.test(rest[n] ?? "")) n++;
+        if (n > 0) {
+          out[out.length - 1] = prev + rest.slice(0, n);
+          if (n < rest.length) out.push(rest.slice(n));
+          continue;
+        }
       }
     }
     out.push(line);
@@ -80,15 +84,15 @@ function unwrapKeyLines(text: string): string {
 }
 
 const KEY_MATERIAL: readonly (readonly [RegExp, string])[] = [
-  [/\bsk-ant-[A-Za-z0-9_-]{8,}/g, "[redacted]"],
-  [/\bsk-or-v1-[A-Za-z0-9_-]{8,}/g, "[redacted]"],
-  [/\bsk-[A-Za-z0-9_-]{20,}/g, "[redacted]"],
-  [/\bAGE-SECRET-KEY-1[A-Za-z0-9]{8,}/g, "[redacted]"],
+  [/(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{8,}/g, "[redacted]"],
+  [/(?<![A-Za-z0-9])sk-or-v1-[A-Za-z0-9_-]{8,}/g, "[redacted]"],
+  [/(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}/g, "[redacted]"],
+  [/(?<![A-Za-z0-9])AGE-SECRET-KEY-1[A-Za-z0-9]{8,}/g, "[redacted]"],
   // GitHub token prefixes (https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/about-authentication-to-github, fetched 2026-10-10): classic `ghp_`, fine-grained `github_pat_`.
-  [/\bghp_[A-Za-z0-9]{36,}/g, "[redacted]"],
-  [/\bgithub_pat_[A-Za-z0-9_]{20,}/g, "[redacted]"],
+  [/(?<![A-Za-z0-9])ghp_[A-Za-z0-9]{36,}/g, "[redacted]"],
+  [/(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}/g, "[redacted]"],
   // Google API keys start with `AIza` and 35 more characters (https://cloud.google.com/docs/authentication/api-keys, example fetched 2026-10-10).
-  [/\bAIza[0-9A-Za-z_-]{35,}/g, "[redacted]"],
+  [/(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35,}/g, "[redacted]"],
 ];
 
 // An uppercase env name (`DB_PASSWORD`, `FOO_KEY`, `MY_SECRET`) or, in any case, a name whose segments include one of
@@ -217,6 +221,11 @@ function tailnetHosts(run: string, at: number, text: string): string {
 // A string is a replacement as String.prototype.replace reads it; a function gets the match and what replace passes it.
 type Replacement = string | ((match: string, ...rest: any[]) => string);
 
+// Emails and logins like user@github. A run with no domain behind it is matched and kept, so it is not tried again from
+// each of its characters.
+const EMAIL = /[\w.%+-]+(@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?/g;
+const TAILNET_HOST = /[A-Za-z0-9.-]+/g;
+
 export const REDACTIONS: readonly (readonly [RegExp, Replacement])[] = [
   [/(__Host-morndo=)[^;\s"',]*/g, "$1[redacted]"],                                       // the session cookie's value
   [/\b(Bearer\s+)[\w.~+/=-]+/gi, "$1[redacted]"],                                         // bearer tokens
@@ -228,10 +237,8 @@ export const REDACTIONS: readonly (readonly [RegExp, Replacement])[] = [
   [/-----BEGIN [A-Z ]+-----(?:[\s\S]*?(-----END [A-Z ]+-----)|[\s\S]*)/g,
     (match: string, end: string | undefined) => (end === undefined ? match : "[pem redacted]")],
   [new RegExp(`("(?:${SECRET_FIELDS})"\\s*:\\s*")(?:[^"\\\\]|\\\\.)*(")`, "g"), "$1[redacted]$2"],
-  // Emails and logins like user@github. A run with no domain behind it is matched and kept, so it is not tried again from
-  // each of its characters.
-  [/[\w.%+-]+(@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?/g, (run: string, domain: string | undefined) => (domain === undefined ? run : "[email]")],
-  [/[A-Za-z0-9.-]+/g, tailnetHosts],                                                       // MagicDNS names
+  [EMAIL, (run: string, domain: string | undefined) => (domain === undefined ? run : "[email]")],
+  [TAILNET_HOST, tailnetHosts],                                                           // MagicDNS names
   [/(?<![\d.])100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(?!\d)/g, "[tailnet-ip]"],   // 100.64.0.0/10
   [/\bfd7a:115c:a1e0(?::[0-9a-f]{0,4})*/gi, "[tailnet-ip]"],                              // fd7a:115c:a1e0::/48
 ];
@@ -240,6 +247,8 @@ export const REDACTIONS: readonly (readonly [RegExp, Replacement])[] = [
 export function redactText(text: string, home: string): string {
   let out = redactKeyMaterial(text);
   for (const [pattern, replacement] of REDACTIONS) {
+    if (pattern === EMAIL && !out.includes("@")) continue;
+    if (pattern === TAILNET_HOST && !/\.ts\.net/i.test(out)) continue;
     out = typeof replacement === "string" ? out.replace(pattern, replacement) : out.replace(pattern, replacement);
   }
   if (home && home !== "/") out = out.replace(new RegExp(`${escape(home.replace(/\/+$/, ""))}(?=$|[^\\w-])`, "g"), "~");
