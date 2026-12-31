@@ -107,6 +107,7 @@ export async function startInProcessHub(o: {
   readingsGate?: "warn" | "enforce";
   engines?: { bin: string; env: NodeJS.ProcessEnv }; transcriber?: Transcriber | null;
   locate?: () => { transcriber: Transcriber | null; unavailable: TranscriberProbe | null } | null;
+  outside?: boolean;
   queue?: (store: Store) => ManagerQueue; manager?: string; typed?: string[]; alerts?: AlertsService;
   steering?: (store: Store) => SteeringService;
   watch?: Watch; ledger?: (() => LedgerRead) | null;
@@ -233,6 +234,7 @@ export async function startInProcessHub(o: {
     ...(o.changes ? { changes: o.changes } : {}),
     push: { publicKey: vapid.publicKey, notifications },
     board: { service: board, agents, proof }, usage, jobs, briefs,
+    ...(o.outside ? { outside: true } : {}),
     engines: o.engines ? new EnginesService({ cli: enginesCli(o.engines.bin, o.engines.env), store, policy: () => access.policy(), ...(o.now ? { now: o.now } : {}) }) : null,
     updatesService: o.updates ? new UpdatesService({
       fleet: o.updates.fleet, cli: o.updates.cli, sign: principalSigner(identity), store,
