@@ -19,11 +19,13 @@ private actor ConversationHub: Hub {
     private let held: Bool
     private var failedReceipt = false
     private var secondFailure: HubFailure?
-    private var deliveryState = "failed"
+    private var failNextRead = false
+    private var deliveryState: String? = "failed"
     private var failsAgain = false
-    func failRetry(with failure: HubFailure? = nil, current: String = "failed") {
+    func failRetry(with failure: HubFailure? = nil, current: String? = "failed", loseRead: Bool = false) {
         secondFailure = failure
         deliveryState = current
+        failNextRead = loseRead
         failsAgain = failure == nil
     }
     private(set) var retried: Cockpit.MessageId?
@@ -74,16 +76,21 @@ private actor ConversationHub: Hub {
         }
         guard path.hasPrefix("/threads/manager") else { throw HubFailure.unreachable("fixture") }
         conversationReads += 1
+        if failNextRead {
+            failNextRead = false
+            throw HubFailure.unreachable("offline")
+        }
         return transcript(older: path.contains("?cursor="))
     }
 
     private func transcript(older: Bool) -> Data {
-        let delivery = failedReceipt ? #","delivery":{"at":null,"echoId":null,"reason":null,"state":"\#(deliveryState)"}"# : ""
+        let newestId = deliveryState == nil ? "other" : "last"
+        let delivery = failedReceipt ? #","delivery":{"at":null,"echoId":null,"reason":null,"state":"\#(deliveryState ?? "arrived")"}"# : ""
         let note = #"{"id":"one","kind":"note","at":"2026-03-04T10:00:00Z","sender":"Paper","text":"Filed"}"#
         return Data("""
             {"id":"manager","agents":null,"pinned":null,"placeholder":"","reading":null,"scope":null,
              "since":null,"sub":null,"suggestions":[],"title":"Manager","nextCursor":\(older ? "null" : "\"page\""),
-             "messages":[{"id":"\(older ? "first" : "last")","at":"2026-03-04T\(older ? "09" : "10"):00:00Z",
+             "messages":[{"id":"\(older ? "first" : newestId)","at":"2026-03-04T\(older ? "09" : "10"):00:00Z",
              "actions":[]\(delivery),"addressee":null,"attachment":null,"decisionId":null,"model":null,"label":null,
              "threadCard":null,"readBack":null,"page":null,"text":"Sample","notes":\(older ? "null" : "[\(note)]"),
              "audience":{"kind":"owner"},"author":{"kind":"agent","id":"paper","name":"Paper","shortName":"Paper",
@@ -389,14 +396,36 @@ private actor ConversationHub: Hub {
         #expect(!manager.draft.isEmpty)
     }
 
-    @Test func refusalOnTheBriefChecksTheRowBeforeOfferingANewSend() async {
+    @Test(arguments: [false, true])
+    func refusalOnTheBriefSettlesOnTheFirstGoodRead(loseRead: Bool) async {
+        await checkRefusal(state: "arrived", notice: "This message was already sent.", loseRead: loseRead)
+    }
+
+    @Test(arguments: ["uncertain", "waiting"])
+    func anUnconfirmedRetryNeedsAnotherPress(state: String) async {
+        await checkRefusal(state: state, notice: "This message is not confirmed yet. Look at the Manager page before you send it again.")
+    }
+
+    @Test func aRefusedRowOutsideTheNewestPageNeedsAnotherPress() async {
+        await checkRefusal(state: nil, notice: "This message may already be sent. Look at the Manager page before you send it again.")
+    }
+
+    private func checkRefusal(state: String?, notice: String, loseRead: Bool = false) async {
         let hub = ConversationHub()
         let manager = await refusedWindow(hub)
-        await hub.failRetry(with: .http(status: 400, problem: nil), current: "arrived")
+        let before = manager.draft
+        await hub.failRetry(with: .http(status: 400, problem: nil), current: state, loseRead: loseRead)
         #expect(!(await manager.send()))
         #expect(await hub.conversationReads == 1)
-        #expect(manager.chat.actionFailure == "This message was already sent.")
-        #expect(!manager.draft.isEmpty)
+        if loseRead {
+            #expect(manager.chat.failedReceipt != nil)
+            #expect(manager.chat.readFailure != nil)
+            await manager.chat.load()
+            #expect(await hub.conversationReads == 2)
+        }
+        #expect(manager.chat.actionFailure == notice)
+        let kept = manager.draft == before
+        #expect(kept)
         #expect(await hub.keys.count == 2)
         #expect(await manager.send())
         #expect(await hub.retried == nil)
