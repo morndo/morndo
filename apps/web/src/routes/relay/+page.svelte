@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import ChevronLeft from "@lucide/svelte/icons/chevron-left";
-  import { api, ApiError } from "$lib/api.ts";
-  import { stepUp, withStepUp } from "$lib/stepup.ts";
+  import { api, ApiError } from "#lib/api.ts";
+  import { stepUp, withStepUp } from "#lib/stepup.ts";
 
   type Entry<T> = { time: number; body?: T; fetched?: number; unreadable?: boolean };
   type Pending = {
