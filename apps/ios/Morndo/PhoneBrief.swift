@@ -64,7 +64,6 @@ struct PhoneBrief: View {
     @Binding var tabs: PhoneTabs
     @State private var scrolled = false
     @State private var sending: Set<Cockpit.DecisionId> = []
-    @State private var failedRows: [Cockpit.DecisionId: String] = [:]
     @State private var capturePositioned = false
     @State private var position = ScrollPosition()
     @State private var decisionsCardTop: CGFloat?
@@ -130,12 +129,6 @@ struct PhoneBrief: View {
         .refreshable { await workspace.refresh() }
         .onChange(of: tabs.topRequest) {
             if tabs.selected == .brief { position.scrollTo(edge: .top) }
-        }
-        .onChange(of: tabs.path) {
-            if !tabs.path.isEmpty { failedRows.removeAll() }
-        }
-        .onChange(of: tabs.selected) { old, _ in
-            if old == .brief { failedRows.removeAll() }
         }
     }
 
@@ -274,7 +267,7 @@ struct PhoneBrief: View {
             } else if row.state != .open, !row.doneNote.isEmpty {
                 Text(row.doneNote).phoneSans(15).foregroundStyle(PhoneColor.secondary)
             }
-            if refusal == nil, let failure = failedRows[row.id] {
+            if refusal == nil, let failure = workspace.quickAnswerFailure(row.id) {
                 Text(failure).phoneSans(14).foregroundStyle(PhoneColor.muted)
             }
 
@@ -316,24 +309,22 @@ struct PhoneBrief: View {
     }
 
     private func recommendation(_ row: Cockpit.BriefDecision) -> String? {
-        guard row.canDecide, row.state == .open, row.rule == nil,
-              let detail = workspace.brief.detail(for: row.id) else { return nil }
-        return PhoneWorkspace.quickAnswerLabel(for: detail)
+        guard row.canDecide, row.state == .open, row.rule == nil else { return nil }
+        if let detail = workspace.brief.detail(for: row.id) { return PhoneWorkspace.quickAnswerLabel(for: detail) }
+        return workspace.failedQuickAnswerLabel(row.id)
     }
 
     private func answer(_ row: Cockpit.BriefDecision, shownLabel: String) async {
         guard sending.insert(row.id).inserted else { return }
         defer { sending.remove(row.id) }
-        failedRows[row.id] = nil
-        failedRows[row.id] = await workspace.answerQuickly(row.id, shownLabel: shownLabel)
-        await workspace.refresh()
+        let failure = await workspace.answerQuickly(row.id, shownLabel: shownLabel)
+        if failure == nil || workspace.hasKeptQuickAnswer(row.id) { await workspace.refresh() }
     }
 
     private func takeBack(_ id: Cockpit.DecisionId) async {
         guard sending.insert(id).inserted else { return }
         defer { sending.remove(id) }
-        failedRows[id] = nil
-        failedRows[id] = await workspace.undoQuickAnswer(id)
+        _ = await workspace.undoQuickAnswer(id)
     }
 
     private func overnightRow(_ row: PhoneBriefRows.Overnight) -> some View {

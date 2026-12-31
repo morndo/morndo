@@ -96,6 +96,7 @@ final class DecisionModel {
     private let hub: any Hub
     private(set) var view: Cockpit.DecisionView?
     private var readFailure: String?
+    private var readError: HubFailure?
     private var actionError: HubFailure?
     var actionFailure: String? { actionError?.words(record: "decision") }
     var actionRefusal: String? {
@@ -107,6 +108,25 @@ final class DecisionModel {
     }
     private(set) var acting = false
     var failure: String? { actionFailure ?? readFailure }
+
+    enum FailureKind: Equatable {
+        case refused(status: Int)
+        case uncertain
+        case retryable
+    }
+
+    var readFailureKind: FailureKind? { Self.failureKind(readError, sending: false) }
+    var commandFailureKind: FailureKind? { Self.failureKind(actionError, sending: true) }
+
+    private static func failureKind(_ error: HubFailure?, sending: Bool) -> FailureKind? {
+        switch error {
+        case nil: return nil
+        case .http(let status, _) where status == 404 || status == 409: return .refused(status: status)
+        case .http(let status, _) where sending && (500...599).contains(status): return .uncertain
+        case .unreachable where sending: return .uncertain
+        default: return .retryable
+        }
+    }
 
     init(hub: any Hub, id: Cockpit.DecisionId) {
         self.hub = hub
@@ -124,8 +144,10 @@ final class DecisionModel {
             offersReadAt = hubNow(at: requestedAt)
             questions.title = loaded.title
             readFailure = nil
+            readError = nil
         } catch {
-            if (error as? HubFailure)?.isNotFound == true { view = nil }
+            readError = (error as? HubFailure) ?? .unreachable("decision read failed")
+            if readError?.isNotFound == true { view = nil }
             readFailure = (error as? HubFailure)?.words(record: "decision") ?? "The hub cannot be reached."
         }
     }
