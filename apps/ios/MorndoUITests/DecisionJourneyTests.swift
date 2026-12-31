@@ -199,7 +199,7 @@ final class DecisionJourneyTests: XCTestCase {
 
         // Open a row below the top of the roster and come back to that offset.
         app.swipeUp()
-        let lower = app.buttons["agent-row-archive-1"]
+        let lower = app.buttons["agent-row-archive-12"]
         for _ in 0..<3 where !lower.isHittable { app.swipeUp() }
         XCTAssertTrue(lower.isHittable)
         let offset = lower.frame.minY
