@@ -30,6 +30,14 @@ private actor AgentHub: Hub {
         self.offline = offline
     }
 
+    private var roster = PhoneHubFixtures.sidebar
+
+    func removeFromRoster() throws {
+        var sidebar = try JSONDecoder().decode(Cockpit.SidebarView.self, from: roster)
+        sidebar.managerLanes = []
+        roster = try JSONEncoder().encode(sidebar)
+    }
+
     func offline(_ value: Bool) { offline = value }
     func changeConversation() { reject = true }
     func waitForSend() async {
@@ -43,6 +51,11 @@ private actor AgentHub: Hub {
 
     func get(_ path: String) async throws -> Data {
         reads.append(path)
+        if path == "/sidebar" { return roster }
+        if path == "/brief" { return PhoneHubFixtures.brief(0) }
+        if !path.hasPrefix("/lanes/") && !path.hasPrefix("/threads/") {
+            throw HubFailure.http(status: 404, problem: nil)
+        }
         if path.hasPrefix("/lanes/") {
             if kind == "gone" { throw HubFailure.http(status: 404, problem: nil) }
             let session = kind == "session"
@@ -266,6 +279,114 @@ private actor AgentHub: Hub {
         manager.draft = "Check the index."
         #expect(await manager.send())
         #expect(await hub.sends.last?.page == Page.manager.chatPlace.page)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func returningDuringASendKeepsOneComposerAndItsNewDraft() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = PhoneDraftFile(origin: "https://fold.example", root: root)
+        let hub = AgentHub()
+        let workspace = PhoneWorkspace(hub: hub, draftFile: file)
+        await workspace.sceneChanged(.active)
+        defer { workspace.pause() }
+        let row = try workspaceRow(workspace)
+        let agent = try await open(row, in: workspace)
+        agent.conversation.draft = "Check the fold."
+        await hub.holdSend()
+        let sending = Task { await agent.conversation.send() }
+        await hub.waitForSend()
+        // Record the result so the held request is released even on a failed assertion.
+        workspace.showChats(agent: nil, manager: false)
+        workspace.openAgent(row)
+        workspace.showChats(agent: row.lane.id, manager: false)
+        let reopened = workspace.currentAgent ?? agent
+        let ready = await waitUntil { reopened.conversation.canWrite }
+        #expect(ready)
+        #expect(reopened === agent)
+        #expect(reopened.conversation.posting)
+        #expect(await reopened.conversation.send() == false)
+        reopened.conversation.draft = "Check the cover."
+        await hub.resume()
+        #expect(await sending.value)
+        let wordsStayed = reopened.conversation.draft == "Check the cover."
+        let fileStayed = try file.agent(row.lane.id).read() == reopened.conversation.draft
+        #expect(wordsStayed)
+        #expect(fileStayed)
+        #expect(await hub.sends.count == 1)
+    }
+
+    @Test func reopeningTenTimesRefreshesOnceAndStartsOnTheAgent() async throws {
+        let hub = AgentHub()
+        let workspace = PhoneWorkspace(hub: hub)
+        await workspace.sceneChanged(.active)
+        defer { workspace.pause() }
+        let row = try workspaceRow(workspace)
+        let first = try await open(row, in: workspace)
+        try #require(await waitUntil {
+            await hub.reads.contains("/threads/lane:\(row.lane.id)")
+        })
+        for visit in 1...10 {
+            await first.selectManager(true)
+            workspace.showChats(agent: row.lane.id, manager: false)
+            workspace.showChats(agent: nil, manager: false)
+            let reopened = try await open(row, in: workspace)
+            #expect(reopened === first)
+            #expect(reopened.showsManager == false)
+            let expected = visit + 1
+            let refreshed = await waitUntil {
+                await hub.reads.filter { $0 == "/threads/lane:\(row.lane.id)" }.count == expected
+            }
+            try #require(refreshed)
+            #expect(await hub.reads.filter { $0 == "/lanes/\(row.lane.id)" }.count == expected)
+        }
+        let before = await hub.reads.count
+        workspace.showChats(agent: nil, manager: false)
+        await first.receive(.laneChanged(.init(laneId: row.lane.id)))
+        #expect(await hub.reads.count == before)
+    }
+
+    @Test func anExpiredDraftAlsoLeavesTheCachedConversation() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = PhoneDraftFile(origin: "https://fold.example", root: root)
+        let hub = AgentHub()
+        let workspace = PhoneWorkspace(hub: hub, draftFile: file)
+        await workspace.sceneChanged(.active)
+        defer { workspace.pause() }
+        let row = try workspaceRow(workspace)
+        let agent = try await open(row, in: workspace)
+        agent.conversation.draft = "Check the fold."
+        workspace.showChats(agent: nil, manager: false)
+        try file.reconcileAgents([], now: Date().addingTimeInterval(-31 * 86_400))
+        try await hub.removeFromRoster()
+        await workspace.refresh()
+        #expect(agent.conversation.draft.isEmpty)
+        let expired = try file.agent(row.lane.id).read().isEmpty
+        #expect(expired)
+    }
+
+    private func workspaceRow(_ workspace: PhoneWorkspace) throws -> PhoneAgents.Row {
+        let lane = try #require(workspace.sidebar.view?.managerLanes.first)
+        return .init(lane: lane, project: nil, ask: nil)
+    }
+
+    private func open(_ row: PhoneAgents.Row, in workspace: PhoneWorkspace) async throws -> PhoneAgent {
+        workspace.openAgent(row)
+        workspace.showChats(agent: row.lane.id, manager: false)
+        let agent = try #require(workspace.currentAgent)
+        try #require(await waitUntil { agent.conversation.canWrite })
+        return agent
+    }
+
+    private func waitUntil(_ condition: () async -> Bool) async -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(2)
+        repeat {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        } while clock.now < deadline
+        return false
     }
 
     @Test func hiddenOrUnrelatedEventsDoNotReadTheThread() async {

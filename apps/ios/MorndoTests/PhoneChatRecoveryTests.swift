@@ -4,6 +4,10 @@ import Testing
 @testable import Morndo
 
 private actor RecoveryHub: Hub {
+    enum OlderRetry: String, CaseIterable {
+        case accepted, refused, lost
+    }
+
     struct Request: Equatable {
         let body: Data
         let key: String
@@ -26,6 +30,8 @@ private actor RecoveryHub: Hub {
     private let retryDelivery: String?
     private let loseFirstReply: Bool
     private let loseRetry: Bool
+    private let olderRetry: OlderRetry?
+    private let stateAfterRefusal: String?
     private var receipt: Cockpit.Message?
     private var receiptKey: String?
     private(set) var requests: [Request] = []
@@ -41,12 +47,15 @@ private actor RecoveryHub: Hub {
     }
 
     init(firstFailure: HubFailure = .unreachable("sample lost reply"), firstDelivery: String? = nil,
-         retryDelivery: String? = nil, loseFirstReply: Bool = false, loseRetry: Bool = false) {
+         retryDelivery: String? = nil, loseFirstReply: Bool = false, loseRetry: Bool = false,
+         olderRetry: OlderRetry? = nil, stateAfterRefusal: String? = nil) {
         self.firstFailure = firstFailure
         self.firstDelivery = firstDelivery
         self.retryDelivery = retryDelivery
         self.loseFirstReply = loseFirstReply
         self.loseRetry = loseRetry
+        self.olderRetry = olderRetry
+        self.stateAfterRefusal = stateAfterRefusal
     }
 
     func act(_ body: Data, key: String) async throws -> Data {
@@ -66,16 +75,29 @@ private actor RecoveryHub: Hub {
             if prior.body != body || firstFailure == Self.conflict { throw Self.conflict }
             if receiptKey == key, let receipt { return try reply(for: receipt) }
         }
+        if requests.count == 2, let olderRetry {
+            switch olderRetry {
+            case .accepted: return try deliver("arrived", key: key)
+            case .refused:
+                receipt = try stateAfterRefusal.map { try Self.row(state: $0) }
+                throw HubFailure.http(status: 400, problem: nil)
+            case .lost: throw firstFailure
+            }
+        }
         if let retryDelivery { return try deliver(retryDelivery, key: key) }
         return Data("{}".utf8)
     }
 
-    private func deliver(_ state: String, key: String) throws -> Data {
-        let row = try JSONDecoder().decode(Cockpit.Message.self, from: Data("""
+    static func row(state: String) throws -> Cockpit.Message {
+        try JSONDecoder().decode(Cockpit.Message.self, from: Data("""
             {"id":"m7","text":"Check the fold.","at":"2026-03-02T09:00:00Z","actions":[],"audience":{"kind":"owner"},
              "author":{"kind":"person","id":"owner","name":"You","shortName":"You"},
              "delivery":{"state":"\(state)","at":null,"echoId":null,"reason":null}}
             """.utf8))
+    }
+
+    private func deliver(_ state: String, key: String) throws -> Data {
+        let row = try Self.row(state: state)
         receipt = row
         receiptKey = key
         return try reply(for: row)
@@ -94,8 +116,9 @@ private actor RecoveryHub: Hub {
         switch path {
         case "/brief": return PhoneHubFixtures.brief(briefCount)
         case "/sidebar": return PhoneHubFixtures.sidebar
-        case "/threads/manager":
-            let thread = Cockpit.ThreadView(id: "manager", messages: [receipt].compactMap { $0 },
+        case "/threads/manager", "/threads/lane:fold":
+            let thread = Cockpit.ThreadView(id: .init(String(path.dropFirst("/threads/".count))),
+                                             messages: [receipt].compactMap { $0 },
                                              placeholder: "", suggestions: [], title: "Manager")
             return try JSONEncoder().encode(thread)
         case "/lanes/paper-382635c9":
@@ -285,6 +308,91 @@ private actor RecoveryHub: Hub {
         #expect(command.retryMessageId == "m7")
         let exactReplay = requests[1] == requests[2]
         #expect(exactReplay)
+    }
+
+    @Test(arguments: RecoveryHub.OlderRetry.allCases, [false, true])
+    fileprivate func retryingAnOlderRowPreservesTheDraftRequest(outcome: RecoveryHub.OlderRetry,
+                                                               restart: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = PhoneDraftFile(origin: "https://fold.example", root: root)
+        let hub = RecoveryHub(olderRetry: outcome)
+        let chat = manager(hub, file: file)
+        chat.draft = "Check the cover."
+        #expect(await chat.send(from: .lane("fold")) == false)
+        let saved = try Data(contentsOf: file.url)
+        let older = try RecoveryHub.row(state: "failed")
+        #expect(await chat.retry(older) == (outcome == .accepted))
+        let fileUnchanged = try Data(contentsOf: file.url) == saved
+        #expect(fileUnchanged)
+
+        let composer = restart ? manager(hub, file: file) : chat
+        let kept = composer.draft == "Check the cover."
+        #expect(kept)
+        #expect(await composer.send())
+        let requests = await hub.requests
+        try #require(requests.count == 3)
+        #expect(requests[0].key != requests[1].key)
+        let exactReplay = requests[0] == requests[2]
+        #expect(exactReplay)
+    }
+
+    @Test func anOlderRowsRetryKeepsItsPageAcrossEditsAndTabs() async throws {
+        let hub = RecoveryHub(firstDelivery: nil)
+        let chat = manager(hub)
+        let older = try RecoveryHub.row(state: "failed")
+        chat.draft = "Check the cover."
+        #expect(await chat.retry(older, from: .lane("fold")) == false)
+        chat.draft = "Check the spine."
+        #expect(await chat.retry(older))
+        let requests = await hub.requests
+        try #require(requests.count == 2)
+        let exactReplay = requests[0] == requests[1]
+        #expect(exactReplay)
+    }
+
+    @Test(arguments: ["uncertain", "missing"], [false, true])
+    func refusedRetryPointsAtTheConversationBeingRead(state: String, agentChat: Bool) async throws {
+        let hub = RecoveryHub(firstDelivery: "failed", olderRetry: .refused,
+                              stateAfterRefusal: state == "missing" ? nil : state)
+        let chat: PhoneChat
+        if agentChat {
+            chat = PhoneAgent(hub: hub, id: "fold").conversation
+            chat.allowAgentWriting(true)
+        } else {
+            chat = manager(hub)
+        }
+        await chat.setVisible(true)
+        chat.draft = "Check the fold."
+        #expect(await chat.send() == false)
+        let failed = try #require(chat.messages.first)
+        #expect(await chat.retry(failed, from: .lane("fold")) == false)
+        let notice = state == "uncertain" ? "This message is not confirmed yet." : "This message may already be sent."
+        let destination = agentChat ? "the conversation" : "the Manager page"
+        #expect(chat.chat.actionFailure == "\(notice) Look at \(destination) before you send it again.")
+    }
+
+    @Test func aReplacedWorkspaceCannotEraseItsSuccessorsDraft() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = PhoneDraftFile(origin: "https://fold.example", root: root)
+        let hub = RecoveryHub(firstDelivery: "arrived")
+        let old = PhoneWorkspace(hub: hub, draftFile: file)
+        old.manager.adopt(.init(kind: .window, laneId: "paper"))
+        old.manager.draft = "Check the fold."
+        await hub.holdFirstSend()
+        let sending = Task { await old.manager.send() }
+        let started = await waitUntil { await hub.requests.count == 1 }
+        old.retire()
+        let next = PhoneWorkspace(hub: RecoveryHub(), draftFile: file)
+        next.manager.adopt(.init(kind: .window, laneId: "paper"))
+        next.manager.draft = "Check the cover."
+        next.manager.flushDraft()
+        await hub.releaseSend()
+        #expect(await sending.value)
+        #expect(started)
+        let kept = try file.read() == next.manager.draft
+        #expect(kept)
     }
 
     @Test func anEditEndsTheAttemptEvenWhenTheWordsAreRestored() async throws {
