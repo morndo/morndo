@@ -58,6 +58,16 @@ describe("localSessions and localTranscripts", () => {
     writeFileSync(join(dir, "sessions", "1.json"), JSON.stringify({ pid: process.pid, sessionId: "s1", tmux: "qa:@0.%1", name: "builder", cwd: "/w", version: "2.1.286", updatedAt: 1 }));
     writeFileSync(join(dir, "projects", "-w", "s1.jsonl"), '{"type":"user","uuid":"u1"}\n{"type":"assistant","uuid":"a1"}\n');
   });
+  it("checks a pinned session in the live pane registry before each paste", async () => {
+    const p = panes();
+    const port = localTmux(p.tmux, sessionRegistry(dir));
+    await port.send("%1", "First.", "one", "builder", "s1");
+    rmSync(join(dir, "sessions", "1.json"));
+    const result = await port.send("%1", "Second.", "two", "builder", "s1");
+    expect(p.typed.map(t => t.text)).toEqual(["First."]);
+    expect(result).toEqual({ problem: "session_changed", typedAt: 0 });
+  });
+
   it("byPane: the registry's live sessions by pane, asynchronously", async () => {
     const byPane = await localSessions(sessionRegistry(dir)).byPane();
     expect([...byPane.keys()]).toEqual(["%1"]);

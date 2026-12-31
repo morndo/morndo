@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { SessionInfo } from "@morndo/node-ops";
 import { afterEach, expect, it, vi } from "vitest";
 import { formatSessionLaneId, managerEchoId } from "@morndo/protocol";
 import type { ThreadView } from "@morndo/cockpit-api";
@@ -12,6 +13,8 @@ import { SteeringService } from "../src/application/steering-service.ts";
 import { expectContract, openFeed, signedCookie } from "./helpers/cockpit.ts";
 import { makeFixtureMember } from "./helpers/people.ts";
 import { frames, get, heard, send, type Owner } from "./helpers/prefs.ts";
+import { fleetRig } from "./helpers/hub-mode.ts";
+import { localNode, memoryBackend } from "./helpers/fake-fleet.ts";
 import { startInProcessHub } from "./inprocess-hub.ts";
 
 const relay = formatSessionLaneId("birch", "maple-session");
@@ -38,6 +41,9 @@ async function grove() {
   const logs = new Map<string, Buffer>();
   let sessionId = "ash-session";
   let currentName = "ash";
+  let offline = false;
+  let conflict = false;
+  let gone = false;
   let count = 0;
   const add = (words: string, type = "assistant", extra = {}, session = sessionId) => {
     const content = type === "assistant" ? [{ type: "text", text: words }] : words;
@@ -46,16 +52,17 @@ async function grove() {
   };
   const log = (id: string) => logs.get(id) ?? Buffer.alloc(0);
   const observation = new ObservationService({
-    listWorkers: async () => ["manager", "ash", "elm", "maple"].map((name, i) => ({
-      id: i === 3 ? relay : "%" + (2 + i), name, location: "Grove", node: "birch", offline: false,
+    listWorkers: async () => ["manager", currentName, "elm", "maple"].map((name, i) => ({
+      id: i === 3 ? relay : gone && i === 1 ? "%7" : "%" + (2 + i), name, location: "Grove", node: "birch", offline, conflict,
       ...(i === 3 ? { session: { engine: "claude" as const, host: "birch", sessionId: "maple-session", state: "running" as const, pending: 0, asks: [] } } : {}),
     })),
     captureMany: async () => new Map(),
   }, 60_000, now, {
-    sessions: { byPane: async () => new Map(["manager-session", sessionId, "elm-session"].map((id, i) => {
+    sessions: { byPane: async () => new Map<string, SessionInfo>(["manager-session", sessionId, "elm-session"].map((id, i) => {
       const pane = "%" + (2 + i);
-      return [pane, { sessionId: id, name: null, pane, cwd: "/example/grove", version: null, pid: 40 + i, status: null }];
-    })) },
+      return [pane, { sessionId: id, name: null, pane, cwd: "/example/grove", version: null, pid: 40 + i, status: null }] as const;
+    }).filter(([, info]) => !!info.sessionId)) },
+    files: { register: async () => ({ id: "tree-picture", size: 12 }) },
     transcripts: {
       size: async id => log(id).length,
       read: async (id, offset, max) => ({ bytes: log(id).subarray(offset, offset + max), eof: offset + max >= log(id).length }),
@@ -79,6 +86,15 @@ async function grove() {
   const who = { hub, cookie: await signedCookie(hub) };
   return {
     who, observation, typed, add,
+    clear() { logs.clear(); },
+    async loseSession() { sessionId = ""; time += 11_000; await observation.poll(); },
+    async roster(state: "offline" | "conflict" | "gone" | "up") {
+      gone = state === "gone";
+      offline = state === "offline";
+      conflict = state === "conflict";
+      await observation.poll();
+    },
+    async retitle() { currentName = "cedar"; await observation.poll(); },
     advance(ms: number) { time += ms; },
     rename() { currentName = "cedar"; },
     async replace(poll = true) {
@@ -113,27 +129,31 @@ it("pages a lane with its own author and folded tool names, binding cursors to l
   expect((await get(g.who, path() + query)).status).toBe(400);
 });
 
-it("keeps the question tool input out of lane notes too", async () => {
+it("shows the agent question with key material removed", async () => {
   const g = await grove();
   g.add("", "assistant", { message: { content: [
-    { type: "tool_use", id: "tree-ask", name: "AskUserQuestion", input: { questions: [{ question: "Private tool argument." }] } },
+    { type: "tool_use", id: "tree-ask", name: "AskUserQuestion", input: { questions: [{ question: "Choose a tree. DB_PASSWORD=sample-hidden-value" }] } },
   ] } });
   await g.observation.poll();
   const view = await read(g.who);
-  expect(JSON.stringify(view)).not.toContain("Private tool argument.");
-  expect(view.messages).toMatchObject([{ notes: [{ text: "AskUserQuestion" }] }]);
+  expect(JSON.stringify(view)).not.toContain("sample-hidden-value");
+  expect(view.messages).toMatchObject([{ text: "Choose a tree. DB_PASSWORD=[redacted]", author: { name: "ash" } }]);
 });
 
-it("keeps a sendfile tool result and its caption inside the hub", async () => {
+it("links the agent file and redacts its caption", async () => {
   const g = await grove();
   g.add("", "assistant", { message: { content: [
-    { type: "tool_use", id: "tree-copy", name: "Bash", input: { command: 'lanes sendfile /example/elm.png "Private caption."' } },
+    { type: "tool_use", id: "tree-copy", name: "Bash", input: { command: 'lanes sendfile /example/elm.png "Tree view. DB_PASSWORD=sample-hidden-value"' } },
   ] } });
   g.add("", "user", { message: { content: [{ type: "tool_result", tool_use_id: "tree-copy", content: "sent /example/elm.png" }] } });
   await g.observation.poll();
+  await expect.poll(async () => (await read(g.who)).messages.at(-1)?.attachment?.name).toBe("elm.png");
   const view = await read(g.who);
-  expect(JSON.stringify(view)).not.toContain("Private caption.");
-  expect(view.messages).toMatchObject([{ notes: [{ text: "Bash" }] }]);
+  expect(JSON.stringify(view)).not.toContain("sample-hidden-value");
+  expect(view.messages).toMatchObject([
+    { notes: [{ text: "Bash" }] },
+    { text: "elm.png — Tree view. DB_PASSWORD=[redacted]", attachment: { name: "elm.png", url: expect.stringContaining("tree-picture") } },
+  ]);
 });
 
 it("only the owner can open a known window thread and the Manager has no lane alias", async () => {
@@ -162,7 +182,7 @@ it("types once with the present name and joins the marked echo after restart", a
   expect(first).toMatchObject({ status: 200, body: { message: { delivery: { state: "waiting" } } } });
   expect(await post(g.who)).toEqual(first);
   expect((await post(g.who, "ash-one", { text: "Different words." })).status).toBe(409);
-  expect(g.typed.mock.calls[0]).toEqual(["%3", expect.any(String), expect.any(String), "ash"]);
+  expect(g.typed.mock.calls[0]).toEqual(["%3", expect.any(String), expect.any(String), "ash", "ash-session"]);
   const words = g.typed.mock.calls[0]![1];
   expect(managerEchoId(words)).toBeTruthy();
   await g.restart();
@@ -213,8 +233,10 @@ it("a lost reply stays uncertain and another session cannot settle it", async ()
   await g.replace();
   g.add(g.typed.mock.calls[0]![1], "user");
   await g.observation.poll();
-  expect((await read(g.who)).messages).toEqual([]);
-  expect(await post(g.who)).toMatchObject({ status: 400, body: { detail: "This agent has started a new conversation. Read it before you send." } });
+  const messages = (await read(g.who)).messages;
+  expect(messages).toMatchObject([{ text: "Check the grove.", author: { name: "You" } }]);
+  expect(messages[0]?.delivery).toBeFalsy();
+  expect(await post(g.who)).toEqual(first);
   expect(g.typed).toHaveBeenCalledTimes(1);
 });
 
@@ -282,4 +304,93 @@ it("pages and signals only opened lanes and drops the kept page after ten minute
     expect(tail.mock.results[1]?.value).toBeDefined();
     expect(await tail.mock.results[1]?.value).not.toBe(await tail.mock.results[0]?.value);
   } finally { feed.ws.terminate(); shared.ws.terminate(); }
+});
+
+it("a rename keeps the question and answer without the former receipt", async () => {
+  const g = await grove();
+  await post(g.who);
+  g.add(g.typed.mock.calls[0]![1], "user");
+  g.add("Grove checked.");
+  await g.observation.poll();
+  expect((await read(g.who)).messages[0]?.delivery?.state).toBe("arrived");
+  await g.retitle();
+  const view = await read(g.who);
+  expect(view.title).toBe("cedar");
+  expect(view.messages.map(row => row.text)).toEqual(["Check the grove.", "Grove checked."]);
+  expect(view.messages[0]?.delivery).toBeFalsy();
+});
+
+it.each(["unopened", "expired"])("settles the live echo while the page is %s", async state => {
+  const g = await grove();
+  if (state === "expired") {
+    await read(g.who);
+    g.advance(590_000);
+  }
+  await post(g.who);
+  g.advance(20_000);
+  g.add(g.typed.mock.calls[0]![1], "user");
+  await g.observation.poll();
+  g.clear();
+  await g.restart();
+  expect((await post(g.who)).body).toMatchObject({ message: { delivery: { state: "arrived" } } });
+});
+
+it.each(["offline", "conflict", "gone"] as const)("replays the original answer while %s", async state => {
+  const g = await grove();
+  const first = await post(g.who);
+  expect(first.status).toBe(200);
+  await g.roster(state);
+  if (state === "gone") expect((await get(g.who, path())).status).toBe(404);
+  expect(await post(g.who)).toEqual(first);
+  expect(g.typed).toHaveBeenCalledTimes(1);
+});
+
+it.each(["offline", "conflict"] as const)("keeps a retryable failure while %s", async state => {
+  const g = await grove();
+  await g.roster(state);
+  const first = await post(g.who);
+  expect(first).toMatchObject({ status: 200, body: { message: { delivery: { state: "failed", reason: expect.stringMatching(/agent/) } } } });
+  expect(g.typed).not.toHaveBeenCalled();
+  await g.roster("up");
+  const [message] = (await read(g.who)).messages;
+  const again = await post(g.who, "ash-online", { retryMessageId: message!.id });
+  expect(again.body).toMatchObject({ message: { id: message!.id, delivery: { state: "waiting" } } });
+  expect(g.typed).toHaveBeenCalledTimes(1);
+});
+
+it("a window without a transcript identity refuses a new send", async () => {
+  const g = await grove();
+  await g.loseSession();
+  expect(g.observation.session("%3")).toBeUndefined();
+  await read(g.who);
+  const answer = await post(g.who);
+  expect(g.typed).not.toHaveBeenCalled();
+  expect(answer).toMatchObject({ status: 400, body: { detail: "This agent has started a new conversation. Read it before you send." } });
+});
+
+it("the route pins a paste to the session read before a clear on the node", async () => {
+  const pane = { name: "ash", cwd: "/example/grove", screen: "❯ ", sessionId: "tree-first" };
+  const host = memoryBackend({ "%1": pane }, { transcripts: { "tree-first": Buffer.alloc(0) } });
+  const rig = await fleetRig([localNode("birch", "aaaaaaaa", host)]);
+  clean.push(() => rig.close());
+  const ports = rig.ports;
+  const observation = new ObservationService(ports.tmux, 60_000, Date.now, {
+    sessions: ports.sessions, transcripts: ports.transcripts, nodeStates: ports.nodeStates,
+  });
+  await observation.poll();
+  const hub = await startInProcessHub({ observation, steering: store => new SteeringService(store, ports.tmux,
+    Date.now, undefined, null, undefined, id => observation.nameOf(id)) });
+  clean.unshift(() => hub.close());
+  const who = { hub, cookie: await signedCookie(hub) };
+  const id = thread("birch.aaaaaaaa.1");
+  expect((await read(who, id)).title).toBe("ash");
+  pane.sessionId = "tree-next";
+  const result = await post(who, "tree-send", {}, id);
+  expect(rig.fleet.calls.filter(c => c.op === "pane.send").map(c => c.args)).toMatchObject([
+    { expect: { sessionId: "tree-first" } },
+  ]);
+  expect(host.typed).toEqual([]);
+  expect(result.body).toMatchObject({ message: { delivery: {
+    state: "failed", reason: "This agent has started a new conversation. Read it before you send.",
+  } } });
 });

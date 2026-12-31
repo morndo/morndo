@@ -156,6 +156,26 @@ describe("sending (spec §4, §5.3)", () => {
     expect(fleet.node("pc").keys.has("hub:ep1:r2")).toBe(false);
   });
 
+  it("a pinned send never follows a stale inventory into the next session", async () => {
+    const { ports, fleet } = await start();
+    await ports.tmux.listWorkers();
+    alpha.sessionId = "s-cleared";
+    const result = await ports.tmux.send(PC1, "Check the trees.", "grove-one", "alpha", "s-alpha");
+    expect(fleet.calls.filter(c => c.op === "pane.send").map(c => c.args)).toMatchObject([
+      { expect: { sessionId: "s-alpha", window: "alpha" } },
+    ]);
+    expect(result).toEqual({ problem: "session_changed", typedAt: 0 });
+    expect(pc.typed).toEqual([]);
+  });
+
+  it("a pinned send stops before pane.send when inventory already differs", async () => {
+    const { ports, fleet } = await start();
+    await ports.tmux.listWorkers();
+    const result = await ports.tmux.send(PC1, "Check the trees.", "grove-two", "alpha", "s-old");
+    expect(fleet.calls.filter(c => c.op === "pane.send")).toEqual([]);
+    expect(result.problem).toBe("session_changed");
+  });
+
   it("a send refused only because the pane runs a new session since the hub's inventory (a /clear) goes again once, with the refreshed expectation and the same key", async () => {
     const { ports, fleet } = await start();
     await ports.tmux.listWorkers();                                    // the hub's view: %1 runs s-alpha
