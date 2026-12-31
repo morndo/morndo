@@ -63,7 +63,10 @@ import WebKit
         <button id="direct" data-copy="FIR-01">Copy</button>
         """)
         try await pageEventually { try await self.words(in: page.webView, "document.getElementById('sample')?.textContent") == "Copy" }
-        _ = try await page.webView.evaluateJavaScript("document.getElementById('sample').click(); document.getElementById('direct').click()", in: nil, in: OwnPageBrowser.world)
+        _ = try await page.webView.callAsyncJavaScript(
+            "document.getElementById('sample').click(); document.getElementById('direct').click();",
+            arguments: [:], in: nil, contentWorld: OwnPageBrowser.world
+        )
         #expect(copied.isEmpty)
         #expect(try await words(in: page.webView, "morndoCopyWords(document.getElementById('sample'))") == "BIR-12 & JUN-04")
         #expect(try await words(in: page.webView, "morndoCopyWords(document.getElementById('direct'))") == "FIR-01")
@@ -91,8 +94,11 @@ import WebKit
         func html(_ heading: String) -> String { "<main style='min-height:3200px'><h1>\(heading)</h1></main>" }
         page.show(html("First stock"))
         let heading = "document.querySelector('h1')?.textContent"
-        try await pageEventually { try await self.words(in: page.webView, heading) == "First stock" }
-        _ = try await page.webView.evaluateJavaScript("window.scrollTo(0, 620)", in: nil, in: OwnPageBrowser.world)
+        try await pageEventually {
+            guard page.webView.alphaValue == 1 else { return false }
+            return try await self.words(in: page.webView, heading) == "First stock"
+        }
+        _ = try await page.webView.callAsyncJavaScript("window.scrollTo(0, 620);", arguments: [:], in: nil, contentWorld: OwnPageBrowser.world)
         let offset = "String(window.scrollY)"
         try await pageEventually { try await self.words(in: page.webView, offset) == "620" }
         page.show(html("Revised stock"))
@@ -101,7 +107,7 @@ import WebKit
     }
 
     private func words(in view: WKWebView, _ script: String) async throws -> String? {
-        try await view.evaluateJavaScript(script, in: nil, in: OwnPageBrowser.world) as? String
+        try await view.callAsyncJavaScript("return (\(script));", arguments: [:], in: nil, contentWorld: OwnPageBrowser.world) as? String
     }
 }
 
