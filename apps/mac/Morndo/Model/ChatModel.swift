@@ -147,13 +147,21 @@ final class ChatModel {
                 let complete = loaded.nextCursor == nil
                 let replacesHistory = complete || !touchesKept(loaded.messages)
                 thread = loaded
-                // Only a fresh page can settle a refusal. Kept history may
-                // still contain the failed version, or a read may have failed.
-                if let id = refusedRetry, let row = loaded.messages.first(where: { $0.id == id }) {
+                // A refusal rules out retrying a row missing from this page.
+                // Kept history may still show its old failed receipt.
+                if let id = refusedRetry {
                     refusedRetry = nil
-                    if row.delivery?.state != "failed" {
+                    let state = loaded.messages.first(where: { $0.id == id })?.delivery?.state
+                    if state != "failed" {
                         if failedReceipt?.id == id { failedReceipt = nil }
-                        actionFailure = "This message was already sent."
+                        switch state {
+                        case "arrived":
+                            actionFailure = "This message was already sent."
+                        case "waiting", "uncertain":
+                            actionFailure = "This message is not confirmed yet. Look at the Manager page before you send it again."
+                        default:
+                            actionFailure = "This message may already be sent. Look at the Manager page before you send it again."
+                        }
                     }
                 }
                 keep(loaded, earlier: false, replacing: replacesHistory)
