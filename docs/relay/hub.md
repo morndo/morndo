@@ -75,11 +75,30 @@ Use JSON POSTs and the asker's bearer token under `/api/agent/relay/`.
 Every request names a `talk`, for example `2027-02-01/am`.
 
 - `may` takes `step` equal to `fetch`, `call` or `send` and returns
-  a boolean `yes`. A successful call permission counts immediately.
+  a boolean `yes`. Call permission requires a valid report received
+  by the report deadline and already read by the hub. A successful
+  call permission counts immediately.
 - `submit` takes `question` in the protocol's list or free form. The
   hub derives list text from the table and checks the local report.
+  After a lost reply or a conflict, the asker checks `status` before
+  retrying. A saved money refusal allows the original pass to submit
+  its list choice. A saved question needs no repeat submission. An
+  unanswered status or a `none` state lets the asker retry. The hub
+  checks permission again when it receives the hand-in.
 - `status` returns the state, a reason for a dropped question or an
-  approval envelope for an approved one. Ask for send permission too.
+  approval envelope for an approved one when the hub can grant send
+  permission. Ask for send permission too. The `next` field is `send`
+  for a live approval whose question row the hub has yet to read. It
+  is `fetch` when an open talk has a report row with no confirmation,
+  including an unreadable report. It is `nothing` when the hub has no
+  work to offer, including before its first read. The asker ends that
+  pass without contacting Relay. The hub records report confirmations
+  from the asker and question confirmations from Grok or an answer.
+  An omission without a replacement has state `dropped` and reason
+  `asks_for_money`. A talk with no question or omission has the reply
+  `{state:"none", report, called}`.
+  `report` says whether the hub has read an eligible report for the talk.
+  `called` says whether the hub has already granted call permission.
 
 The manager's bearer token can POST to `/api/agent/relay/stop`.
 Owner sessions read `GET /api/relay` and POST to `/api/relay/stop`,

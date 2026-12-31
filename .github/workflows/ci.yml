@@ -305,6 +305,11 @@ jobs:
 
       - run: cargo test --workspace --locked
 
+      - run: npm run test:relay-e2e
+
+      - name: Check asker credentials in a transient systemd unit
+        run: bash test/relay-e2e/systemd-credentials.sh
+
       - run: cargo run --locked -p cockpit-api --bin export-schema -- --check
 
       - run: node scripts/cockpit-contract-check.ts

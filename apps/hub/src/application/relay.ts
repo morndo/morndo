@@ -69,7 +69,7 @@ type Pending = {
   approval?: Envelope;
   signed?: boolean;
 };
-type Entry<T> = { time: number; body?: T; hash?: string; fetched?: number; unreadable?: boolean };
+type Entry<T> = { time: number; body?: T; hash?: string; fetched?: number; confirmed?: number; unreadable?: boolean };
 export type Talk = {
   talk: string;
   report?: Entry<ReturnType<typeof report>["body"]>;
@@ -85,6 +85,7 @@ export type Home = {
   control: Control;
   talks: Map<string, Talk>;
   charge: (talk: string) => boolean;
+  called: (talk: string) => boolean;
 };
 export interface RelayStore {
   control(): Control;
@@ -109,6 +110,9 @@ export function slot(talk: string) {
   );
   const opens = utc / 1000 + ((talk.endsWith("am") ? 7.5 : 15) - hour) * 3600;
   return { opens, report: opens + 3600, question: opens + 12600, end: opens + 14400 };
+}
+function knowsReport(t: Talk | undefined, deadline: number) {
+  return !!t?.report?.body && t.report.time <= deadline;
 }
 function live(c: Control, now: number) {
   return fresh(c, now) && c.granted > now;
@@ -136,7 +140,7 @@ function decodeRow(h: Home, r: Row, now: number) {
     if (t) t.closed = true;
     return;
   }
-  if (r.event !== "message" && r.event !== "fetched") return;
+  if (r.event !== "message" && r.event !== "fetched" && r.event !== "confirmed") return;
   check(typeof r.id === "string");
   const talk = r.id.slice(0, 13);
   const kind = r.id.slice(14);
@@ -145,6 +149,11 @@ function decodeRow(h: Home, r: Row, now: number) {
   if (r.event === "fetched") {
     const entry = t[kind];
     if (entry && r.by === (kind === "question" ? "grok" : "asker")) entry.fetched ??= r.time;
+    return;
+  }
+  if (r.event === "confirmed") {
+    if (kind === "report" && t.report && r.by === "asker") t.report.confirmed ??= r.time;
+    if (kind === "question" && t.question && (r.by === "grok" || r.by === "answer")) t.question.confirmed ??= r.time;
     return;
   }
   if (t[kind]) {
@@ -351,7 +360,7 @@ export class Relay {
         const t = h.talks.get(talk);
         return (
           now <= w.question &&
-          (!t?.report || (!!t.report.body && t.report.time <= w.report)) &&
+          knowsReport(t, w.report) &&
           !t?.question &&
           !t?.pending &&
           !t?.omitted &&
@@ -392,19 +401,29 @@ export class Relay {
       return reason ? { state, reason } : { state };
     });
   }
-  status(talk: string): { state: string; reason?: string | undefined; approval?: Envelope } {
-    return this.change(({ control: c, talks }, now) => {
+  status(talk: string): {
+    state: string;
+    next: "send" | "fetch" | "nothing";
+    reason?: string | undefined;
+    approval?: Envelope;
+    report?: boolean;
+    called?: boolean;
+  } {
+    return this.change(({ control: c, talks, called }, now) => {
+      const w = slot(talk);
       const t = talks.get(talk);
-      if (t?.omitted && !t.pending) return refusal;
       const q = t?.pending;
-      check(q);
-      if (q.state === "dropped") return { state: q.state, reason: q.reason };
-      if (talks.get(talk)?.question?.fetched) return { state: "dropped", reason: "fetched" };
-      if (q.state === "approved") {
-        check(q.approval && live(c, now) && q.stop === c.stop && now <= q.until);
-        return { state: q.state, approval: q.approval };
+      const available = !this.first && live(c, now) && now >= w.opens && now < w.end && !t?.closed;
+      const fetch = available && t?.report && t.report.confirmed === undefined ? "fetch" : "nothing";
+      if (t?.omitted && !q) return { ...refusal, next: fetch };
+      if (!q) return { state: "none", report: knowsReport(t, w.report), called: called(talk), next: fetch };
+      if (q.state === "dropped") return { state: q.state, reason: q.reason, next: fetch };
+      if (t.question?.fetched !== undefined || t.question?.confirmed !== undefined)
+        return { state: "dropped", reason: "fetched", next: fetch };
+      if (q.state === "approved" && available && q.approval && q.stop === c.stop && now <= q.until) {
+        return { state: q.state, approval: q.approval, next: t.question ? fetch : "send" };
       }
-      return { state: q.state };
+      return { state: q.state, next: fetch };
     });
   }
   tap(input: unknown) {

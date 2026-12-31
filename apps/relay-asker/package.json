@@ -1,0 +1,16 @@
+{
+  "name": "@morndo/relay-asker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p ."
+  },
+  "bin": {
+    "morndo-relay-asker": "./src/main.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.25.0",
+    "@morndo/relay": "0.0.0"
+  }
+}
