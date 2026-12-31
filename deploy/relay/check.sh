@@ -46,8 +46,10 @@ host=${1:?supply public name}
 dir=$(mktemp -d)
 trap 'rm -r "$dir"' EXIT
 scan() {
-    local rc=0
-    nmap -sT -Pn -n -p- --open "$@" > "$dir/scan" 2> "$dir/error" || rc=$?
+    local rc=0 family=IPv4
+    if [[ $1 == -6 ]]; then family=IPv6; fi
+    echo "Scanning $family for $host. Allow about two minutes."
+    nmap -sT -Pn -n -p- --open --min-rate 1000 --max-retries 1 "$@" > "$dir/scan" 2> "$dir/error" || rc=$?
     if [[ $1 == -6 ]] && grep -Eiq 'no route|network is unreachable|failed to determine route' "$dir/error" "$dir/scan"; then
         echo "This computer has no IPv6 route to $host." >&2
         exit 3

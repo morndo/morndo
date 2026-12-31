@@ -29,9 +29,11 @@ jobs:
           gpg --dearmor < "$RUNNER_TEMP/caddy.asc" | sudo tee "$ring" >/dev/null
           echo "deb [signed-by=$ring] $repo/deb/debian any-version main" | sudo tee /etc/apt/sources.list.d/caddy-stable.list
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends caddy nftables shellcheck
+          sudo apt-get install -y --no-install-recommends caddy nftables shellcheck iproute2
       - name: Check the unit, firewall, front and scripts
         run: sudo bash test/relay-machine/verify.sh
+      - name: Keep the owner's SSH session through first load
+        run: sudo python3 test/relay-machine/first-load.py
       - run: |
           bash test/relay-machine/install.sh
           python3 test/relay-machine/check.py

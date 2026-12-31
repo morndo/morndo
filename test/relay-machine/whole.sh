@@ -78,10 +78,7 @@ inside() { docker exec "$server" bash /fixture/inside.sh "$1"; }
 inside setup
 docker cp "$server:/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt" "$d/root.crt"
 docker run --rm --pull never --label "$label" --network "$net" -v "$d:/fixture:ro" "$id" \
-    bash -ec 'export CURL_CA_BUNDLE=/fixture/root.crt
-        function nmap() { /usr/bin/nmap --min-rate 5000 --max-retries 1 "$@"; }
-        export -f nmap
-        bash /fixture/site/check.sh relay.example.invalid'
+    env CURL_CA_BUNDLE=/fixture/root.crt bash /fixture/site/check.sh relay.example.invalid
 docker run --rm --pull never --label "$label" --network "$net" -v "$d:/fixture:ro" "$id" \
     python3 /fixture/limits.py > "$d/slots" &
 caller=$!
