@@ -43,12 +43,8 @@ function fake() {
     after_mark: zero as string | null,
     rows: [row] as unknown[],
     refused: [],
-    get recall() {
-      return (this.rows as { event: string; row: number }[]).findLast((r) => r.event === "recalled")?.row ?? 0;
-    },
-    get recall_reason() {
-      return (this.rows as { event: string; reason?: string }[]).findLast((r) => r.event === "recalled")?.reason ?? null;
-    },
+    recall: 0,
+    recall_reason: null as string | null,
   };
   const calls: string[] = [];
   const reply = vi.fn(async (op: string, fields: Record<string, string>): Promise<unknown> => {
@@ -59,9 +55,11 @@ function fake() {
       return { changed: true, stop: page.stop };
     }
     if (op === "lease") {
-      if (fields.gap === "1" && fields.recall === String(page.recall)) {
+      if (fields.gap !== "none" && fields.recall === String(page.recall)) {
+        const recall = ++page.recall;
+        page.recall_reason = fields.gap!;
         const row = ++page.highest;
-        page.rows.push({ row, mark: mark(row), time: Number(fields.issued), event: "recalled", reason: "gap" });
+        page.rows.push({ row, mark: mark(row), time: Number(fields.issued), event: "recalled", reason: fields.gap, recall });
       }
       return { lease_end: Number(fields.until), recall: page.recall };
     }
@@ -264,7 +262,7 @@ test("keys are exclusive, private and separate, token rotates and has no owner r
     ).toBeGreaterThanOrEqual(400);
   expect((await agent("stop", manager)).status).toBe(200);
   expect(relay.status(talk)).toEqual({ state: "dropped", reason: "stopped", next: "nothing" });
-  expect((await owner("tap", { ...tap, action: "send" })).status).toBe(409);
+  expect((await owner("tap", { ...tap, action: "send" })).status).toBe(503);
   await relay.tick();
   await relay.tick();
   expect((await owner("start", { stop: 1 })).status).toBe(409);
@@ -1238,8 +1236,10 @@ test.each(["grok", "answer"])("work hints follow the Relay rows and retain confi
 
 function addRecall(peer: ReturnType<typeof fake>, reason: "restart" | "gap", time = now) {
   const row = ++peer.page.highest;
-  peer.page.rows.push({ row, mark: mark(row), time, event: "recalled", reason });
-  return row;
+  const recall = ++peer.page.recall;
+  peer.page.recall_reason = reason;
+  peer.page.rows.push({ row, mark: mark(row), time, event: "recalled", reason, recall });
+  return recall;
 }
 
 function pageTap(relay: Relay) {
@@ -1373,7 +1373,7 @@ test.each([605, 640, 660])("a lost lease reply leaves a durable gap request at %
   const reopened = open();
   expect(reopened.status(talk).state).toBe("waiting");
   await reopened.tick();
-  expect(peer.reply.mock.calls.filter(([op]) => op === "lease").at(-1)?.[1]).toMatchObject({ recall: "0", gap: "1" });
+  expect(peer.reply.mock.calls.filter(([op]) => op === "lease").at(-1)?.[1]).toMatchObject({ recall: "0", gap: "gap" });
   expect(reopened.view().talks[0]!.pending).toMatchObject({ checking: true });
   expect(() => reopened.tap(pageTap(reopened))).toThrow();
 });
@@ -1389,7 +1389,7 @@ test("dropping a recalled question requests a lease fence even after hub restart
   advance(60);
   await open().tick();
   expect(peer.reply.mock.calls.filter(([op]) => op === "lease").at(-1)?.[1]).toMatchObject({
-    recall: String(recall), gap: "1",
+    recall: String(recall), gap: "drop",
   });
 });
 
@@ -1410,18 +1410,25 @@ test("a late fetched row explains what happened to a dropped question", async ()
   expect(relay.view().talks[0]).toMatchObject({ question: { fetched: now }, fetchedAfterDrop: true });
 });
 
-test("the read receipt carries a recall whose row was overwritten", async () => {
+test("the read receipt advances the recall counter without moving the cursor", async () => {
   const { relay, peer } = await setup();
   await relay.tick();
   relay.submit(talk, free);
   relay.tap(pageTap(relay));
-  peer.page.highest = 3;
   peer.reply.mockResolvedValueOnce({
-    ...peer.page, after_mark: mark(1), recall: 2, recall_reason: "gap",
-    rows: [{ row: 3, mark: mark(3), time: now, event: "key", agent: "grok", serial: 3 }],
+    ...peer.page, after_mark: mark(1), recall: 2, recall_reason: "gap", rows: [],
   });
   await relay.tick();
-  expect(relay.view()).toMatchObject({ recall: 2, talks: [{ pending: { state: "waiting", reason: "gap" } }] });
+  expect(relay.view()).toMatchObject({ cursor: 1, mark: mark(1), recall: 2, talks: [{ pending: { state: "waiting", reason: "gap" } }] });
+  peer.reply.mockResolvedValueOnce({ ...peer.page, after_mark: mark(1), recall: 3, recall_reason: "restart", rows: [] });
+  await relay.tick();
+  expect(relay.view()).toMatchObject({ cursor: 1, mark: mark(1), recall: 3, old: false });
+
+  peer.reply.mockResolvedValueOnce({ ...peer.page, after_mark: mark(1), recall: 2, recall_reason: "gap", rows: [] })
+    .mockResolvedValueOnce({ error: "old_state" });
+  await relay.tick();
+  expect(peer.reply.mock.calls.at(-1)).toEqual(["lease", expect.objectContaining({ seen: "1", recall: "3" })]);
+  expect(relay.view()).toMatchObject({ cursor: 1, recall: 3, old: true, running: false });
 });
 
 test.each(["revoked", "passkey expired"])("a tap signs nothing when the session is %s during the read", async (failure) => {
@@ -1481,7 +1488,7 @@ test.each([false, true])("a newer recall in the lease reply fences work until th
   if (withQuestion) {
     // The tap's own read can be up to date at first and still miss a recall written by its renewal.
     const response = await owner("tap", pageTap(relay));
-    expect.soft(response.status, "a tap must wait for the recall named in the lease reply").toBe(409);
+    expect.soft(response.status, "a tap must wait for the recall named in the lease reply").toBe(503);
   } else {
     await relay.tick();
   }
@@ -1493,12 +1500,12 @@ test.each([false, true])("a newer recall in the lease reply fences work until th
   expect.soft(relay.status(talk).approval).toBeUndefined();
 
   await relay.tick();
-  expect(relay.view().recall).toBe(2);
+  expect(relay.view().recall).toBe(1);
   expect(relay.may(talk, "fetch")).toBe(true);
   if (withQuestion) {
     const response = await owner("tap", pageTap(relay));
     expect(response.status).toBe(200);
-    expect(relay.status(talk).approval?.document).toContain("\nrecall=2\n");
+    expect(relay.status(talk).approval?.document).toContain("\nrecall=1\n");
     expect(relay.status(talk).next).toBe("send");
   } else {
     expect(relay.may(talk, "call")).toBe(true);

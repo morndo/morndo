@@ -56,7 +56,7 @@ fn later_recalls(page: &Value) -> Vec<&Value> {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|r| r["event"] == "recalled" && r["row"].as_i64().unwrap() > 1)
+        .filter(|r| r["event"] == "recalled" && r["recall"].as_i64().unwrap() > 1)
         .collect()
 }
 
@@ -103,6 +103,19 @@ fn gap_of_599_keeps_an_unfetched_question() {
     assert_eq!(
         t.relay.fetch(&t.grok).unwrap()["message"]["kind"],
         "question"
+    );
+}
+
+#[test]
+fn an_accepted_question_is_lendable_after_question_until() {
+    let t = queued();
+    for _ in 0..18 {
+        t.advance(590);
+    }
+    t.advance(181);
+    assert_eq!(
+        t.relay.fetch(&t.grok).unwrap()["message"]["body"],
+        json!({"text":"Is it blue?","post":1})
     );
 }
 
@@ -187,9 +200,10 @@ fn a_new_signature_with_an_old_recall_cannot_wake_the_question() {
 #[test]
 fn a_fresh_approval_wakes_the_same_question_once() {
     let t = queued();
-    let recall = t.rows()["highest"].as_i64().unwrap() + 1;
     t.advance(601);
-    let before_send = t.rows()["highest"].as_i64().unwrap();
+    let page = t.rows();
+    let recall = page["recall"].as_i64().unwrap();
+    let before_send = page["highest"].as_i64().unwrap();
     let fresh = approval_with_recall(t.now() - 30, 1, recall, 4);
     let other = json!({"class":"free","post":1,"text":"Is it green?"});
     assert_eq!(
@@ -230,7 +244,7 @@ fn newest_of_two_restarts_fences_an_approval() {
         1,
         "first restart records its own recall"
     );
-    let stale = approval_with_recall(AM, 1, page["highest"].as_i64().unwrap(), 4);
+    let stale = approval_with_recall(AM, 1, page["recall"].as_i64().unwrap(), 4);
     drop(first);
     let second = reopen(&t);
     let page = second.read(&read(0, AM)).unwrap();
@@ -262,7 +276,7 @@ fn restart_during_stop_preserves_the_stop() {
     let last = page["highest"].as_i64().unwrap();
     restarted.start(&start(2, t.now()), true).unwrap();
     renew(&restarted, 2, t.now());
-    let fresh = approval_with_recall(t.now(), 2, last, 4);
+    let fresh = approval_with_recall(t.now(), 2, page["recall"].as_i64().unwrap(), 4);
     let _ = restarted.send(&t.asker, "question", question(), Some(&fresh));
     assert_eq!(restarted.fetch(&t.grok).unwrap()["message"], Value::Null);
     assert_eq!(
@@ -395,14 +409,11 @@ fn serving_starts_on_a_full_database_and_can_stop_and_prune() {
     )
     .expect("serve must open at the page limit");
     let page = restarted.read(&read(last, restarted.now())).unwrap();
-    assert_eq!(page["recall"], last + 1);
+    assert_eq!(page["recall"], 2);
+    assert_eq!(page["highest"], last);
     restarted.stop(&stop(2, restarted.now())).unwrap();
     let page = restarted.read(&read(last, restarted.now())).unwrap();
-    assert_eq!(
-        page["recall"],
-        last + 1,
-        "Stop overwrites the reserved row, not the recall number"
-    );
+    assert_eq!(page["recall"], 2, "Stop preserves the recall counter");
     assert_eq!(latest(&page)["event"], "stopped");
     assert!(later_recalls(&page).is_empty());
     restarted.maintain().expect("prune at the page limit");
@@ -425,18 +436,14 @@ fn a_full_database_accepts_the_first_lease_after_a_gap() {
         .relay
         .lease(&lease(1, 0, t.now(), 120))
         .expect("lease after gap must work at the page limit");
-    assert_eq!(grant["recall"], last + 1);
-    assert_eq!(
-        latest(&t.relay.read(&read(last, t.now())).unwrap())["reason"],
-        "gap"
-    );
+    assert_eq!(grant["recall"], 2);
+    let page = t.relay.read(&read(last, t.now())).unwrap();
+    assert_eq!(page["recall_reason"], "gap");
+    assert_eq!(page["highest"], last);
     t.relay.stop(&stop(2, t.now())).unwrap();
     t.time.store(AM + 91 * 86400, SeqCst);
     t.relay.maintain().unwrap();
-    assert_eq!(
-        t.relay.read(&read(last, t.now())).unwrap()["recall"],
-        last + 1
-    );
+    assert_eq!(t.relay.read(&read(last, t.now())).unwrap()["recall"], 2);
 }
 
 fn repeat_after_recall(confirm: bool) {
@@ -498,7 +505,7 @@ fn assert_hub_gap_wish(elapsed: i64, periodic: bool) {
     let wished = signed(
         lease
             .document
-            .replace("recall=0\ngap=0\n", &format!("recall={base}\ngap=1\n")),
+            .replace("recall=0\ngap=none\n", &format!("recall={base}\ngap=gap\n")),
         1,
     );
     let result = t
@@ -506,8 +513,9 @@ fn assert_hub_gap_wish(elapsed: i64, periodic: bool) {
         .lease(&wished)
         .expect("Relay accepts the signed gap wish");
     let recall = result["recall"].as_i64().unwrap();
-    assert!(
-        recall > number,
+    assert_eq!(
+        recall,
+        base + 1,
         "a hub gap wish fences an otherwise live lease"
     );
     assert_eq!(t.relay.fetch(&t.grok).unwrap()["message"], Value::Null);
@@ -545,17 +553,14 @@ fn a_new_hub_reads_the_latest_recall_after_ninety_days_and_can_sign() {
 
     let page = t.relay.read(&read(0, now)).unwrap();
     assert_eq!(page["recall"], recall);
-    let rows = page["rows"].as_array().unwrap();
-    let seen_recall = rows
-        .iter()
-        .find(|row| row["event"] == "recalled")
-        .expect("reading from row zero must still include the latest recall after ninety days");
-    assert_eq!(seen_recall["row"], recall);
-    assert_eq!(seen_recall["reason"], "gap");
-    assert_ne!(
-        latest(&page)["row"],
-        recall,
-        "a later key row also survives"
+    assert_eq!(page["recall_reason"], "gap");
+    assert!(
+        page["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["event"] != "recalled"),
+        "the hub learns the latest recall after its history row is pruned"
     );
     let lease = t
         .relay
@@ -572,7 +577,7 @@ fn a_new_hub_reads_the_latest_recall_after_ninety_days_and_can_sign() {
         .unwrap()
         .strip_suffix("/report")
         .unwrap();
-    let approval = approval_with_recall(now, 1, seen_recall["row"].as_i64().unwrap(), 4);
+    let approval = approval_with_recall(now, 1, page["recall"].as_i64().unwrap(), 4);
     let approval = signed(
         approval
             .document
@@ -668,9 +673,10 @@ fn a_drop_wish_is_recorded_as_drop_and_not_as_a_gap() {
     let original = lease_from_row(1, latest(&page), AM, 120);
     let recall = page["recall"].as_i64().unwrap();
     let lease = signed(
-        original
-            .document
-            .replace("recall=0\ngap=0\n", &format!("recall={recall}\ngap=drop\n")),
+        original.document.replace(
+            "recall=0\ngap=none\n",
+            &format!("recall={recall}\ngap=drop\n"),
+        ),
         1,
     );
     let accepted = t

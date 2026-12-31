@@ -91,7 +91,7 @@ pub(crate) fn parse<'a>(
             return Err(Error::Document);
         }
         let valid = match field {
-            "gap" => matches!(value, "0" | "1"),
+            "gap" => matches!(value, "none" | "gap" | "drop"),
             "nonce" => decode::<16>(value).is_some(),
             "mark" => decode::<16>(value)
                 .is_some_and(|mark| values.last().copied() != Some("0") || mark == [0; 16]),

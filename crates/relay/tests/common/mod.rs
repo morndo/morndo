@@ -56,7 +56,7 @@ pub fn lease(n: i64, seen: i64, now: i64, duration: i64) -> Envelope {
 pub fn lease_with_mark(n: i64, seen: i64, mark: &str, now: i64, duration: i64) -> Envelope {
     signed(
         format!(
-            "relay-lease/1\nstop={n}\nseen={seen}\nmark={mark}\nrecall=0\ngap=0\nissued={now}\nuntil={}\n",
+            "relay-lease/1\nstop={n}\nseen={seen}\nmark={mark}\nrecall=0\ngap=none\nissued={now}\nuntil={}\n",
             now + duration
         ),
         1,

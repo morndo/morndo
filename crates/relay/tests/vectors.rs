@@ -5,8 +5,13 @@ use morndo_relay::{Envelope, verify};
 use serde_json::{Value, json};
 
 fn vectors() -> Value {
+    let lease = lease(1, 0, AM, 120);
+    let gap = signed(lease.document.replace("gap=none\n", "gap=gap\n"), 1);
+    let drop = signed(lease.document.replace("gap=none\n", "gap=drop\n"), 1);
     let docs = [
-        (lease(1, 0, AM, 120), 1),
+        (lease, 1),
+        (gap, 1),
+        (drop, 1),
         (read(0, AM), 1),
         (approval_with_recall(AM, 1, 7, 3), 1),
         (stop(2, AM), 2),
@@ -34,10 +39,11 @@ fn vectors() -> Value {
                 ];
                 if kind == "relay-lease/1" {
                     let mark = nonce(0);
+                    let wish = lines[5];
                     problems.extend([
                         ("missing_mark", wire.replace(&format!("mark={mark}\n"), "")),
                         ("missing_recall", wire.replace("recall=0\n", "")),
-                        ("invalid_gap", wire.replace("gap=0\n", "gap=2\n")),
+                        ("invalid_gap", wire.replace(wish, "gap=1")),
                         (
                             "padded_mark",
                             wire.replace(&format!("mark={mark}"), &format!("mark={mark}=")),

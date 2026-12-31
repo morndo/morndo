@@ -71,29 +71,39 @@ old blocks all three steps. The asker also needs a confirmed lease that
 has time left. During an update hold or drain, the hub retries an owed
 stop and lets the lease expire on its own. A stop survives a hub restart.
 
-On a `recalled` row the hub returns each approved, unfetched
-question to `waiting` and deletes its approval. The question keeps its
-text, hash and original `question_until`. When more than 600 seconds
-have passed after the last confirmed lease and the hub has seen no
-newer recall, it records a recall request and includes it in its next
-lease. Dropping a question that might still be at Relay also records a
-request. The request survives hub restart until a read learns a
-newer recall, either from the row or the read response.
+The hub applies the recall counter and reason from the read response
+after it reaches `highest`. A newer counter returns each approved,
+unfetched question to `waiting` and deletes its approval. The question
+keeps its text, hash and original `question_until`. A lower counter
+signals an old copy, even if the cursor mark still matches.
 
-While the request is pending, Send is unavailable and the page says
+Once more than 600 seconds have passed since the last confirmed lease,
+the hub returns any approved, unfetched questions to `waiting`. If this
+changed a question, its next lease includes a `gap` request. Dropping a
+question that might still be at Relay requests a recall with reason
+`drop`. An outstanding request survives hub restart until a complete
+read learns a newer counter. A question already waiting does not start
+another request on its own.
+
+While a request is pending, Send is unavailable. During a gap the page says
 “The line to Relay was down. Checking whether Grok already has this
-question.” Drop remains available. Relay can still lend under its
+question.” The owner can still drop a question. Relay can still lend under its
 last accepted lease until it accepts the next lease or the old one
 expires, at most two minutes. If a fetched row arrives after Drop, the
 page shows that Grok had already fetched the question.
 
 - For a gap, the page says “The line to Relay was down. Please tap again.”
 - For a restart, the page says “Relay restarted. Please tap again.”
+- A dropped question says “You dropped this question.” An approval
+  recalled because of that drop says “Another question was dropped.
+  Please tap again.”
 
-The owner may send or drop the same question. The hub drops a question
-that is still waiting after `question_until`. A stop still ends the
-question permanently. A new approval uses the same question from the
-original model call.
+The owner may send or drop the same question. An accepted question stays
+“Sent” after `question_until` while Relay still offers it for lending.
+The hub expires a recalled question after the original deadline and
+explains that the time to tap has passed. A stop still ends the question
+permanently. A new approval uses the same question from the original
+model call.
 
 Use JSON POSTs and the asker's bearer token under `/api/agent/relay/`.
 Every request names a `talk`, for example `2027-02-01/am`.
@@ -127,9 +137,12 @@ Every request names a `talk`, for example `2027-02-01/am`.
 The manager's bearer token can POST to `/api/agent/relay/stop`.
 Owner sessions read `GET /api/relay` and POST to `/api/relay/stop`,
 `/api/relay/start`, `/api/relay/tap` and `/api/relay/rate`. A tap binds
-the displayed text hash, talk, stop number, recall row and review
+the displayed text hash, talk, stop number, recall counter and review
 number. Before Send the hub reads Relay again and can sign only when
 caught up with a confirmed lease. The approval includes the newest
-recall row it has read. The Send wait is limited to 2.5 seconds and the
+recall counter it has read. The Send wait is limited to 2.5 seconds and the
 hub checks the owner session and command verification window again
-before signing. A second tap or a tap from an older page gets 409.
+before signing. A failed or slow read, or a read that leaves no live
+lease, returns `relay_unreachable` (503). A second tap or a tap from an
+older page on a live line gets 409. A tap after the original deadline
+returns `question_expired` (409).

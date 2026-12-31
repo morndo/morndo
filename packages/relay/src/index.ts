@@ -43,7 +43,7 @@ function build(kind: string, values: Values) {
     const s = String(v);
     switch (name) {
       case "gap":
-        check(s === "0" || s === "1");
+        check(s === "none" || s === "gap" || s === "drop");
         break;
       case "nonce":
         encoded(s, 16);

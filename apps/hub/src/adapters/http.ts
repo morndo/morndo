@@ -1256,7 +1256,7 @@ export function startHttp(p: {
             let timeout: ReturnType<typeof setTimeout> | undefined;
             try {
               const refreshed = await Promise.race([
-                relay.refreshForTap().then(() => true),
+                relay.refreshForTap().catch(() => false),
                 new Promise<false>((resolve) => {
                   timeout = setTimeout(() => resolve(false), 2500);
                 }),

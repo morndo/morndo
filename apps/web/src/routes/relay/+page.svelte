@@ -8,6 +8,7 @@
   type Pending = {
     text: string; hash: string; post: number; stop: number; until: number; recall: number; review: number;
     state: "waiting" | "approved" | "dropped"; reason?: string; checking?: boolean;
+    sent?: boolean; recallReason?: "gap" | "restart" | "drop";
   };
   const omittedMessage = "One question was left out: it seemed to ask Grok to buy, book, order or pay.";
   type Talk = {
@@ -43,7 +44,7 @@
     if (t.answer?.unreadable || t.report?.unreadable || t.question?.unreadable) return "Unreadable";
     if (t.answer) return t.useful === undefined ? "Answered" : t.useful ? "Useful" : "Not useful";
     if (t.omitted || t.pending?.state === "dropped") return "Dropped";
-    if (t.pending?.state === "waiting") return "Waiting";
+    if (t.pending && !t.pending.sent) return "Waiting";
     if (t.question) return t.question.fetched ? "Fetched" : "Sent";
     return t.closed ? "Closed" : "Report only";
   };
@@ -131,6 +132,8 @@
       }
       if (e instanceof ApiError && e.code === "relay_unreachable")
         notice = "Relay is not reachable. Work is paused.";
+      else if (e instanceof ApiError && e.code === "question_expired")
+        notice = "The time to tap has passed.";
       else
         notice = e instanceof ApiError && e.status === 409
           ? "Already answered or the page changed. Check the latest state."
@@ -176,7 +179,11 @@
     {#if t.question || q}
       <section aria-label="Question from Asker">
         <h3>Question from Asker</h3>
-        {#if t.question}{@render stamp(t.question)}{/if}
+        {#if t.question && q?.sent}
+          <p class="muted stamp">Sent {time(t.question.time)}</p>
+        {:else if t.question}
+          {@render stamp(t.question)}
+        {/if}
         {#if t.question?.unreadable}
           <p>Unreadable question</p>
         {:else}
@@ -196,10 +203,12 @@
           <p>The line to Relay was down. Please tap again.</p>
         {:else if q.state === "waiting" && q.reason === "restart"}
           <p>Relay restarted. Please tap again.</p>
+        {:else if q.state === "waiting" && q.reason === "drop"}
+          <p>Another question was dropped. Please tap again.</p>
         {/if}
         {#if q.state !== "dropped" && v.running && !v.old && !v.recover && q.stop === v.stop && v.current === t.talk}
           {#if q.state === "waiting" && !q.checking}<p>Send by {time(q.until)} Berlin time</p>{/if}
-          {#if q.state === "approved" && !t.question && !q.checking}<p>Approved until {time(q.until)}.</p>{/if}
+          {#if q.state === "approved" && !q.sent && !q.checking}<p>Approved until {time(q.until)}.</p>{/if}
           <div class="actions">
             {#if q.state === "waiting" && !q.checking}
               <button type="button" class="btn" disabled={busy || stopping || failed || !v.reachable || v.gap} onclick={()=>decide(t.talk,q,"send")}>Send</button>
@@ -207,7 +216,13 @@
             <button type="button" class="btn quiet" disabled={busy || stopping} onclick={()=>decide(t.talk,q,"drop")}>Drop</button>
           </div>
         {:else if q.state === "dropped"}
-          <p>Question dropped · {q.reason ?? "expired"}</p>
+          {#if q.reason === "owner"}
+            <p>You dropped this question.</p>
+          {:else if q.reason === "expired" && q.recallReason}
+            <p>{q.recallReason === "restart" ? "Relay restarted." : q.recallReason === "drop" ? "Another question was dropped." : "The line to Relay was down."} The time to tap has passed.</p>
+          {:else}
+            <p>Question dropped · {q.reason ?? "expired"}</p>
+          {/if}
         {/if}
       {/if}
     {/if}
@@ -225,7 +240,7 @@
         </div>
       {/if}
     {:else if t.closed}<p class="muted">Talk closed</p>
-    {:else if t.question && (!q || (q.state === "approved" && !q.checking)) && t.talk===v.current && v.running}<p class="muted">Waiting for the answer</p>{/if}
+    {:else if t.question && (!q || q.sent) && t.talk===v.current && v.running}<p class="muted">Waiting for the answer</p>{/if}
   </article>
 {/snippet}
 
