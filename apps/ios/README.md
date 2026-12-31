@@ -1,0 +1,45 @@
+# Morndo for iPhone
+
+The iOS 26 target builds the Mac app's models, hub client, fonts and
+icons by path. The iPhone brief and decision views live in `Morndo/`.
+Builds and tests run on the simulator with signing disabled.
+
+The Manager ignores the model choice, so the phone omits that menu.
+The “+” needs an upload step the phone client does not yet support.
+
+With XcodeGen, Node and the iOS 26.3 iPhone 17 Pro simulator installed,
+run from the repository root.
+
+```sh
+npm ci
+rustup target add aarch64-apple-ios-sim aarch64-apple-ios --toolchain 1.100.0
+derived=$(mktemp -d)
+cargo_target=$(mktemp -d)
+shots=$(mktemp -d)
+CARGO_TARGET_DIR="$cargo_target" CARGO_BUILD_JOBS=2 CORE_PLATFORMS="macos ios-sim ios" \
+  taskpolicy -b nice -n 19 apps/mac/scripts/build-core.sh
+apps/ios/scripts/test.sh "$derived"
+apps/ios/scripts/shots.sh "$derived" "$shots"
+(cd apps/mac && xcodegen)
+taskpolicy -b nice -n 19 xcodebuild test -jobs 2 -project apps/mac/Morndo.xcodeproj \
+  -scheme Morndo -destination 'platform=macOS' -derivedDataPath "$derived" \
+  -only-testing:MorndoTests -skipPackagePluginValidation
+npm run lint
+npm run check
+node scripts/negative-controls.ts --check
+rm -rf "$derived" "$cargo_target"
+```
+
+The two phone scripts each create, boot and delete a dedicated headless
+simulator. Set `MORNDO_IOS_DEVICE` to reuse a dedicated, shut-down
+device. Set `MORNDO_CALM_GATE` to run a host-specific load check before
+the scripts boot a simulator or invoke Xcode. The test script starts
+the interactive stand-in on loopback port 44271 and the plain hub
+projection on 44272. The capture script writes fourteen
+images to the external directory in `$shots` and fixes both clocks.
+Images 05 through 07 use the plain hub brief, a written-answer decision,
+and a filed comparison at Options compared.
+The 05-manager pair shows the design and plain threads. The third
+Manager capture focuses the field for the software keyboard.
+The 06-agents and 08-usage pairs use the design sample and the actual
+hub projections for a thin office (the files ending in -thin).

@@ -1,4 +1,4 @@
-// Draw three small samples from rectangles. One RGB scanline starts with a zero (no filter).
+import { readFileSync } from "node:fs";
 import { crc32, deflateSync } from "node:zlib";
 import type { DecisionView } from "@morndo/cockpit-api";
 
@@ -22,29 +22,16 @@ function chunk(type: string, data: Buffer) {
   return part;
 }
 
-function draw(steps: number) {
+type Rect = (x: number, y: number, width: number, height: number, colour: number[]) => void;
+
+// An RGB PNG scanline starts with a zero (no filter).
+function raster(width: number, height: number, paint: (rect: Rect) => void) {
   const stride = 3 * width + 1;
   const pixels = Buffer.alloc(height * stride);
-  function rect(x: number, y: number, w: number, h: number, colour: number[]) {
-    for (let row = y; row < y + h; row++) pixels.fill(Buffer.from(colour), row * stride + 1 + x * 3, row * stride + 1 + (x + w) * 3);
-  }
-  const ink = [30, 55, 62];
-  rect(0, 0, width, height, [245, 242, 231]);
-  rect(0, 0, width, 18, ink);
-  let x = 36;
-  for (const letter of steps === 1 ? "ONE STEP" : "TWO STEPS") {
-    const rows = glyphs[letter as keyof typeof glyphs];
-    rows?.forEach((row, i) => {
-      for (let j = 0; j < row.length; j++) if (row[j] === "1") rect(x + 4 * j, 52 + 4 * i, 4, 4, ink);
-    });
-    x += 4 * ((rows?.[0]?.length ?? 2) + 1);
-  }
-  for (let i = 0; i < steps; i++) {
-    const offset = 36 + i * 254;
-    rect(offset, 106, steps === 1 ? 488 : 234, 78, i ? ink : [40, 116, 94]);
-    rect(offset + 24, 136, 18, 18, [255, 255, 255]);
-    rect(offset + 58, 140, 128, 10, [236, 249, 242]);
-  }
+  paint((x, y, w, h, colour) => {
+    const pixel = Buffer.from(colour);
+    for (let row = y; row < y + h; row++) pixels.fill(pixel, row * stride + 1 + x * 3, row * stride + 1 + (x + w) * 3);
+  });
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width);
   header.writeUInt32BE(height, 4);
@@ -52,12 +39,43 @@ function draw(steps: number) {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", header), chunk("IDAT", deflateSync(pixels)), chunk("IEND", Buffer.alloc(0))]);
 }
 
+function draw(steps: number) {
+  return raster(width, height, rect => {
+    const ink = [30, 55, 62];
+    rect(0, 0, width, height, [245, 242, 231]);
+    rect(0, 0, width, 18, ink);
+    let x = 36;
+    for (const letter of steps === 1 ? "ONE STEP" : "TWO STEPS") {
+      const rows = glyphs[letter as keyof typeof glyphs];
+      rows?.forEach((row, i) => {
+        for (let j = 0; j < row.length; j++) if (row[j] === "1") rect(x + 4 * j, 52 + 4 * i, 4, 4, ink);
+      });
+      x += 4 * ((rows?.[0]?.length ?? 2) + 1);
+    }
+    for (let i = 0; i < steps; i++) {
+      const offset = 36 + i * 254;
+      rect(offset, 106, steps === 1 ? 488 : 234, 78, i ? ink : [40, 116, 94]);
+      rect(offset + 24, 136, 18, 18, [255, 255, 255]);
+      rect(offset + 58, 140, 128, 10, [236, 249, 242]);
+    }
+  });
+}
+
 const one = draw(1), two = draw(2);
+export const phoneSignupSize = { width: 312, height: 344 };
+
+// Fictional sign-up pages drawn with the app's bundled fonts.
+const signupToday = readFileSync(new URL("../fixtures/phone-signup-today.png", import.meta.url));
+const signupAfter = readFileSync(new URL("../fixtures/phone-signup-after.png", import.meta.url));
+
 export function pictureBytes(view: DecisionView, id?: string) {
   for (const block of view.blocks ?? []) {
     const parts = block.kind === "comparison" ? [block.today, block.after] : [block];
     for (const part of parts) {
-      if (part.kind === "picture" && part.id === id) return id.endsWith("-today") ? two : one;
+      if (part.kind !== "picture" || part.id !== id) continue;
+      if (id === "phone-signup-today") return signupToday;
+      if (id === "phone-signup-after") return signupAfter;
+      return id.endsWith("-today") ? two : one;
     }
   }
   return null;

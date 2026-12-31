@@ -32,7 +32,7 @@ final class DecisionPictureLoad {
 
     func load(hub: any Hub, path: String, width: Int, height: Int, pixels: Int) async {
         failed = false
-        guard DecisionPicture.valid(width, height), pixels > 0 else { failed = true; image = nil; return }
+        guard Self.valid(width, height), pixels > 0 else { failed = true; image = nil; return }
         do {
             let bytes: Data
             if let data {
@@ -60,6 +60,10 @@ final class DecisionPictureLoad {
         } else if image == nil {
             failed = true
         }
+    }
+
+    nonisolated static func valid(_ width: Int, _ height: Int) -> Bool {
+        (1...8192).contains(width) && (1...8192).contains(height) && width * height <= 16_000_000
     }
 
     private nonisolated static func thumbnail(_ data: Data, width: Int, height: Int, pixels: Int) -> CGImage? {
@@ -94,6 +98,7 @@ protocol Illustrated {
 extension Cockpit.DecisionBlockPicture: Illustrated {}
 extension Cockpit.DecisionSidePicture: Illustrated {}
 
+#if os(macOS)
 struct DecisionPicture: View {
     private let item: any Illustrated
     private let label: String?
@@ -125,7 +130,7 @@ struct DecisionPicture: View {
     }
 
     nonisolated static func valid(_ width: Int, _ height: Int) -> Bool {
-        (1...8192).contains(width) && (1...8192).contains(height) && width * height <= 16_000_000
+        DecisionPictureLoad.valid(width, height)
     }
 
     nonisolated static func sheetSize(width: Int, height: Int, window: CGSize, chrome: CGSize) -> CGSize {
@@ -271,3 +276,4 @@ private struct DecisionLargePicture: View {
         .landmark("decision.picture.large", label: alt)
     }
 }
+#endif

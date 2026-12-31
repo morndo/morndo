@@ -1,4 +1,10 @@
+#if os(macOS)
 import AppKit
+typealias MorndoPlatformFont = NSFont
+#elseif os(iOS)
+import UIKit
+typealias MorndoPlatformFont = UIFont
+#endif
 import CoreText
 import os
 import SwiftUI
@@ -29,14 +35,14 @@ enum Fonts {
     private static let weightAxis = 0x7767_6874 as Int  // 'wght'
     private static let opticalAxis = 0x6F70_737A as Int  // 'opsz'
 
-    static func nsFont(_ name: String, size: CGFloat, weight: CGFloat, optical: Bool) -> NSFont {
+    static func nsFont(_ name: String, size: CGFloat, weight: CGFloat, optical: Bool) -> MorndoPlatformFont {
         register()
         var font = CTFontCreateWithName(name as CFString, size, nil)
         var descriptor = CTFontCopyFontDescriptor(font)
         descriptor = CTFontDescriptorCreateCopyWithVariation(descriptor, weightAxis as CFNumber, weight)
         if optical { descriptor = CTFontDescriptorCreateCopyWithVariation(descriptor, opticalAxis as CFNumber, min(72, max(6, size))) }
         font = CTFontCreateWithFontDescriptor(descriptor, size, nil)
-        return font as NSFont
+        return font as MorndoPlatformFont
     }
 
     private static func font(_ name: String, size: CGFloat, weight: CGFloat, optical: Bool) -> Font {
@@ -62,7 +68,7 @@ enum Fonts {
     /// The extra space between lines of the system's monospaced face (`mono`) for a line height of `multiple` times the
     /// size, from the face's own line height.
     static func monoLineSpacing(size: CGFloat, multiple: CGFloat) -> CGFloat {
-        natural(NSFont.monospacedSystemFont(ofSize: size, weight: .regular), lineHeight: size * multiple)
+        natural(MorndoPlatformFont.monospacedSystemFont(ofSize: size, weight: .regular), lineHeight: size * multiple)
     }
 
     /// The extra space between lines that gives a line height of `multiple` times the size, as CSS sets it: the face's
@@ -71,7 +77,7 @@ enum Fonts {
         natural(nsFont(serif ? serifRegular : sansRegular, size: size, weight: 400, optical: serif), lineHeight: size * multiple)
     }
 
-    private static func natural(_ font: NSFont, lineHeight: CGFloat) -> CGFloat {
+    private static func natural(_ font: MorndoPlatformFont, lineHeight: CGFloat) -> CGFloat {
         max(0, lineHeight - (font.ascender - font.descender + font.leading))
     }
 }

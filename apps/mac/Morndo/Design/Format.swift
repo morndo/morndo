@@ -29,10 +29,30 @@ enum Clock {
         return Wall(year: year, month: month, day: day, hour: hour, minute: minute)
     }
 
+    /// The phone supplies its office zone. Other readers keep the timestamp's own clock.
+    private static func wall(_ stamp: Cockpit.Timestamp, zone: TimeZone?) -> Wall? {
+        guard let zone else { return wall(stamp) }
+        return stamp.date.flatMap { wall($0, in: zone) }
+    }
+
+    private static func hourMinute(_ wall: Wall) -> String {
+        String(format: "%02d:%02d", wall.hour, wall.minute)
+    }
+
     /// "07:15"
-    static func hourMinute(_ timestamp: Cockpit.Timestamp, zone: TimeZone? = nil) -> String? {
-        let local = zone.flatMap { zone in timestamp.date.flatMap { wall($0, in: zone) } } ?? wall(timestamp)
-        return local.map { String(format: "%02d:%02d", $0.hour, $0.minute) }
+    static func hourMinute(_ stamp: Cockpit.Timestamp, zone: TimeZone? = nil) -> String? {
+        wall(stamp, zone: zone).map(hourMinute)
+    }
+
+    /// Roster changes are instants. Use the same office calendar for both
+    /// sides, even if the server stamped a different offset before a DST change.
+    static func agentChange(_ stamp: Cockpit.Timestamp, now: Date, zone: TimeZone) -> String? {
+        guard let instant = stamp.date, let then = wall(instant, in: zone), let today = wall(now, in: zone) else { return nil }
+        switch calendar.dateComponents([.day], from: date(then), to: date(today)).day {
+        case 0: return hourMinute(stamp, zone: zone)
+        case 1: return "Yesterday"
+        default: return "\(then.day) \(months[then.month - 1])"
+        }
     }
 
     /// "07:15 AM"
@@ -41,13 +61,13 @@ enum Clock {
     }
 
     /// "16 Nov 2026"
-    static func dayMonthYear(_ timestamp: Cockpit.Timestamp) -> String? {
-        wall(timestamp).map { "\($0.day) \(months[$0.month - 1]) \($0.year)" }
+    static func dayMonthYear(_ timestamp: Cockpit.Timestamp, zone: TimeZone? = nil) -> String? {
+        wall(timestamp, zone: zone).map { "\($0.day) \(months[$0.month - 1]) \($0.year)" }
     }
 
     /// "Monday 16 November"
-    static func longDay(_ timestamp: Cockpit.Timestamp) -> String? {
-        guard let wall = wall(timestamp) else { return nil }
+    static func longDay(_ timestamp: Cockpit.Timestamp, zone: TimeZone? = nil) -> String? {
+        guard let wall = wall(timestamp, zone: zone) else { return nil }
         let names = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
         return "\(weekday(wall)) \(wall.day) \(names[wall.month - 1])"
     }
@@ -145,8 +165,10 @@ enum Clock {
 
     /// When something comes next, short enough to sit under a meter: "14:20" today, "Fri 08:40" in the next six days, "1 Dec"
     /// later.
-    static func ahead(_ moment: Cockpit.Timestamp, now: Date) -> String? {
-        guard let wall = wall(moment), let time = hourMinute(moment), let days = daysAhead(moment, now: now) else { return nil }
+    static func ahead(_ moment: Cockpit.Timestamp, now: Date, zone: TimeZone? = nil) -> String? {
+        let local = zone ?? self.zone(of: moment)
+        guard let wall = wall(moment, zone: zone), let days = daysAhead(wall, now: now, zone: local) else { return nil }
+        let time = hourMinute(wall)
         switch days {
         case ...0: return time
         case 1...6: return "\(weekday(wall).prefix(3)) \(time)"
@@ -211,7 +233,11 @@ enum Clock {
 
     /// "08:12": a moment on this Mac's clock.
     static func localTime(_ date: Date) -> String {
-        date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).locale(Locale(identifier: "en_GB")))
+        localTime(date, zone: .current)
+    }
+
+    static func localTime(_ date: Date, zone: TimeZone) -> String {
+        wall(date, in: zone).map(hourMinute) ?? ""
     }
 
     /// When a lane opened, on the clock it is written in, against the hub's now: "today, 02:10", "yesterday, 18:40",
@@ -251,11 +277,12 @@ enum Clock {
     /// How many days ahead of the hub's now a moment falls, on the clock it is written in (0 today, 1 tomorrow).
     static func daysAhead(_ moment: Cockpit.Timestamp, now: Date, here: TimeZone = .current) -> Int? {
         guard let wall = wall(moment, here: here) else { return nil }
-        var zoned = Calendar(identifier: .gregorian)
-        zoned.timeZone = zone(of: moment, here: here)
-        let today = zoned.dateComponents([.year, .month, .day], from: now)
-        let n = Wall(year: today.year ?? 0, month: today.month ?? 0, day: today.day ?? 0, hour: 0, minute: 0)
-        return calendar.dateComponents([.day], from: date(n), to: date(wall)).day
+        return daysAhead(wall, now: now, zone: zone(of: moment, here: here))
+    }
+
+    private static func daysAhead(_ target: Wall, now: Date, zone: TimeZone) -> Int? {
+        guard let today = wall(now, in: zone) else { return nil }
+        return calendar.dateComponents([.day], from: date(today), to: date(target)).day
     }
 
     /// A day in front of words that say when: "Today", "Tomorrow", "Thursday", "20 Nov".
@@ -292,9 +319,7 @@ enum Clock {
         let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: moment), to: calendar.startOfDay(for: now)).day ?? 0
         switch days {
         case ...0:
-            // The 24-hour clock the app writes every time on ("09:14"), whatever this Mac's region says.
-            return moment.formatted(Date.FormatStyle(locale: Locale(identifier: "en_GB"), calendar: calendar, timeZone: calendar.timeZone)
-                .hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
+            return localTime(moment, zone: calendar.timeZone)
         case 1: return "yesterday"
         case 2...6: return weekdays[calendar.component(.weekday, from: moment) - 1]
         default: return "\(calendar.component(.day, from: moment)) \(months[calendar.component(.month, from: moment) - 1])"

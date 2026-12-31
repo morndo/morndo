@@ -1,0 +1,113 @@
+name: Morndo
+options:
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SUPPORTS_MACCATALYST: NO
+    CODE_SIGNING_ALLOWED: NO
+    LM_SKIP_METADATA_EXTRACTION: YES
+    # The core has no Intel slice for the simulator.
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+packages:
+  MorndoCore:
+    path: ../mac/MorndoCore
+targets:
+  Morndo:
+    type: application
+    platform: iOS
+    sources:
+      - path: Morndo
+      - path: ../mac/Morndo/Generated
+      - path: ../mac/Morndo/Hub
+        includes:
+          - ActionKeys.swift
+          - Auth.swift
+          - CoreHub.swift
+          - Hub.swift
+          - LaneRelay.swift
+          - SignIn.swift
+          - SignedInHub.swift
+      - path: ../mac/Morndo/Model
+        includes:
+          - AccountsModel.swift
+          - SidebarModel.swift
+          - UsageModel.swift
+          - BriefModel.swift
+          - CommentAnchors.swift
+          - CommentModel.swift
+          - DecisionModel.swift
+          - DecisionQuestionsModel.swift
+          - FeedRouter.swift
+          - LaneMarkdownParser.swift
+          - ChatModel.swift
+          - Page.swift
+          - SignInModel.swift
+      - path: ../mac/Morndo/Design/Format.swift
+      - path: ../mac/Morndo/Design/Fonts.swift
+      - path: ../mac/Morndo/Design/Icon.swift
+      - path: ../mac/Morndo/Views/BalancedLines.swift
+      - path: ../mac/Morndo/Views/DecisionPicture.swift
+      - path: ../mac/Morndo/Resources/Fonts
+        buildPhase: resources
+      - path: ../mac/Morndo/Resources/Icons.xcassets
+        buildPhase: resources
+      - path: ../../docs/design/cockpit/hero-art
+        includes: ["*-960.webp"]
+        buildPhase: resources
+      - path: ../mac/Morndo/App/Store.swift
+    dependencies:
+      - package: MorndoCore
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.morndo.Morndo.ios
+      TARGETED_DEVICE_FAMILY: "1"
+      ASSETCATALOG_COMPILER_APPICON_NAME: ""
+    info:
+      path: .build/Info.plist
+      properties:
+        CFBundleDisplayName: Morndo
+        UILaunchScreen: {}
+        UIUserInterfaceStyle: Dark
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        CFBundleURLTypes:
+          - CFBundleURLName: com.morndo.link
+            CFBundleURLSchemes:
+              - morndo
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+  MorndoTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: MorndoTests
+        excludes: [Fixtures]
+      - path: MorndoTests/Fixtures
+        buildPhase: resources
+    dependencies:
+      - target: Morndo
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.morndo.Morndo.ios.tests
+      GENERATE_INFOPLIST_FILE: YES
+  MorndoUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [MorndoUITests]
+    dependencies:
+      - target: Morndo
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.morndo.Morndo.ios.ui-tests
+      GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Morndo:
+    build:
+      targets:
+        Morndo: all
+    test:
+      targets:
+        - name: MorndoTests
+          parallelizable: false
+        - name: MorndoUITests
+          parallelizable: false

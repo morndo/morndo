@@ -3,7 +3,11 @@
 // default browser and hands back only the callback on the app's own `morndo` scheme. The app never shows a web view of
 // its own and never sees the passkey.
 
+#if os(macOS)
 import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
 import AuthenticationServices
 import Foundation
 import MorndoCore
@@ -24,7 +28,7 @@ struct SignInRequest: Sendable {
     static func make(device: String, install: String,
                      state: String = generateCallbackState(), verifier: String = generatePkceVerifier()) -> SignInRequest {
         let name = String(device.trimmingCharacters(in: .whitespacesAndNewlines).prefix(deviceLimit))
-        return SignInRequest(state: state, verifier: verifier, device: name.isEmpty ? "Mac" : name, install: install)
+        return SignInRequest(state: state, verifier: verifier, device: name.isEmpty ? DeviceName.fallback : name, install: install)
     }
 
     /// The S256 challenge of this request's verifier, which the registration carries.
@@ -111,10 +115,18 @@ protocol AuthSheet: AnyObject {
 @MainActor
 final class WebAuthSheet: NSObject, AuthSheet, ASWebAuthenticationPresentationContextProviding {
     func present(_ url: URL, callbackScheme: String) async throws -> URL {
-        try await withCheckedThrowingContinuation { continuation in
+        #if os(iOS)
+        guard let anchor = Self.activeWindow else { throw AuthSheetFailure.failed }
+        self.anchor = anchor
+        defer { self.anchor = nil; self.running = nil }
+        #endif
+        return try await withCheckedThrowingContinuation { continuation in
             let reply = OneReply(continuation)
             let session = Self.session(url, callbackScheme: callbackScheme, completion: Self.answer(reply))
             session.presentationContextProvider = self
+            #if os(iOS)
+            running = session
+            #endif
             if !session.start() { reply.give(.failure(AuthSheetFailure.failed)) }
         }
     }
@@ -142,8 +154,24 @@ final class WebAuthSheet: NSObject, AuthSheet, ASWebAuthenticationPresentationCo
         }
     }
 
+    #if os(iOS)
+    private var running: ASWebAuthenticationSession?
+    private var anchor: UIWindow?
+
+    private static var activeWindow: UIWindow? {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive && $0.keyWindow != nil }?.keyWindow
+    }
+    #endif
+
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        #if os(macOS)
         NSApp.mainWindow ?? NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible } ?? ASPresentationAnchor()
+        #else
+        guard let anchor else { preconditionFailure("An iPhone web session starts with a window.") }
+        return anchor
+        #endif
     }
 }
 

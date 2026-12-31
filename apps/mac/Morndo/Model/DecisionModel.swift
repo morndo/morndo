@@ -96,9 +96,37 @@ final class DecisionModel {
     private let hub: any Hub
     private(set) var view: Cockpit.DecisionView?
     private var readFailure: String?
-    private(set) var actionFailure: String?
+    private var readError: HubFailure?
+    private var actionError: HubFailure?
+    var actionFailure: String? { actionError?.words(record: "decision") }
+    var actionRefusal: String? {
+        if case .http(let status, let problem) = actionError,
+           status == 404 || status == 409, let detail = problem?.detail, !detail.isEmpty {
+            return detail
+        }
+        return actionFailure
+    }
     private(set) var acting = false
     var failure: String? { actionFailure ?? readFailure }
+
+    enum FailureKind: Equatable {
+        case refused(status: Int)
+        case uncertain
+        case retryable
+    }
+
+    var readFailureKind: FailureKind? { Self.failureKind(readError, sending: false) }
+    var commandFailureKind: FailureKind? { Self.failureKind(actionError, sending: true) }
+
+    private static func failureKind(_ error: HubFailure?, sending: Bool) -> FailureKind? {
+        switch error {
+        case nil: return nil
+        case .http(let status, _) where status == 404 || status == 409: return .refused(status: status)
+        case .http(let status, _) where sending && (500...599).contains(status): return .uncertain
+        case .unreachable where sending: return .uncertain
+        default: return .retryable
+        }
+    }
 
     init(hub: any Hub, id: Cockpit.DecisionId) {
         self.hub = hub
@@ -116,13 +144,15 @@ final class DecisionModel {
             offersReadAt = hubNow(at: requestedAt)
             questions.title = loaded.title
             readFailure = nil
+            readError = nil
         } catch {
-            if (error as? HubFailure)?.isNotFound == true { view = nil }
+            readError = (error as? HubFailure) ?? .unreachable("decision read failed")
+            if readError?.isNotFound == true { view = nil }
             readFailure = (error as? HubFailure)?.words(record: "decision") ?? "The hub cannot be reached."
         }
     }
 
-    func dismissFailure() { actionFailure = nil }
+    func dismissFailure() { actionError = nil }
 
     /// A next step's "By when", judged by the hub's now: "Done 09:10", "Today, 17:00", "Tomorrow", "Wednesday", "20 Nov",
     /// "Overdue", or "After your answer" when it has no time yet.
@@ -302,13 +332,44 @@ final class DecisionModel {
         guard !acting else { return false }
         acting = true
         defer { acting = false }
-        actionFailure = nil
+        actionError = nil
         do {
             try await hub.send(command)
         } catch {
-            actionFailure = (error as? HubFailure)?.words(record: "decision") ?? "The hub cannot be reached."
+            actionError = (error as? HubFailure) ?? .unreachable("decision command failed")
         }
         await load()
-        return actionFailure == nil
+        return actionError == nil
+    }
+}
+
+extension Cockpit.DecisionSide {
+    var figure: Cockpit.DecisionFigure? {
+        switch self {
+        case .text(let item): item.figure
+        case .picture(let item): item.figure
+        case .unknown: nil
+        }
+    }
+}
+
+extension Cockpit.DecisionFigure {
+    func label(for side: String) -> String {
+        [side, value, note].compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
+enum DecisionLinks {
+    static func allows(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "https" && url.host?.isEmpty == false
+    }
+
+    static func attributed(_ words: String) -> AttributedString {
+        var text = LaneMarkdownParser.inline(words)
+        let blocked = text.runs.compactMap { run in
+            run.link.map { allows($0) } == false ? run.range : nil
+        }
+        for range in blocked { text[range].link = nil }
+        return text
     }
 }

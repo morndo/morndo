@@ -1,7 +1,10 @@
 // Sidebar and lane views (H4.3, H4.4). One lane per roster lane, a stable cockpit id, the roster's own state words.
 // A tmux lane has no session. An id the roster does not have is 404.
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { LaneView, SidebarLane, SidebarView } from "@morndo/cockpit-api";
+import { workerId, type RosterEntry } from "@morndo/domain";
+import { redactKeyMaterial } from "@morndo/protocol";
+import { sidebarView } from "../src/application/cockpit-views/sidebar.ts";
 import { ObservationService } from "../src/application/observation-service.ts";
 import {
   COCKPIT_ID, assertRoster, expectApiError, expectContract, expectOwner, readCockpit, signedCookie, startRosterHub, type RosterHub,
@@ -174,3 +177,67 @@ describe("cockpit sidebar", () => {
 function slug(id: string): string {
   return id.toLowerCase().replace(/[^a-z0-9-]/g, "-");
 }
+
+describe("owner sidebar activity", () => {
+  function row(overrides: Partial<RosterEntry>, question?: () => string) {
+    const lane: RosterEntry = {
+      id: workerId("desk.1"), node: "desk", name: "paper", location: "desk", offline: false,
+      state: "active", changedAt: 1234, title: "Sort notes", lastMessageAt: null, needsYou: false, waitingOn: null,
+      ...overrides,
+    };
+    return sidebarView([lane], "manager", undefined, undefined, question).managerLanes[0];
+  }
+
+  it("resolves the owner's live question through the sidebar route and workViews", async () => {
+    const { observation } = live();
+    const snapshot = observation.snapshot();
+    const worker = snapshot.workers.find(entry => entry.name === "builder");
+    if (!worker) throw new Error("Missing sample worker");
+    const roster = vi.spyOn(observation, "snapshot").mockReturnValue({
+      ...snapshot, workers: [{ ...worker, needsYou: true, waitingOn: "q:proof" }],
+    });
+    const questions = vi.spyOn(observation, "openQuestions").mockReturnValue([{
+      id: "ask", at: 1234, author: { kind: "agent", name: "builder" },
+      kind: "question", text: "Send the draft?", questionId: "proof",
+    }]);
+    try {
+      expect((await sidebar()).managerLanes[0]).toMatchObject({ title: "builder", doing: "Send the draft?" });
+      expect(questions).toHaveBeenCalledWith(worker.id);
+    } finally {
+      questions.mockRestore();
+      roster.mockRestore();
+    }
+  });
+
+  it.each(["menu: rework the header", "q: open points"])("keeps a working title %s", title => {
+    expect(row({ title })?.doing).toBe(title);
+  });
+
+  it.each([
+    [{ needsYou: true, waitingOn: "Check the proof" }, "Check the proof"],
+    [{ state: "active" }, "Sort notes"],
+    [{ state: "quiet" }, "Sort notes"],
+    [{ title: null }, undefined],
+  ] as const)("projects the roster for %j", (input, words) => {
+    const lane = row(input);
+    expect(lane?.changedAt).toBe("1970-01-01T00:00:01.234Z");
+    expect(lane?.doing).toBe(words);
+  });
+
+  it("folds a line break and caps the displayed line at 120 characters", () => {
+    expect(row({ title: "Read\n  " + "x".repeat(300) })?.doing).toBe("Read " + "x".repeat(115));
+  });
+
+  it("keeps menu and question identities out of owner text", () => {
+    expect(row({ needsYou: true, waitingOn: "menu:sample" })?.doing).toBeUndefined();
+    const waiting = { needsYou: true, waitingOn: "q:proof" };
+    expect(row(waiting)?.doing).toBeUndefined();
+    expect(row(waiting, () => "Send the draft?")?.doing).toBe("Send the draft?");
+  });
+
+  it("redacts agent words before clipping", () => {
+    const line = "Check sk-" + "x".repeat(300);
+    expect(redactKeyMaterial(line)).not.toContain("xxxx");
+    expect(row({ title: line })?.doing).toBe(redactKeyMaterial(line));
+  });
+});

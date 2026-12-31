@@ -5614,6 +5614,10 @@ export interface DecisionFigure {
  */
 export interface DecisionOption {
   /**
+   * Optional explanation of what happens when this answer is chosen. Added in 1.22.0.
+   */
+  detail?: string;
+  /**
    * What `decision.choose` names.
    */
   key: string;
@@ -9617,6 +9621,14 @@ export interface SidebarGroup {
  * via the `definition` "SidebarLane".
  */
 export interface SidebarLane {
+  /**
+   * Last change in the owner's roster. Added in 1.23.0.
+   */
+  changedAt?: Timestamp | null;
+  /**
+   * One line of current work for the owner. Added in 1.23.0.
+   */
+  doing?: string;
   /**
    * Fresh for this record.
    */

@@ -1,0 +1,29 @@
+{
+  "context": "Choose how to label the **workshop drawers**.\n\n**Alternative:** Print a full set before trying any of them.\n\n**Main uncertainty:** Only one shelf has been tried.",
+  "sections": [
+    {
+      "title": "Why now",
+      "text": "- The next workshop starts on 2026-12-31.\n- The current labels are hard to read."
+    },
+    {
+      "title": "Options compared",
+      "text": "| Factor | Keep the cards | Trial new labels · recommended | Print a full set |\n| --- | --- | --- | --- |\n| Setup | Keep existing slips | **Print a sample sheet** | Print six sheets |\n| Coverage | Two drawers | One trial shelf | Every cabinet |\n| Stock | Paper cards | Matte &#124; removable | Glossy labels |\n| Reversal | No work to undo | Peel off samples | Replace the full run |\n\n**Note:** Check readability in the evening light."
+    },
+    {
+      "title": "Why the recommendation",
+      "text": "A small trial leaves the rest of the workshop available.\n\n**Assumptions:**\n- The tray stays free.\n- The labels are easy to peel.\n\n**Downside case:** We may need to print the samples again.\n\n**What would change the recommendation:** Choose A if the samples lift at the edges."
+    },
+    {
+      "title": "Risk and control",
+      "text": "**Risk:** The labels might smudge.\n\n**Control:** Wipe the trial shelf after one session."
+    },
+    {
+      "title": "What your approval allows",
+      "text": "- Use one sheet of labels.\n- Try the labels on the sample shelf.\n\n**Needs fresh approval:** Printing enough labels for the whole workshop.\n\n**Review point:** After the next workshop on 2026-12-31."
+    },
+    {
+      "title": "Evidence",
+      "text": "- [Trial notes](https://workshop.example/trial)"
+    }
+  ]
+}

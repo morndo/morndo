@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 import Observation
 
@@ -31,6 +30,7 @@ final class ChatModel {
     /// The cursor of the oldest retained page, independent of the order the rows are drawn in.
     private(set) var nextCursor: String?
     private(set) var paging = false
+    private(set) var failedReceipt: Cockpit.Message?
     private(set) var sentMessage: Cockpit.MessageId?
     private struct SessionSend {
         let session: String
@@ -44,6 +44,7 @@ final class ChatModel {
     }
     private var localSessionSends: [Cockpit.MessageId: SessionSend] = [:]
     private var sendAttempts: [Cockpit.ThreadId: (text: String, key: String)] = [:]
+    private var refusedRetry: Cockpit.MessageId?
     private var retryKeys: [Cockpit.MessageId: String] = [:]
     private(set) var readFailure: String?
     private(set) var actionFailure: String?
@@ -58,7 +59,13 @@ final class ChatModel {
     /// Bumped when the composer should take the keyboard (Change something opened it).
     private(set) var focusRequest = 0
 
-    init(hub: any Hub) {
+    private let offersEngines: Bool
+
+    private let reloadAfterSend: Bool
+
+    init(hub: any Hub, offersEngines: Bool = true, reloadAfterSend: Bool = true) {
+        self.reloadAfterSend = reloadAfterSend
+        self.offersEngines = offersEngines
         self.hub = hub
     }
 
@@ -132,7 +139,7 @@ final class ChatModel {
     func load(allowMissingDecisionThread: Bool = false) async {
         guard let place else { return }
         let isAnswering = changing != nil || allowMissingDecisionThread
-        await loadEngines()
+        if offersEngines { await loadEngines() }
         do {
             let loaded = try await hub.read(Cockpit.ThreadView.self, "/threads/\(place.threadId)")
             // The answer may arrive after the person moved on.
@@ -140,6 +147,23 @@ final class ChatModel {
                 let complete = loaded.nextCursor == nil
                 let replacesHistory = complete || !touchesKept(loaded.messages)
                 thread = loaded
+                // A refusal rules out retrying a row missing from this page.
+                // Kept history may still show its old failed receipt.
+                if let id = refusedRetry {
+                    refusedRetry = nil
+                    let state = loaded.messages.first(where: { $0.id == id })?.delivery?.state
+                    if state != "failed" {
+                        if failedReceipt?.id == id { failedReceipt = nil }
+                        switch state {
+                        case "arrived":
+                            actionFailure = "This message was already sent."
+                        case "waiting", "uncertain":
+                            actionFailure = "This message is not confirmed yet. Look at the Manager page before you send it again."
+                        default:
+                            actionFailure = "This message may already be sent. Look at the Manager page before you send it again."
+                        }
+                    }
+                }
                 keep(loaded, earlier: false, replacing: replacesHistory)
                 readFailure = nil
             }
@@ -303,20 +327,43 @@ final class ChatModel {
     }
 
     func retry(_ message: Cockpit.Message, managerSession: String? = nil) async {
-        guard let place, message.delivery?.state == "failed", !sending else { return }
+        _ = await retryReporting(message, managerSession: managerSession)
+    }
+
+    func retryReporting(_ message: Cockpit.Message, managerSession: String? = nil) async -> Bool {
+        guard let place, message.delivery?.state == "failed", !sending else { return false }
         sending = true
         defer { sending = false }
         actionFailure = nil
+        refusedRetry = nil
         let key = retryKeys[message.id] ?? hub.actionKeys.fresh()
         retryKeys[message.id] = key
+        var accepted = false
         do {
             let result = try await hub.send(.messageSend(.init(page: place.page, retryMessageId: message.id, text: message.text, threadId: place.threadId)), key: key)
             if self.place == place { rememberSessionSend(result?.message, session: managerSession) }
             retryKeys[message.id] = nil
+            accepted = result?.message?.delivery?.state != "failed"
+            if accepted {
+                if failedReceipt?.id == message.id { failedReceipt = nil }
+            } else if !reloadAfterSend, self.place == place {
+                // The Mac already shows the failure under the outgoing row.
+                actionFailure = "The message could not be sent."
+            }
         } catch {
-            if self.place == place { actionFailure = (error as? HubFailure)?.words() ?? "The hub cannot be reached." }
+            if self.place == place {
+                actionFailure = (error as? HubFailure)?.words() ?? "The hub cannot be reached."
+                // A refusal is definite. A lost response must keep the same
+                // idempotency key and retry the original attempt.
+                if !reloadAfterSend, case .http(let status, _) = error as? HubFailure, status == 400 || status == 409 {
+                    retryKeys[message.id] = nil
+                    refusedRetry = message.id
+                }
+            }
         }
-        if self.place == place { await load() }
+        // Even a hidden composer needs the current receipt after a refusal.
+        if self.place == place, reloadAfterSend || refusedRetry == message.id { await load() }
+        return accepted
     }
 
     /// Rebuild once per history change, including the indexes a row needs when it draws.
@@ -360,15 +407,18 @@ final class ChatModel {
 
     var pointsToManager: Bool { place?.threadId.rawValue == "general" && thread?.sub == "The Manager answers on its page." }
 
-    func openFile(_ file: Cockpit.Attachment) async {
-        guard let url = URL(string: file.url), url.path.hasPrefix("/api/files/") else { return }
+    static func fileId(_ file: Cockpit.Attachment) -> String? {
+        guard let url = URL(string: file.url), url.path.hasPrefix("/api/files/") else { return nil }
         let id = url.lastPathComponent
-        guard id.count == 32, id.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return }
+        guard id.count == 32, id.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+        return id
+    }
+
+    func openFile(_ file: Cockpit.Attachment, present: (Data, String) throws -> Bool) async {
+        guard let id = Self.fileId(file) else { return }
         do {
             let data = try await hub.get("/files/\(id)")
-            let used = try HubChatFiles.shared.present(data, named: file.name,
-                open: { NSWorkspace.shared.open($0) },
-                reveal: { NSWorkspace.shared.activateFileViewerSelecting([$0]) })
+            let used = try present(data, file.name)
             if !used { actionFailure = "The file could not be opened." }
         } catch {
             actionFailure = "The file could not be opened."
@@ -389,12 +439,14 @@ final class ChatModel {
     func send(managerSession: String? = nil) async { _ = await sendReporting(managerSession: managerSession) }
 
     /// `send`, saying whether the words went out (the Manager's session thread then shows them as waiting).
-    func sendReporting(managerSession: String? = nil) async -> Bool {
+    func sendReporting(managerSession: String? = nil, keepFailedDraft: Bool = false) async -> Bool {
         guard canSend, !sending, let place else { return false }
         sending = true
         defer { sending = false }
         actionFailure = nil
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        failedReceipt = nil
+        refusedRetry = nil
         let wentOut = draft
         let key = self.key
         let decision = changing
@@ -411,12 +463,20 @@ final class ChatModel {
                     rememberSessionSend(result?.message, session: managerSession)
                 }
                 sendAttempts[place.threadId] = nil
+                // A failed receipt is still a successful HTTP response. The phone
+                // keeps its single draft available for a retry from either tab.
+                if keepFailedDraft, let row = result?.message, row.delivery?.state == "failed" {
+                    failedReceipt = row
+                    actionFailure = "The message could not be sent."
+                    if reloadAfterSend, self.place == place { await load() }
+                    return false
+                }
             }
         } catch {
             if self.place == place {
                 actionFailure = (error as? HubFailure).map { decision == nil ? $0.words() : $0.words(record: "decision") }
                     ?? "The hub cannot be reached."
-                await load()
+                if reloadAfterSend { await load() }
             }
             return false
         }
@@ -428,7 +488,7 @@ final class ChatModel {
             drafts[key] = String(now.dropFirst(wentOut.count)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         if self.place == place, changing == decision, decision != nil { changing = nil }
-        if self.place == place { await load(allowMissingDecisionThread: decision != nil) }
+        if reloadAfterSend, self.place == place { await load(allowMissingDecisionThread: decision != nil) }
         return true
     }
 }

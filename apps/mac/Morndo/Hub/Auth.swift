@@ -83,8 +83,13 @@ struct KeychainFailure: Error, Equatable {
 /// (`errSecMissingEntitlement` on an add); it then keeps the same item in the login keychain, which never synchronizes,
 /// where `kSecAttrAccessible` does not apply and the item's access list, not an access group, decides which app reads it.
 struct KeychainTokenStore: TokenStore {
-    /// The app's own service. The tests name their own.
+    /// The app's own service. The tests name their own. `scripts/release.py isolate` finds the Mac's two literals by
+    /// their exact lines, so a rehearsal never opens the real items.
+    #if os(macOS)
     static let appService = "com.morndo.Morndo"
+    #else
+    static var appService: String { "com.morndo.Morndo.ios" }
+    #endif
 
     let service: String
     private let backend: any KeychainBackend
@@ -149,6 +154,7 @@ struct SystemKeychain: KeychainBackend {
         var query = Self.item(service, account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
+        #if os(macOS)
         // A build that may not use the data protection keychain finds nothing there (Security answers "not found",
         // not "missing entitlement", to a search): it then reads the login keychain.
         var status = SecItemCopyMatching(Self.protected(query) as CFDictionary, &found)
@@ -156,6 +162,9 @@ struct SystemKeychain: KeychainBackend {
             found = nil
             status = SecItemCopyMatching(query as CFDictionary, &found)
         }
+        #else
+        let status = SecItemCopyMatching(query as CFDictionary, &found)
+        #endif
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess else { throw KeychainFailure(status: status) }
         guard let data = found as? Data else { throw KeychainFailure(status: errSecDecode) }
@@ -165,10 +174,14 @@ struct SystemKeychain: KeychainBackend {
     func update(service: String, account: String, data: Data) throws -> Bool {
         let query = Self.item(service, account)
         let change: [String: Any] = [kSecValueData as String: data]
+        #if os(macOS)
         var status = SecItemUpdate(Self.protected(query) as CFDictionary, change as CFDictionary)
         if status == errSecItemNotFound || status == errSecMissingEntitlement {
             status = SecItemUpdate(query as CFDictionary, change as CFDictionary)
         }
+        #else
+        let status = SecItemUpdate(query as CFDictionary, change as CFDictionary)
+        #endif
         if status == errSecItemNotFound { return false }
         guard status == errSecSuccess else { throw KeychainFailure(status: status) }
         return true
@@ -179,15 +192,24 @@ struct SystemKeychain: KeychainBackend {
         item[kSecValueData as String] = data
         item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         item[kSecAttrLabel as String] = label
+        #if os(macOS)
         var added = SecItemAdd(Self.protected(item) as CFDictionary, nil)
         if added == errSecMissingEntitlement { added = SecItemAdd(item as CFDictionary, nil) }
+        #else
+        let added = SecItemAdd(item as CFDictionary, nil)
+        #endif
         guard added == errSecSuccess else { throw KeychainFailure(status: added) }
     }
 
     /// Deletes the origin's item from both keychains, so no copy is left anywhere.
     func delete(service: String, account: String) throws {
         let query = Self.item(service, account)
-        for status in [SecItemDelete(Self.protected(query) as CFDictionary), SecItemDelete(query as CFDictionary)] {
+        #if os(macOS)
+        let statuses = [SecItemDelete(Self.protected(query) as CFDictionary), SecItemDelete(query as CFDictionary)]
+        #else
+        let statuses = [SecItemDelete(query as CFDictionary)]
+        #endif
+        for status in statuses {
             guard status == errSecSuccess || status == errSecItemNotFound || status == errSecMissingEntitlement else {
                 throw KeychainFailure(status: status)
             }
@@ -204,12 +226,14 @@ struct SystemKeychain: KeychainBackend {
         ]
     }
 
+    #if os(macOS)
     /// The same query on the data protection keychain.
     private static func protected(_ query: [String: Any]) -> [String: Any] {
         var protected = query
         protected[kSecUseDataProtectionKeychain as String] = true
         return protected
     }
+    #endif
 }
 
 #if DEBUG
@@ -244,7 +268,11 @@ protocol PinStore: Sendable {
 /// and a lost token: only its own delete removes it, and the app never calls that for any of those.
 struct KeychainPinStore: PinStore {
     /// The app's own pin service. The tests name their own.
+    #if os(macOS)
     static let appService = "com.morndo.Morndo.pin"
+    #else
+    static var appService: String { "com.morndo.Morndo.ios.pin" }
+    #endif
 
     let service: String
     private let backend: any KeychainBackend

@@ -523,24 +523,10 @@ struct DecisionPage: View {
     }
 }
 
-extension Cockpit.DecisionSide {
-    var figure: Cockpit.DecisionFigure? {
-        switch self {
-        case .text(let item): item.figure
-        case .picture(let item): item.figure
-        case .unknown: nil
-        }
-    }
-
-    fileprivate var pictureCount: Int {
+private extension Cockpit.DecisionSide {
+    var pictureCount: Int {
         if case .picture = self { return 1 }
         return 0
-    }
-}
-
-extension Cockpit.DecisionFigure {
-    func label(for side: String) -> String {
-        [side, value, note].compactMap { $0 }.joined(separator: ", ")
     }
 }
 
@@ -692,7 +678,7 @@ struct DecisionMarkdown: View {
     let text: String
 
     static func allows(_ url: URL) -> Bool {
-        url.scheme?.lowercased() == "https" && url.host != nil
+        DecisionLinks.allows(url)
     }
 
     var body: some View {

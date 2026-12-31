@@ -1,3 +1,4 @@
+import AppKit
 import CoreServices
 import Foundation
 import UniformTypeIdentifiers
@@ -77,6 +78,16 @@ struct HubChatFiles: Sendable {
             return saved.quarantineProperties != nil
         } catch {
             return false
+        }
+    }
+}
+
+extension ChatModel {
+    func openFile(_ file: Cockpit.Attachment) async {
+        await openFile(file) { data, name in
+            try HubChatFiles.shared.present(data, named: name,
+                open: { NSWorkspace.shared.open($0) },
+                reveal: { NSWorkspace.shared.activateFileViewerSelecting([$0]) })
         }
     }
 }

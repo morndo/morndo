@@ -73,15 +73,15 @@ export function expectOwner(actor: Actor, name: string): void {
   expect(actor.membershipState ?? null).toBeNull();
 }
 
-export async function startRosterHub(officeName: string | null = "North Annex", extra: { alerts?: AlertsService } = {}): Promise<RosterHub> {
+export async function startRosterHub(officeName: string | null = "North Annex", extra: { alerts?: AlertsService; builderTranscript?: Record<string, Uint8Array> } = {}): Promise<RosterHub> {
   const online = memoryBackend({
     "%1": { name: "Alpha", cwd: "/work/alpha", screen: QUIET },
     "%2": { name: "alpha", cwd: "/work/alpha-lower", screen: QUIET },
     "%3": { name: "north.star", cwd: "/work/dotted", screen: QUIET },
     "%4": { name: "north-star", cwd: "/work/dashed", screen: QUIET },
     "%5": { name: "keeper", cwd: "/work/keeper", screen: MENU },
-    "%6": { name: "builder", cwd: "/work/builder", screen: QUIET },
-  });
+    "%6": { name: "builder", cwd: "/work/builder", screen: QUIET, ...(extra.builderTranscript && { sessionId: "s-builder" }) },
+  }, extra.builderTranscript ? { transcripts: extra.builderTranscript } : {});
   const edge = memoryBackend({
     "%1": { name: "sleeper", cwd: "/work/sleeper", screen: QUIET },
   });

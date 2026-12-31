@@ -2,9 +2,9 @@
 // who acted, and a replay only a caller's own frames. The unit tests use CockpitFeed with two made-up people; the last test
 // is the hub's feed over two sockets. Every frame is validated against the contract. Synthetic data only.
 import { afterEach, describe, expect, it } from "vitest";
-import { validate, type FeedEvent } from "@morndo/cockpit-api";
+import { validate, type FeedEvent, type SidebarView } from "@morndo/cockpit-api";
 import { CockpitFeed } from "../src/application/cockpit-feed.ts";
-import { IDLE_PANE, delay, openFeed, pane, signedCookie, startRosterHub, waitUntil, type RosterHub } from "./helpers/cockpit.ts";
+import { IDLE_PANE, delay, openFeed, pane, readCockpit, signedCookie, startRosterHub, waitUntil, type RosterHub } from "./helpers/cockpit.ts";
 
 const A = "p-ada";
 const B = "p-ben";
@@ -80,6 +80,38 @@ describe("a frame's audience", () => {
 describe("the hub's feed over two sockets", () => {
   let opened: RosterHub | null = null;
   afterEach(async () => { await opened?.close(); opened = null; });
+
+  it("publishes a title change to the owner while a lane stays active", async () => {
+    const title = (aiTitle: string) => JSON.stringify({ type: "ai-title", aiTitle }) + "\n";
+    const transcripts = { "s-builder": new TextEncoder().encode(title("Folding")) };
+    opened = await startRosterHub(null, { builderTranscript: transcripts });
+    const { hub, observation } = opened;
+    const cookie = await signedCookie(hub);
+    const builder = async () => {
+      const result = await readCockpit(hub, "/api/cockpit/sidebar", cookie);
+      return (result.body as SidebarView).managerLanes.find(row => row.title === "builder");
+    };
+    const before = await builder();
+    expect(before).toMatchObject({ stateWord: "working", doing: "Folding" });
+    const socket = await openFeed(hub, "/api/cockpit/feed?after=999999", cookie);
+    try {
+      await waitUntil(() => socket.messages.length > 0, 2000);
+      const changes = () => socket.messages.map(raw => JSON.parse(raw) as FeedEvent).filter(event => event.type === "lane.changed");
+      const update = title("Filing");
+      transcripts["s-builder"] = new TextEncoder().encode(title("Folding") + update);
+      await observation.poll();
+      await waitUntil(() => changes().length > 0, 2000);
+      expect(changes()).toEqual([expect.objectContaining({ laneId: before?.id })]);
+      expect(await builder()).toMatchObject({ stateWord: "working", doing: "Filing" });
+      transcripts["s-builder"] = new TextEncoder().encode(title("Folding") + update + update);
+      await observation.poll();
+      await delay(100);
+      expect(changes()).toHaveLength(1);
+      expect(socket.invalid).toEqual([]);
+    } finally {
+      socket.ws.close();
+    }
+  });
 
   it("both of the owner's sockets receive a lane.changed", async () => {
     opened = await startRosterHub();

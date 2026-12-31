@@ -128,6 +128,43 @@ function changes(feed: OpenFeed): FeedEvent[] {
 }
 
 describe("cockpit decisions from the escalation board", () => {
+  it("projects useful option details as redacted one-line text", async () => {
+    const assignment = ["SAMPLE", "TOKEN"].join("_") + "=" + "fixture-value";
+    const prompt: SessionAsk = {
+      ...screenAsk,
+      questions: [{
+        question: "Which label should the workshop use?", header: "Labels", multiSelect: false,
+        options: [
+          { label: "Trial", description: "Use one sheet.\n\t" + assignment },
+          { label: "Keep", description: null },
+          { label: "Replace", description: "  \n\t " },
+        ],
+      }],
+    };
+    const s = await start({ items: [], screen: true, prompt });
+    const view = await s.detail(await s.idFor(prompt.questions[0]!.question));
+    expect(view.options).toEqual([
+      { key: "1", label: "Trial", recommended: true, detail: "Use one sheet. SAMPLE_TOKEN=[redacted]" },
+      { key: "2", label: "Keep", recommended: false },
+      { key: "3", label: "Replace", recommended: false },
+    ]);
+  });
+
+  it("hides a key crossing the option detail cutoff", async () => {
+    const prefix = "Sample ".repeat(55);
+    const key = "sk-" + "x".repeat(36);
+    const prompt: SessionAsk = {
+      ...screenAsk,
+      questions: [{
+        question: "Which label should the workshop use?", header: "Labels", multiSelect: false,
+        options: [{ label: "Trial", description: prefix + key }, { label: "Keep", description: null }],
+      }],
+    };
+    const s = await start({ items: [], screen: true, prompt });
+    const view = await s.detail(await s.idFor(prompt.questions[0]!.question));
+    expect(view.options?.[0]?.detail).toBe(prefix + "[redacted]");
+  });
+
   it("the queue lists every open ask for the owner and nothing for anyone else", async () => {
     const settled = { ...colour, id: "ny-old-cover", open: false, closedAt: NOW - 60_000, resolution: "Use blue" };
     const s = await start({ items: [pricing, colour, settled], screen: true });

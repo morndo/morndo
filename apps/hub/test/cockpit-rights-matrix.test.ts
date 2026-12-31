@@ -62,6 +62,9 @@ it("each reader gets exactly the views the table allows, cut as it says", async 
   expect([...ids(ada)].sort()).toEqual([T1, T3].sort());
   expect(ada.groups.find(group => group.id === T1)?.lanes.map(lane => lane.id)).toEqual([build]);
   expect(ada.groups.find(group => group.id === T3)?.lanes).toEqual([]);
+  expect(owner.groups.find(group => group.id === T1)?.lanes[0]?.changedAt).toBeDefined();
+  const shared = ada.groups.flatMap(group => group.lanes);
+  expect(shared.some(lane => "doing" in lane || "changedAt" in lane)).toBe(false);
   expect(ada.managerLanes).toEqual([]);
   expect(ada.manager).toBeUndefined();
   expect(pageIds(ada).slice(0, 2)).toEqual(["t-brief", "t-decide"]);

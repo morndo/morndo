@@ -32,8 +32,8 @@ type Entry = { frame: FeedEvent; to: ReadonlySet<string> };
 /** Frames numbered for a change that is not committed yet: nothing has been sent or logged, and no number is used up. */
 export type Staged = { readonly frames: readonly FeedEvent[]; readonly entries: readonly Entry[] };
 
-// Sidebar fields are the lane's name, whether it is listed, and the state word. A move, a transcript
-// title, or a spoken line does not change those.
+// A lane title supplies the sidebar’s doing line even when its state is unchanged.
+// Location and spoken lines do not change the sidebar.
 export function sidebarWorkerIds(events: readonly { body: FeedBody }[]): string[] {
   const ids: string[] = [];
   const seen = new Set<string>();
@@ -50,6 +50,7 @@ function workerIdOf(body: FeedBody): string | null {
   switch (body.type) {
     case "WorkerAppeared":
       return body.worker.id;
+    case "WorkerTitled":
     case "WorkerRenamed":
     case "WorkerBecameActive":
     case "WorkerBecameQuiet":
@@ -58,7 +59,6 @@ function workerIdOf(body: FeedBody): string | null {
     case "WorkerOfflineChanged":
       return body.workerId;
     case "WorkerMoved":
-    case "WorkerTitled":
     case "WorkerSpoke":
       return null;
   }

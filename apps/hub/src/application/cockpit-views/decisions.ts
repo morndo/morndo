@@ -4,6 +4,7 @@ import { briefPictures, briefSections, cardOf, isTaskBrief, readableBlocks, stri
 import type { EscalationService, EscalationView } from "../escalation-service.ts";
 import { cockpitLaneId, stamp } from "./common.ts";
 import { laterOffers } from "@morndo/cockpit-api";
+import { redactKeyMaterial } from "@morndo/protocol";
 import type { DecisionLater } from "../decision-later.ts";
 
 function decisionBase(id: string): string {
@@ -36,7 +37,13 @@ function choices(ask: EscalationView): NonNullable<DecisionView["options"]> {
   const recommended = recommendedOption(ask);
   if (ask.answerBy !== "tap" || !recommended) return [];
   return [recommended, ...ask.options.filter(option => option !== recommended)]
-    .map(option => ({ key: option.key, label: option.label, recommended: option === recommended }));
+    .map(option => {
+      // Use the session option description budget. Redact before clipping so a
+      // clipped secret cannot lose the shape that the view redactor recognizes.
+      const line = option.detail?.replace(/[\s\p{Cc}]+/gu, " ").trim();
+      const detail = line ? Array.from(redactKeyMaterial(line)).slice(0, 400).join("").trimEnd() : "";
+      return { key: option.key, label: option.label, recommended: option === recommended, ...(detail ? { detail } : {}) };
+    });
 }
 
 function awaitsOwner(ask: EscalationView): boolean {

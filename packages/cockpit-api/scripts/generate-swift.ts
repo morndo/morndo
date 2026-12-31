@@ -217,6 +217,7 @@ function tagKey(name: string, shape: Shape): string {
 function union(name: string, shape: Shape): string {
   const key = tagKey(name, shape);
   const reader = Boolean(shape.$comment?.startsWith(tagMarker));
+  const keepUnknownText = name === "DecisionBlock" || name === "DecisionSide";
   const envelope = shape.properties ? Object.keys(shape.properties) : [];
   const enumName = envelope.length ? `${name}Body` : name;
   const branches: Branch[] = shape.oneOf!.map(branch => {
@@ -234,13 +235,21 @@ function union(name: string, shape: Shape): string {
   for (const branch of branches) out += struct(branch.struct, branch.shape, key);
   const lines = [`${doc(envelope.length ? undefined : shape.description, "    ")}    enum ${enumName}: Codable, Hashable, Sendable {`];
   for (const branch of branches) lines.push(`        case ${branch.caseName}(${branch.struct})`);
-  if (reader) lines.push("        /// A tag a newer hub sends that this reader does not know.", "        case unknown(String)");
-  lines.push("", `        private enum TagKey: String, CodingKey { case tag = ${JSON.stringify(key)} }`, "");
+  if (reader) {
+    lines.push("        /// A tag a newer hub sends that this reader does not know.",
+      keepUnknownText ? "        case unknown(String, text: String? = nil)" : "        case unknown(String)");
+  }
+  const fallbackKey = keepUnknownText ? '; case text' : '';
+  lines.push("", `        private enum TagKey: String, CodingKey { case tag = ${JSON.stringify(key)}${fallbackKey} }`, "");
   lines.push("        init(from decoder: any Decoder) throws {");
   lines.push("            let tag = try decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)");
   lines.push("            switch tag {");
   for (const branch of branches) lines.push(`            case ${JSON.stringify(branch.tag)}: self = .${branch.caseName}(try ${branch.struct}(from: decoder))`);
-  if (reader) lines.push("            default: self = .unknown(tag)");
+  if (keepUnknownText) {
+    lines.push("            default:",
+      "                let container = try decoder.container(keyedBy: TagKey.self)",
+      "                self = .unknown(tag, text: try? container.decode(String.self, forKey: .text))");
+  } else if (reader) lines.push("            default: self = .unknown(tag)");
   else lines.push(`            default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "unknown ${name} \\(tag)"))`);
   lines.push("            }", "        }", "");
   lines.push("        func encode(to encoder: any Encoder) throws {");
@@ -249,7 +258,11 @@ function union(name: string, shape: Shape): string {
   for (const branch of branches) {
     lines.push(`            case .${branch.caseName}(let value):`, `                try container.encode(${JSON.stringify(branch.tag)}, forKey: .tag)`, "                try value.encode(to: encoder)");
   }
-  if (reader) lines.push("            case .unknown(let tag): try container.encode(tag, forKey: .tag)");
+  if (keepUnknownText) {
+    lines.push("            case .unknown(let tag, let text):",
+      "                try container.encode(tag, forKey: .tag)",
+      "                try container.encodeIfPresent(text, forKey: .text)");
+  } else if (reader) lines.push("            case .unknown(let tag): try container.encode(tag, forKey: .tag)");
   lines.push("            }", "        }", "    }", "");
   out += lines.join("\n");
   if (envelope.length) {

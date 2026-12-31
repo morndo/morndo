@@ -1810,6 +1810,7 @@ export function startHttp(p: {
   });
   const officeViews = workViews({
     work, prefs: cockpitPrefs, rights, people: id => p.store.person(id), ownerName: ownerToOthers, managerWindow: config.managerWindow,
+    question: id => observation.openQuestions(id)[0]?.text,
     roster: () => observation.snapshot().workers, sessionOf: id => observation.sessionOf(id),
     laneOf: id => cockpitLane(id)?.entry ?? null,
     conflicted: id => observation.conflicted(id),

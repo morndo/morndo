@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { realpathSync } from "node:fs";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { commandErrors, contractVersion, isCommentCommand, validate, type Command, type DecisionView, type UploadInput } from "@morndo/cockpit-api";
+import { commandErrors, contractVersion, isCommentCommand, validate, type BriefView, type Command, type DecisionView, type ManagerView, type ThreadView, type SidebarView, type UsageView, type WorkspaceView, type UploadInput } from "@morndo/cockpit-api";
 import { WebSocketServer } from "ws";
 import { pictureBytes } from "./pictures.ts";
 import { image } from "./artwork.ts";
@@ -112,7 +112,17 @@ function afterParam(query: URLSearchParams): number | null {
 
 /** `options.auth`: the opt-in auth mode for the Mac app's sign-in tests (auth.ts); off by default, and then nothing changes. */
 export async function start(
-  module: Module, port: number, clock?: () => string, host?: SessionHost, options?: { auth?: boolean; managerSession?: string },
+  module: Module, port: number, clock?: () => string, host?: SessionHost, options?: {
+    auth?: boolean;
+    managerSession?: string;
+    seedDecision?: (decision: DecisionView) => DecisionView;
+    projectBrief?: (brief: BriefView) => BriefView;
+    projectSidebar?: (view: SidebarView) => SidebarView;
+    projectManager?: (view: ManagerView) => ManagerView;
+    seedManager?: (view: ThreadView) => ThreadView;
+    projectUsage?: (view: UsageView) => UsageView;
+    projectWorkspace?: (view: WorkspaceView) => WorkspaceView;
+  },
 ): Promise<{ port: number; close: () => Promise<void> }> {
   const started = Date.now();
   const opening = Date.parse("2026-11-16T07:15:00+01:00");
@@ -130,7 +140,7 @@ export async function start(
     if (!world) {
       const at = now();
       const initialAt = Date.parse(at) < Date.parse(DEMO_AT) ? at : DEMO_AT;
-      world = new World(active, origin, host ? () => `new-${randomUUID()}` : undefined, initialAt);
+      world = new World(active, origin, host ? () => `new-${randomUUID()}` : undefined, initialAt, options?.seedDecision, options?.seedManager);
       worlds.set(active, world);
     }
     world.setMacTrusted(macTrusted);
@@ -229,6 +239,10 @@ export async function start(
       if (method === "post" && definition === "CommandResult") {
         if (auth && session) auth.command(session, req, res);
         const command = await readCommand(req);
+        if (options?.seedManager && command.type === "message.send" && command.threadId === "manager"
+          && /^\/[\p{L}\p{N}_:-]+(?:\s|$)/u.test(command.text.trimStart())) {
+          throw new Problem("badRequest", "Commands that start with / work only in the Manager's own window.");
+        }
         if (command.type === "lane.file" && command.engine === "pty" && !host?.allowTerminalLanes) {
           throw new Problem("forbidden", "Terminal lanes require --allow-terminal-lanes on the stand-in.");
         }
@@ -306,7 +320,14 @@ export async function start(
         });
         res.end(method === "head" ? undefined : bytes);
       } else if (definition) {
-        respond(res, 200, definition, world.read(definition, route.parameters[0], url.searchParams, viewer));
+        const view = world.read(definition, route.parameters[0], url.searchParams, viewer);
+        let page = view;
+        if (definition === "BriefView" && options?.projectBrief) page = options.projectBrief(view as BriefView);
+        if (definition === "SidebarView" && options?.projectSidebar) page = options.projectSidebar(view as SidebarView);
+        if (definition === "ManagerView" && options?.projectManager) page = options.projectManager(view as ManagerView);
+        if (definition === "UsageView" && options?.projectUsage) page = options.projectUsage(view as UsageView);
+        if (definition === "WorkspaceView" && options?.projectWorkspace) page = options.projectWorkspace(view as WorkspaceView);
+        respond(res, 200, definition, page);
       } else {
         const [index, variant] = route.parameters;
         const bytes = image(Number(index), variant ?? "");
