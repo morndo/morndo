@@ -337,6 +337,71 @@ import Testing
         #expect(app.brief.detail(for: "sample").flatMap(PhoneWorkspace.quickAnswerLabel) == "Ship the sample")
     }
 
+    @Test(arguments: [false, true])
+    func anOpenRefusalKeepsItsWordsUntilTheNextPress(labelChanged: Bool) async {
+        let hub = TestHub(holdFirstChoice: false)
+        let app = PhoneWorkspace(hub: hub)
+        let original = "Ship the sample"
+        let current = labelChanged ? "Send the workshop note" : original
+        let words = labelChanged ? "This answer changed. Open the brief to review it." : "The list can't be read now."
+        await app.refresh()
+        if labelChanged { await hub.changeApproveLabel(to: current) }
+        else { await hub.refuseChoice(as: .open) }
+
+        #expect(await app.answerQuickly("sample", shownLabel: original) == words)
+        #expect(!app.hasKeptQuickAnswer("sample"))
+        for _ in 0..<2 {
+            await app.refresh()
+            #expect(app.decisionRows.first?.state == .open)
+            #expect(app.decisionRows.first?.canDecide == true)
+            #expect(app.brief.detail(for: "sample").flatMap(PhoneWorkspace.quickAnswerLabel) == current)
+            #expect(app.quickAnswerFailure("sample") == words)
+            #expect(app.quickAnswerRefusalTitle("sample") == nil)
+        }
+
+        await hub.resolveAnswer(false)
+        #expect(await app.answerQuickly("sample", shownLabel: current) == nil)
+        #expect(app.quickAnswerFailure("sample") == nil)
+    }
+
+    @Test(arguments: [HubFailure.http(status: 503, problem: nil), .unreachable("lost reply")])
+    func aSendThatReadsBackOpenReturnsAndKeepsItsWords(failure: HubFailure) async {
+        let hub = TestHub(holdFirstChoice: false)
+        let app = PhoneWorkspace(hub: hub)
+        await app.refresh()
+        await hub.failSend(failure)
+        let words = failure.words(record: "decision")
+        #expect(await app.answerQuickly("sample", shownLabel: "Ship the sample") == words)
+        #expect(!app.hasKeptQuickAnswer("sample"))
+        await app.refresh()
+        #expect(app.decisionRows.first?.canDecide == true)
+        #expect(app.quickAnswerFailure("sample") == words)
+        #expect(await hub.commands == ["decision.choose"])
+        app.leaveBrief()
+        #expect(app.quickAnswerFailure("sample") == nil)
+    }
+
+    @Test func aMissingDecisionAndAReadableBriefDropTheUncertainRow() async {
+        let hub = TestHub(holdFirstChoice: false)
+        let app = PhoneWorkspace(hub: hub)
+        await app.refresh()
+        await hub.failSend(.unreachable("lost reply"), loseDetail: true)
+        _ = await app.answerQuickly("sample", shownLabel: "Ship the sample")
+        #expect(app.hasKeptQuickAnswer("sample"))
+
+        await hub.removeDecision()
+        await hub.setBriefAvailable(false)
+        await app.refresh()
+        #expect(app.hasKeptQuickAnswer("sample"))
+        #expect(app.quickAnswerFailure("sample") != nil)
+        await hub.setBriefAvailable(true)
+        await app.refresh()
+        #expect(app.decisionRows.isEmpty)
+        #expect(!app.hasKeptQuickAnswer("sample"))
+        #expect(app.quickAnswerFailure("sample") == nil)
+        #expect(await hub.commands == ["decision.choose"])
+    }
+
     private func waitFor(_ condition: () -> Bool) async throws {
         for _ in 0..<100 {
             if condition() { return }
@@ -445,12 +510,19 @@ private actor TestHub: Hub {
         self.holdFirstChoice = holdFirstChoice
     }
 
-    func changeApproveLabel(to label: String) { approveLabel = label }
+    func changeApproveLabel(to label: String) {
+        approveLabel = label
+        options = #"[{"key":"ship","label":"\#(label)","recommended":true}]"#
+    }
     func setUsageAvailable(_ available: Bool) { usageAvailable = available }
     func setBriefAvailable(_ available: Bool) { briefAvailable = available }
     func setUndoRight(_ allowed: Bool) { undoRight = allowed }
     func setReceipt(_ note: String) { receipt = note }
     func refuseChoice(as state: Cockpit.DecisionState) { refusal = state }
+    func removeDecision() {
+        didRefuse = true
+        detailError = refusalError(expired: true)
+    }
     func setDue(_ due: String) { dueOverride = due }
     func failDecisionRead(_ error: HubFailure?) { detailError = error }
     func failSend(_ error: HubFailure, loseDetail: Bool = false) {
@@ -517,8 +589,8 @@ private actor TestHub: Hub {
                 throw sendError
             }
             if let refusal {
-                didRefuse = true
-                throw refusalError(expired: refusal == .expired)
+                didRefuse = refusal != .open
+                throw refusalError(expired: refusal == .expired, stillOpen: refusal == .open)
             }
             if holdFirstChoice && commands.count == 1 {
                 await withCheckedContinuation { continuation in
@@ -537,11 +609,12 @@ private actor TestHub: Hub {
         return Data("{}".utf8)
     }
 
-    private func refusalError(expired: Bool) -> HubFailure {
+    private func refusalError(expired: Bool, stillOpen: Bool = false) -> HubFailure {
         let status: UInt16 = expired ? 404 : 409
+        let words = stillOpen ? "The list can't be read now." : "The hub did not accept the answer."
         return .http(status: Int(status), problem: .init(
             type: "about:blank", code: expired ? .notFound : .conflict,
-            detail: expired ? "No decision with that id." : "The hub did not accept the answer.",
+            detail: expired ? "No decision with that id." : words,
             errors: [], status: status, title: expired ? "Not found" : "Conflict"
         ))
     }
