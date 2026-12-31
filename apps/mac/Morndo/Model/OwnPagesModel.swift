@@ -75,7 +75,7 @@ final class OwnPagesModel {
                 detail = nil
                 detailMessage = Self.missingPage
             } else {
-                if case .http(status: 403, problem: _) = failure { detail = nil }
+                if case .http(let status, _) = failure, status == 400 || status == 403 { detail = nil }
                 detailMessage = failure?.words() ?? "This page could not be opened."
             }
         }

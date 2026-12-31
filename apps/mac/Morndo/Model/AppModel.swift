@@ -939,7 +939,16 @@ final class AppModel {
             if self.decision === decision, decision.showsQuestions { await decision.questions.load() }
         }) }
         if views.contains(.thread), chatOpen { tasks.append(request(.thread) { await self.chat.load() }) }
-        if views.contains(.workspace) { tasks.append(request(.workspace) { await self.loadWorkspace() }) }
+        if views.contains(.workspace) {
+            let workspaceRead = request(.workspace) { await self.loadWorkspace() }
+            // Pages uses the workspace's contract version. A reconnect can bring the upgrade it was waiting for.
+            if views.contains(.ownPages) || views.contains(.ownPage) {
+                await workspaceRead.value
+                guard self.session == session else { return }
+            } else {
+                tasks.append(workspaceRead)
+            }
+        }
         if views.contains(.ownPages), page == .ownPages || ownPages.list != nil {
             tasks.append(request(.ownPages) { await self.ownPages.loadList(version: self.workspace?.contractVersion) })
         }

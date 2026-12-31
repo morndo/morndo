@@ -1,4 +1,5 @@
 import type { PageSummary, PageView, PagesView } from "@morndo/cockpit-api";
+import { SealError } from "./record-seal.ts";
 import type { Store } from "./store.ts";
 
 const KEEP_MS = 60 * 24 * 60 * 60_000;
@@ -25,10 +26,16 @@ export class PageStore {
     return { items: rows.map(row => this.#summary(row)) };
   }
 
-  read(slug: string, now: number): PageView | null {
+  read(slug: string, now: number): PageView | { error: "unreadable" } | null {
     const row = this.#store.db.prepare(`SELECT ${SUMMARY}, html FROM own_pages WHERE slug = ? AND updated_at > ?`)
       .get(slug, now - KEEP_MS) as (SummaryRow & { html: string }) | undefined;
-    return row ? { ...this.#summary(row), html: this.#store.seals.open(row.html, context(slug, "html")) } : null;
+    if (!row) return null;
+    try {
+      return { ...this.#summary(row), html: this.#store.seals.open(row.html, context(slug, "html")) };
+    } catch (error) {
+      if (error instanceof SealError) return { error: "unreadable" };
+      throw error;
+    }
   }
 
   put(writer: Writer, { slug, title, html }: Pick<PageView, "slug" | "title" | "html">, now: number): PutResult {
@@ -72,7 +79,7 @@ export class PageStore {
 
   #summary(row: SummaryRow): PageSummary {
     return {
-      slug: row.slug, title: this.#store.seals.open(row.title, context(row.slug, "title")),
+      slug: row.slug, title: this.#store.seals.reveal(row.title, context(row.slug, "title")),
       by: row.by_name, updatedAt: new Date(row.updated_at).toISOString(),
     };
   }

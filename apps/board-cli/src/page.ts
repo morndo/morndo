@@ -11,6 +11,7 @@ export function pageRefusal(error: unknown): string | undefined {
     case "not_allowed": return "this token isn't allowed to use pages";
     case "page_not_found": return "no such page";
     case "too_many_pages": return "the hub holds at most 100 pages, so remove a page before adding another";
+    case "page_key_shape": return "this page holds something that looks like a key; take it out";
     case "page_too_large": return "the page can hold at most 4 MiB of UTF-8 HTML";
     case "updating": return "the hub is applying an update, try again in a moment";
     case "no such route": return "This hub has no pages yet";
@@ -18,7 +19,7 @@ export function pageRefusal(error: unknown): string | undefined {
   }
 }
 
-const inert = new Set(["head", "script", "style", "template", "noscript", "canvas", "iframe", "object", "embed", "frame",
+const inert = new Set(["head", "script", "style", "template", "canvas", "iframe", "object", "embed", "frame",
   "defs", "title", "desc", "symbol", "clipPath", "mask", "pattern", "marker"]);
 const drawing = new Set(["path", "rect", "circle", "ellipse", "line", "polygon", "polyline", "use"]);
 const dataUrl = (value: string) => /^data:/i.test(value.trim());
@@ -39,23 +40,28 @@ function srcset(value: string): string[] {
   return sources;
 }
 
-function cssAssets(css: string): { styles: boolean; pictures: boolean } {
+function cssAssets(css: string): { styles: boolean; pictures: boolean; embeddedPicture: boolean } {
   const references = /@import\s+(?:"([^"]*)"|'([^']*)')|(@import\s+)?url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s)]+))\s*\)/gi;
-  let styles = false, pictures = false;
+  let styles = false, pictures = false, embeddedPicture = false;
   for (const [, quoted, single, imported, url, singleUrl, bareUrl] of css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(references)) {
-    if (!blocked(quoted ?? single ?? url ?? singleUrl ?? bareUrl ?? "")) continue;
-    if (quoted !== undefined || single !== undefined || imported !== undefined) styles = true;
-    else pictures = true;
+    const value = quoted ?? single ?? url ?? singleUrl ?? bareUrl ?? "";
+    if (quoted !== undefined || single !== undefined || imported !== undefined) styles ||= blocked(value);
+    else {
+      pictures ||= blocked(value);
+      embeddedPicture ||= /^data:image\//i.test(value.trim());
+    }
   }
-  return { styles, pictures };
+  return { styles, pictures, embeddedPicture };
 }
 
 // Inspect the HTML the way a browser groups it. No resources are opened. These hints do not enforce the app's isolation.
-export async function inspectPage(html: string): Promise<{ hasContent: boolean; notes: string[] }> {
+export async function inspectPage(html: string): Promise<{ hasContent: boolean; hasScript: boolean; notes: string[] }> {
   const { defaultTreeAdapter: tree, parse } = await import("parse5");
   let hasContent = false;
   let scripts = false, handlers = false, pictures = false, styles = false, forms = false;
-  const stack: { node: DefaultTreeAdapterTypes.Node; visible: boolean }[] = [{ node: parse(html), visible: true }];
+  const stack: { node: DefaultTreeAdapterTypes.Node; visible: boolean }[] = [
+    { node: parse(html, { scriptingEnabled: false }), visible: true },
+  ];
   for (let entry = stack.pop(); entry; entry = stack.pop()) {
     const { node, visible } = entry;
     if (tree.isTextNode(node) && visible && /[^\s\u200B-\u200D\uFEFF]/u.test(node.value)) hasContent = true;
@@ -75,18 +81,18 @@ export async function inspectPage(html: string): Promise<{ hasContent: boolean; 
       : tag === "image" ? [attribute("href")] : tag === "video" ? [attribute("poster")] : [];
     pictures ||= images.some(blocked);
     styles ||= tag === "link" && /(?:^|\s)stylesheet(?:\s|$)/i.test(attribute("rel")) && blocked(attribute("href"));
+    const shown = visible && !inert.has(tag) && !attrs.some(attr => attr.name === "hidden");
     const css = tag === "style" ? node.childNodes.map(child => tree.isTextNode(child) ? child.value : "").join("") : attribute("style");
     if (css) {
       const assets = cssAssets(css);
       pictures ||= assets.pictures;
       styles ||= assets.styles;
+      hasContent ||= assets.embeddedPicture && (tag === "style" || shown);
     }
-
-    const shown = visible && !inert.has(tag) && !attrs.some(attr => attr.name === "hidden");
     if (shown) {
-      const video = tag === "video" || (tag === "source" && parent === "video");
+      const media = tag === "video" || tag === "audio" || (tag === "source" && (parent === "video" || parent === "audio"));
       const svg = node.namespaceURI === "http://www.w3.org/2000/svg";
-      hasContent ||= images.some(dataUrl) || (video && dataUrl(attribute("src")))
+      hasContent ||= images.some(dataUrl) || (media && dataUrl(attribute("src")))
         || (svg && drawing.has(tag) && (tag !== "use" || attribute("href").startsWith("#")));
     }
     for (const child of node.childNodes) stack.push({ node: child, visible: shown });
@@ -97,5 +103,6 @@ export async function inspectPage(html: string): Promise<{ hasContent: boolean; 
   if (pictures) notes.push("Network and local pictures do not load in the page view. Embed pictures as data: URLs.");
   if (styles) notes.push("Network and local styles do not load in the page view. Put styles in the HTML.");
   if (forms) notes.push("Forms cannot submit in the page view.");
-  return { hasContent, notes };
+  if (!hasContent && !scripts) notes.push("This page looks empty.");
+  return { hasContent, hasScript: scripts, notes };
 }

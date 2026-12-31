@@ -8,7 +8,7 @@ import { Keyring, KeyNotFound } from "./record-keys.ts";
 
 export type SealContext = { table: string; row: string; column: string };
 export const SEALED_NOTICE = "Sealed with a key this hub does not have";
-const FORM = /^s1\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{22,})$/;
+const FOREIGN = /[^A-Za-z0-9_-]/;
 const TAG = 16;
 
 export class SealError extends Error {
@@ -16,7 +16,18 @@ export class SealError extends Error {
   constructor(reason: "no-key" | "changed", message: string) { super(message); this.name = "SealError"; this.reason = reason; }
 }
 
-export const isSealed = (value: string): boolean => FORM.test(value);
+// Read the three separators and check each part. A whole-envelope pattern can exhaust the stack on a large body.
+function sealedParts(value: string): [id: string, nonce: string, body: string] | null {
+  if (!value.startsWith("s1.")) return null;
+  const nonceAt = value.indexOf(".", 3);
+  if (nonceAt <= 3) return null;
+  const bodyAt = value.indexOf(".", nonceAt + 1);
+  if (bodyAt !== nonceAt + 17 || value.length - bodyAt - 1 < 22) return null;
+  const id = value.slice(3, nonceAt), nonce = value.slice(nonceAt + 1, bodyAt), body = value.slice(bodyAt + 1);
+  return FOREIGN.test(id) || FOREIGN.test(nonce) || FOREIGN.test(body) ? null : [id, nonce, body];
+}
+
+export const isSealed = (value: string): boolean => sealedParts(value) !== null;
 const aad = (ctx: SealContext, keyId: string) => Buffer.from([ctx.table, ctx.row, ctx.column, keyId].join("\0"), "utf8");
 
 export class Sealer {
@@ -52,9 +63,9 @@ export class Sealer {
   }
 
   openBytes(value: Uint8Array, ctx: SealContext): Buffer {
-    const m = FORM.exec(Buffer.from(value).toString("latin1"));
-    if (!m) throw new SealError("changed", "not a sealed value");
-    const [, id = "", n = "", b = ""] = m;
+    const parts = sealedParts(Buffer.from(value).toString("latin1"));
+    if (!parts) throw new SealError("changed", "not a sealed value");
+    const [id, n, b] = parts;
     let key: Buffer;
     try { key = this.#ring.key(id); } catch (e) { if (e instanceof KeyNotFound) throw new SealError("no-key", SEALED_NOTICE); throw e; }
     const nonce = Buffer.from(n, "base64url");

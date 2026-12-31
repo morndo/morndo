@@ -1,12 +1,15 @@
 import type { IncomingMessage } from "node:http";
-import { PAGE_HTML_MAX, PAGE_SLUG } from "@morndo/protocol";
+import { holdsKeyShape, PAGE_HTML_MAX, PAGE_SLUG } from "@morndo/protocol";
 
 // A byte of HTML can occupy up to six bytes in a JSON escape. Leave room for the title, slug and envelope.
 const WIRE_MAX = 6 * PAGE_HTML_MAX + 4096;
 const TITLE_LENGTH = /^.{1,120}$/u;
+// A data URL has a comma between its metadata and payload. Stop at HTML and CSS delimiters so the
+// rest of the document is still checked, even if a picture's payload happens to match a key shape.
+const DATA_URL = /(?<![\w-])data:[^\s"'<>():,]*,[^\s"'<>)]*/gi;
 const LINE_BREAK = /[\r\n\v\f\u0085\u2028\u2029]/u;
 type Input = { slug: string; title: string; html: string };
-type Error = { error: "bad_request" | "bad_slug" | "bad_title" | "page_too_large" | "send JSON"; status: number; close?: true };
+type Error = { error: "bad_request" | "bad_slug" | "bad_title" | "page_too_large" | "page_key_shape" | "send JSON"; status: number; close?: true };
 
 export async function pageInput(req: IncomingMessage): Promise<Input | Error> {
   const type = req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
@@ -25,6 +28,7 @@ export async function pageInput(req: IncomingMessage): Promise<Input | Error> {
   }
   if (typeof html !== "string" || !html.isWellFormed()) return { error: "bad_request", status: 400 };
   if (Buffer.byteLength(html) > PAGE_HTML_MAX) return { error: "page_too_large", status: 413 };
+  if (holdsKeyShape(title) || holdsKeyShape(html.replace(DATA_URL, " "))) return { error: "page_key_shape", status: 400 };
   return { slug, title, html };
 }
 

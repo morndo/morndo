@@ -483,8 +483,8 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
             if (error instanceof RangeError) throw new Usage("the page can hold at most 4 MiB of UTF-8 HTML");
             throw new Usage(file === "-" ? "couldn't read the HTML from stdin" : "couldn't read the HTML file");
           }
-          const { hasContent, notes } = await inspectPage(html);
-          if (!hasContent) throw new Usage("this page shows nothing without its script; write its text into the HTML");
+          const { hasContent, hasScript, notes } = await inspectPage(html);
+          if (hasScript && !hasContent) throw new Usage("this page shows nothing without its script; write its text into the HTML");
           await call("POST", AGENT_PAGES_PATH, { slug, title, html });
           io.out(pageLink(slug));
           for (const note of notes) io.err(note);

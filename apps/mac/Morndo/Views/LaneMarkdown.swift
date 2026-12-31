@@ -219,9 +219,9 @@ struct CodeBlock: View {
 }
 
 @MainActor enum Clipboard {
-    static func write(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+    static func write(_ text: String, to board: NSPasteboard = .general) {
+        board.clearContents()
+        board.setString(text, forType: .string)
     }
 }
 

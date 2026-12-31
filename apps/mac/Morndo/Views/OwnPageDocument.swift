@@ -52,7 +52,9 @@ extension OwnPageBrowser {
     function morndoCopyWords(button) {
         if (button.hasAttribute('data-copy')) return button.getAttribute('data-copy');
         const id = button.getAttribute('data-copy-from');
-        return id ? document.getElementById(id)?.textContent ?? null : null;
+        const source = id ? document.getElementById(id) : null;
+        if (!source) return null;
+        return source.innerText || source.textContent || '';
     }
     (() => {
         const channel = window.webkit.messageHandlers.ownPage;

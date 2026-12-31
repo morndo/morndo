@@ -27,7 +27,7 @@ import { log } from "./log.ts";
 import { isManagerThread } from "../application/manager-chat.ts";
 import type { PageStore } from "./page-store.ts";
 import { PAGE_SLUG } from "@morndo/protocol";
-import { redactFeed } from "./view-redact.ts";
+import { redactResponse } from "./view-redact.ts";
 
 export type CockpitHttp = {
   caller: () => PersonSession | null;
@@ -146,7 +146,9 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
     const slug = parts[1];
     if (slug === undefined) return send(res, http.headers, 200, http.pages.list(http.now()));
     const page = PAGE_SLUG.test(slug) ? http.pages.read(slug, http.now()) : null;
-    return page ? send(res, http.headers, 200, page) : refuse(res, http.headers, 404, "notFound", "No page with that slug.");
+    if (!page) return refuse(res, http.headers, 404, "notFound", "No page with that slug.");
+    if ("error" in page) return refuse(res, http.headers, 400, "badRequest", "This page can't be read any more.");
+    return write(res, http.headers, 200, page, `/api/cockpit/pages/${slug}`);
   }
   if (parts[0] === "briefs" && parts.length <= 2) {
     if (method !== "GET" && method !== "HEAD") return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for earlier briefs.");
@@ -407,12 +409,12 @@ function refuse(res: ServerResponse, headers: Record<string, string>, status: nu
   write(res, headers, status, cockpitProblem(status, code, detail));
 }
 
-function write(res: ServerResponse, headers: Record<string, string>, status: number, body: unknown): void {
+function write(res: ServerResponse, headers: Record<string, string>, status: number, body: unknown, path = ""): void {
   res.writeHead(status, {
     ...headers,
     "Content-Type": status >= 400 ? "application/problem+json; charset=utf-8" : "application/json; charset=utf-8",
     "Cache-Control": "no-store",
     "cockpit-contract": COCKPIT_CONTRACT_VERSION,
   });
-  res.end(JSON.stringify(redactFeed(body)));
+  res.end(JSON.stringify(redactResponse(path, body)));
 }

@@ -70,12 +70,18 @@ Use 1 to 64 lowercase letters, digits or hyphens in the slug, starting with a
 letter or digit. Keep the title to one line of 1 to 120 characters, and the HTML
 to 4 MiB. Morndo shows the title itself, so start the page with its text or
 an `h2`. Scripts never run. Write the text into the HTML and embed pictures as
-`data:` URLs. The command refuses a page with no content to show. Put CSS in
-the document. Pictures and styles loaded from the network or from files beside
-the page do not load.
+`data:` URLs. The command refuses a page with a script and nothing to show
+without it. A page without scripts can still be filed if it looks empty.
+Put CSS in the document. Pictures and styles loaded from the network or from
+files beside the page do not load.
+
+The page reaches the owner as filed. Take out anything in its title or HTML
+that looks like an API key before filing. The hub refuses those shapes and
+skips embedded `data:` URLs in the HTML when it checks.
 
 Save this as `sample.html` and use the put command above. Each Copy button copies
-the text from the element named by its `data-copy-from` attribute.
+the text from the element named by its `data-copy-from` attribute, keeping
+paragraphs and line breaks.
 
 ```html
 <!doctype html>

@@ -71,12 +71,12 @@ final class OwnPageBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var stopped = false
 
     init(
-        copy: @escaping (String) -> Void = { Clipboard.write($0) },
+        copy: ((String) -> Void)? = nil,
         follow: @escaping (LinkPlace) -> Void = { _ in },
         rules: @escaping () async throws -> WKContentRuleList = { try await OwnPageRules.shared.list() }
     ) {
         self.rules = rules
-        self.copy = copy
+        self.copy = copy ?? { Self.copyToClipboard($0) }
         self.follow = follow
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -237,6 +237,17 @@ final class OwnPageBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
             }
         default: break
         }
+    }
+
+    private static func copyToClipboard(_ text: String) {
+        #if DEBUG
+        // The UI test clicks the real button but keeps the result off the general pasteboard.
+        if let name = ProcessInfo.processInfo.environment["MORNDO_TEST_PAGE_PASTEBOARD"], !name.isEmpty {
+            Clipboard.write(text, to: NSPasteboard(name: NSPasteboard.Name(name)))
+            return
+        }
+        #endif
+        Clipboard.write(text)
     }
 
     static func copyText(_ text: String) -> String { String(text.prefix(20_000)) }
