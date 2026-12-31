@@ -5928,7 +5928,12 @@ function runTests(tree: string, control: Control, extra: string[] = []): Promise
   return new Promise(resolve => {
     let out = "";
     const c = spawn(command, args, {
-      cwd: tree, env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1" }, detached: true,
+      cwd: tree,
+      env: {
+        ...process.env, FORCE_COLOR: "0", NO_COLOR: "1",
+        ...(cargo ? { CARGO_TARGET_DIR: join(tree, "target") } : {}),
+      },
+      detached: true,
     });
     child = c;
     c.stdout.on("data", (d: Buffer) => { out += d.toString(); });
