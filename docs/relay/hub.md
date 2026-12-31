@@ -73,11 +73,19 @@ stop and lets the lease expire on its own. A stop survives a hub restart.
 
 On a `recalled` row the hub returns each approved, unfetched
 question to `waiting` and deletes its approval. The question keeps its
-text, hash and original `question_until`. The hub also returns the
-question to `waiting` once more than 600 seconds have passed since its
-last confirmed lease, even when Relay remains unreachable. The hub
-persists that lease time across its own restart. When the connection
-returns, Relay's recall row supplies the reason shown to the owner.
+text, hash and original `question_until`. When more than 600 seconds
+have passed after the last confirmed lease and the hub has seen no
+newer recall, it records a recall request and includes it in its next
+lease. Dropping a question that might still be at Relay also records a
+request. The request survives hub restart until a read learns a
+newer recall, either from the row or the read response.
+
+While the request is pending, Send is unavailable and the page says
+“The line to Relay was down. Checking whether Grok already has this
+question.” Drop remains available. Relay can still lend under its
+last accepted lease until it accepts the next lease or the old one
+expires, at most two minutes. If a fetched row arrives after Drop, the
+page shows that Grok had already fetched the question.
 
 - For a gap, the page says “The line to Relay was down. Please tap again.”
 - For a restart, the page says “Relay restarted. Please tap again.”
@@ -122,5 +130,6 @@ Owner sessions read `GET /api/relay` and POST to `/api/relay/stop`,
 the displayed text hash, talk, stop number, recall row and review
 number. Before Send the hub reads Relay again and can sign only when
 caught up with a confirmed lease. The approval includes the newest
-recall row it has read. Send follows the owner's command verification
-window. A second tap or a tap from an older page gets 409.
+recall row it has read. The Send wait is limited to 2.5 seconds and the
+hub checks the owner session and command verification window again
+before signing. A second tap or a tap from an older page gets 409.

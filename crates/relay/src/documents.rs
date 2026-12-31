@@ -46,7 +46,7 @@ pub(crate) fn parse<'a>(
     kind: &str,
 ) -> Result<Document<'a>, Error> {
     let fields: &'static [&'static str] = match kind {
-        LEASE => &["stop", "seen", "mark", "issued", "until"],
+        LEASE => &["stop", "seen", "mark", "recall", "gap", "issued", "until"],
         READ => &["after", "issued", "nonce"],
         APPROVE => &[
             "action",
@@ -91,6 +91,7 @@ pub(crate) fn parse<'a>(
             return Err(Error::Document);
         }
         let valid = match field {
+            "gap" => matches!(value, "0" | "1"),
             "nonce" => decode::<16>(value).is_some(),
             "mark" => decode::<16>(value)
                 .is_some_and(|mark| values.last().copied() != Some("0") || mark == [0; 16]),

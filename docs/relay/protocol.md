@@ -126,7 +126,7 @@ signature verification.
 
 | Document | Hub key | Fields in order |
 | --- | --- | --- |
-| `relay-lease/1` | work | stop, seen, mark, issued, until |
+| `relay-lease/1` | work | stop, seen, mark, recall, gap, issued, until |
 | `relay-read/1` | work | after, issued, nonce |
 | `relay-approve/1` | work | action, to, talk, report, post, class, table, item, text, text_sha256, stop, recall, issued, until, nonce |
 | `relay-stop/1` | stop | stop, issued |
@@ -147,7 +147,13 @@ before answering requests. Relay also records a `recalled` row with
 reason `gap` when more than 600 seconds have passed on its own clock
 since it last accepted a lease. The recall and the newly accepted
 lease commit in one transaction. The first lease and the first lease
-after a stop and local start need no `gap` row.
+after a stop and local start need no timed gap recall.
+
+A lease includes `recall`, the newest recall row the hub has read
+(or zero), and `gap`, either zero or one. Set `gap=1` to request a
+recall. Relay also writes a `gap` recall if `gap=1` names its current
+`recall`. A newer recall already fulfills that request. Repeating the
+same lease therefore adds no further recall for the hub's request.
 
 A recall makes stored questions that have never been fetched
 unavailable for lending. Their places in the talk remain taken.
@@ -206,7 +212,9 @@ question. After a recall, a send of the same talk and canonical question
 with a fresh valid approval renews its eligibility for lending and
 records `reapproved` with that question's `id` and `recall`. It returns
 the same receipt as the original send. A retry of the successful send
-adds no further row. A refused approval consumes no nonce.
+adds no further row. If the identical question was already lent or
+confirmed, Relay returns the original receipt regardless of the
+approval's recall. A refused approval consumes no nonce.
 
 A stop number greater than Relay's current number closes it and
 invalidates the lease immediately. A stop or an `old_state` closure
@@ -221,8 +229,10 @@ A read document is good for 30 seconds. Relay checks its issue time
 against its clock. A read changes nothing and its nonce stays usable
 during that window. Keep the document protected by the TLS connection
 that carries it. The response includes `state`, `stop`, `highest`,
-`lease_end` (null when no lease is present), `after_mark`, `rows` and
-`refused`. The `after_mark` is the mark of row `after` in the same
+`lease_end` (null when no lease is present), `after_mark`, `rows`,
+`refused`, `recall` and `recall_reason`. The last two fields identify
+the newest recall even if a later administrative event overwrote its
+reserved row. Before the first recall they are zero and null. The `after_mark` is the mark of row `after` in the same
 database snapshot as the rows, including an emergency row. It is
 null when the row is missing, and encodes 16 zero bytes for `after=0`.
 Pass `after=0` to read from the start. To continue, pass the last row
@@ -266,6 +276,6 @@ the hub can still read it. A hub that leases with
 the mark of a pruned row triggers `old_state`. Relay refuses new
 sends at the database send limit and keeps capacity for administrative writes. If the
 SQLite file reaches its page limit, Relay can use the reserved state
-row for the latest stop, old-copy closure, or key rotation event.
+row for the latest recall, stop, old-copy closure, or key rotation event.
 Each agent key is limited to 10 tool actions in 60 seconds and 300 in
 24 hours.

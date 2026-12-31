@@ -43,6 +43,12 @@ function fake() {
     after_mark: zero as string | null,
     rows: [row] as unknown[],
     refused: [],
+    get recall() {
+      return (this.rows as { event: string; row: number }[]).findLast((r) => r.event === "recalled")?.row ?? 0;
+    },
+    get recall_reason() {
+      return (this.rows as { event: string; reason?: string }[]).findLast((r) => r.event === "recalled")?.reason ?? null;
+    },
   };
   const calls: string[] = [];
   const reply = vi.fn(async (op: string, fields: Record<string, string>): Promise<unknown> => {
@@ -52,10 +58,13 @@ function fake() {
       page.state = "closed";
       return { changed: true, stop: page.stop };
     }
-    if (op === "lease") return { lease_end: Number(fields.until), recall: page.rows.reduce<number>((recall, r) => {
-      const event = r as typeof row;
-      return event.event === "recalled" ? event.row : recall;
-    }, 0) };
+    if (op === "lease") {
+      if (fields.gap === "1" && fields.recall === String(page.recall)) {
+        const row = ++page.highest;
+        page.rows.push({ row, mark: mark(row), time: Number(fields.issued), event: "recalled", reason: "gap" });
+      }
+      return { lease_end: Number(fields.until), recall: page.recall };
+    }
     const after = Number(fields.after);
     return {
       ...page,
@@ -367,12 +376,14 @@ test("each call is charged before returning, across service reconstruction", asy
   peer.page.rows.push({ ...row, id: "2027-02-01/pm/report", row: 2, mark: mark(2), time: now + 8 * 3600 });
   peer.page.highest = 2;
   await relay.tick();
+  await relay.tick();
   expect(relay.may(talk.replace("am", "pm"), "call")).toBe(true);
   expect(hub.store.db.prepare("SELECT count(*) FROM relay_calls").pluck().get()).toBe(2);
   expect(relay.may(talk.replace("am", "pm"), "call")).toBe(false);
   advance(16 * 3600);
-  peer.page.rows.push({ ...row, id: "2027-02-02/am/report", row: 3, mark: mark(3), time: now + 24 * 3600 });
-  peer.page.highest = 3;
+  const id = ++peer.page.highest;
+  peer.page.rows.push({ ...row, id: "2027-02-02/am/report", row: id, mark: mark(id), time: now + 24 * 3600 });
+  await relay.tick();
   await relay.tick();
   expect(relay.may("2027-02-02/am", "call")).toBe(true);
   expect(peer.calls).toContain("read");
@@ -633,6 +644,7 @@ test.each([
   const leases: number[] = [];
   const marks: string[] = [];
   let eventTime = now;
+  let recall = 0;
   const push = (event: object) =>
     rows.push({
       ...event,
@@ -648,7 +660,11 @@ test.each([
         peer.page.state = "closed";
         return { error: "old_state" };
       }
-      return { lease_end: Number(v.until), recall: 0 };
+      if (v.gap === "1" && Number(v.recall) === recall) {
+        push({ event: "recalled", reason: "gap" });
+        recall = highest();
+      }
+      return { lease_end: Number(v.until), recall };
     }
     if (op === "stop") {
       peer.page.stop = Number(v.stop);
@@ -661,6 +677,8 @@ test.each([
     return {
       ...peer.page,
       highest: highest(),
+      recall,
+      recall_reason: recall ? "gap" : null,
       after_mark: after > highest() ? null : after ? mark(after) : zero,
       rows: rows.filter((r) => (r as typeof row).row > after).slice(0, 1),
     };
@@ -719,8 +737,9 @@ test.each([
   const fresh = { ...row, id: next + "/report" };
   push(fresh);
   await again.tick();
+  await again.tick();
   expect(again.submit(next, free)).toEqual({ state: "waiting" });
-  again.tap({ ...tap, talk: next, stop: fence, action: "send" });
+  again.tap({ ...tap, talk: next, stop: fence, recall, action: "send" });
   const grant = again.status(next).approval!;
   expect(parse("relay-approve/1", grant, peer.work.publicKey)).toMatchObject({
     talk: next,
@@ -931,20 +950,22 @@ test("Send still works after the shorter Start window", async () => {
   await relay.tick();
   advance(601);
   await relay.tick();
+  await relay.tick();
   relay.submit(talk, free);
-  expect((await owner("tap", { ...tap, action: "send" })).status).toBe(200);
+  expect((await owner("tap", pageTap(relay))).status).toBe(200);
 });
 test("sending alone requires the owner command window", async () => {
   const { relay, advance, owner } = await setup();
   await relay.tick();
   advance(3601);
   await relay.tick();
+  await relay.tick();
   relay.submit(talk, free);
-  const r = await owner("tap", { ...tap, action: "send" });
+  const r = await owner("tap", { ...pageTap(relay), action: "send" });
   expect(r.status).toBe(403);
   expect(await r.json()).toEqual({ error: "step_up" });
   expect(relay.status(talk)).toEqual({ state: "waiting", next: "fetch" });
-  expect((await owner("tap", { ...tap, action: "drop" })).status).toBe(200);
+  expect((await owner("tap", { ...pageTap(relay), action: "drop" })).status).toBe(200);
   expect((await owner("stop")).status).toBe(200);
   await relay.idle();
 });
@@ -1348,6 +1369,7 @@ test.each([605, 640, 660])("a lost lease reply leaves a durable gap request at %
     .mockRejectedValueOnce(new Error("lease reply lost"));
   await relay.tick();
   advance(elapsed - 60);
+  expect(relay.status(talk).state).toBe("waiting");
   const reopened = open();
   expect(reopened.status(talk).state).toBe("waiting");
   await reopened.tick();
@@ -1407,7 +1429,8 @@ test.each(["revoked", "passkey expired"])("a tap signs nothing when the session 
   await relay.tick();
   relay.submit(talk, free);
   if (failure === "passkey expired") {
-    advance(599);
+    advance(3599);
+    await relay.tick();
     await relay.tick();
   }
   const started = Promise.withResolvers<void>();
@@ -1420,7 +1443,7 @@ test.each(["revoked", "passkey expired"])("a tap signs nothing when the session 
   await started.promise;
   if (failure === "revoked") hub.access.revoke(hub.access.authenticate(cookie, false)!.endpoint.id);
   else advance(2);
-  response.resolve({ ...peer.page, after_mark: mark(1), rows: [] });
+  response.resolve({ ...peer.page, after_mark: mark(peer.page.highest), rows: [] });
   expect((await result).status).toBe(failure === "revoked" ? 401 : 403);
   expect(relay.status(talk)).not.toHaveProperty("approval");
 });

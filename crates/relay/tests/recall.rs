@@ -51,12 +51,12 @@ fn reopen(t: &Talk) -> Relay {
     .unwrap()
 }
 
-fn recalls(page: &Value) -> Vec<&Value> {
+fn later_recalls(page: &Value) -> Vec<&Value> {
     page["rows"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|r| r["event"] == "recalled")
+        .filter(|r| r["event"] == "recalled" && r["row"].as_i64().unwrap() > 1)
         .collect()
 }
 
@@ -78,7 +78,7 @@ fn restart_hides_an_unfetched_question() {
         "restart must hide the unfetched question"
     );
     assert_eq!(
-        recalls(&restarted.read(&read(0, AM)).unwrap())[0]["reason"],
+        later_recalls(&restarted.read(&read(0, AM)).unwrap())[0]["reason"],
         "restart"
     );
 }
@@ -92,14 +92,14 @@ fn gap_of_601_hides_an_unfetched_question() {
         json!({"message":null}),
         "601-second gap must hide the unfetched question"
     );
-    assert_eq!(recalls(&t.rows())[0]["reason"], "gap");
+    assert_eq!(later_recalls(&t.rows())[0]["reason"], "gap");
 }
 
 #[test]
 fn gap_of_599_keeps_an_unfetched_question() {
     let t = queued();
     t.advance(599);
-    assert!(recalls(&t.rows()).is_empty());
+    assert!(later_recalls(&t.rows()).is_empty());
     assert_eq!(
         t.relay.fetch(&t.grok).unwrap()["message"]["kind"],
         "question"
@@ -117,7 +117,7 @@ fn lent_question_survives_restart_and_gap() {
     assert_eq!(again["message"]["body"], first["message"]["body"]);
     assert_ne!(again["message"]["delivery"], first["message"]["delivery"]);
     assert_eq!(
-        recalls(&restarted.read(&read(0, t.now())).unwrap()).len(),
+        later_recalls(&restarted.read(&read(0, t.now())).unwrap()).len(),
         2,
         "both recalls happened after the first delivery"
     );
@@ -226,7 +226,7 @@ fn newest_of_two_restarts_fences_an_approval() {
     let first = reopen(&t);
     let page = first.read(&read(0, AM)).unwrap();
     assert_eq!(
-        recalls(&page).len(),
+        later_recalls(&page).len(),
         1,
         "first restart records its own recall"
     );
@@ -234,7 +234,7 @@ fn newest_of_two_restarts_fences_an_approval() {
     drop(first);
     let second = reopen(&t);
     let page = second.read(&read(0, AM)).unwrap();
-    assert_eq!(recalls(&page).len(), 2);
+    assert_eq!(later_recalls(&page).len(), 2);
     renew(&second, 1, AM);
     assert_eq!(
         second
@@ -255,7 +255,7 @@ fn restart_during_stop_preserves_the_stop() {
     let page = restarted.read(&read(0, t.now())).unwrap();
     assert_eq!(page["state"], "closed");
     assert_eq!(
-        recalls(&page).len(),
+        later_recalls(&page).len(),
         1,
         "closed Relay still records the restart"
     );
@@ -311,7 +311,7 @@ fn gap_crash_child() {
     let Some(path) = std::env::var_os("RELAY_TEST_GAP_STORE") else {
         return;
     };
-    let relay = relay_with_seed(
+    let relay = relay_local(
         path.as_ref(),
         settings(),
         &Arc::new(AtomicI64::new(AM + 601)),
@@ -344,10 +344,10 @@ fn crash_between_recall_and_lease_rolls_back_both() {
     );
     t.time.store(AM + 601, SeqCst);
     let page = t.rows();
-    assert!(recalls(&page).is_empty());
+    assert!(later_recalls(&page).is_empty());
     assert_eq!(page["lease_end"], AM + 120);
     renew(&t.relay, 1, t.now());
-    assert_eq!(recalls(&t.rows())[0]["reason"], "gap");
+    assert_eq!(later_recalls(&t.rows())[0]["reason"], "gap");
     assert_eq!(t.relay.fetch(&t.grok).unwrap()["message"], Value::Null);
 }
 
@@ -404,15 +404,21 @@ fn serving_starts_on_a_full_database_and_can_stop_and_prune() {
         "Stop overwrites the reserved row, not the recall number"
     );
     assert_eq!(latest(&page)["event"], "stopped");
-    assert!(recalls(&page).is_empty());
+    assert!(later_recalls(&page).is_empty());
     restarted.maintain().expect("prune at the page limit");
+    assert_eq!(
+        restarted.read(&read(0, restarted.now())).unwrap()["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]
 fn a_full_database_accepts_the_first_lease_after_a_gap() {
     let t = Talk::with(small(), true);
     let path = t.dir.path().join("relay");
-    let previous = t.rows()["highest"].as_i64().unwrap();
     let last = fill_audit(&path);
     t.time.store(AM + 601, SeqCst);
     let grant = t
@@ -425,7 +431,7 @@ fn a_full_database_accepts_the_first_lease_after_a_gap() {
         "gap"
     );
     t.relay.stop(&stop(2, t.now())).unwrap();
-    remove_audit_fill(&path, previous, last);
+    t.time.store(AM + 91 * 86400, SeqCst);
     t.relay.maintain().unwrap();
     assert_eq!(
         t.relay.read(&read(last, t.now())).unwrap()["recall"],
@@ -465,16 +471,34 @@ fn a_confirmed_question_accepts_its_original_retry_after_recall() {
 
 #[test]
 fn a_hub_gap_wish_fences_delivery_and_repeated_leases_make_one_recall() {
+    for elapsed in [605, 640, 660] {
+        assert_hub_gap_wish(elapsed, false);
+    }
+}
+
+#[test]
+fn a_hub_gap_wish_also_fences_periodic_leases_with_every_reply_lost() {
+    assert_hub_gap_wish(1260, true);
+}
+
+fn assert_hub_gap_wish(elapsed: i64, periodic: bool) {
     let t = queued();
     let seen = t.rows();
     let number = latest(&seen)["row"].as_i64().unwrap();
     let mark = latest(&seen)["mark"].as_str().unwrap();
-    let now = t.now();
-    let lease = lease_with_mark(1, number, mark, now, 120);
+    let base = seen["recall"].as_i64().unwrap();
+    for seconds in (60..elapsed).step_by(if periodic { 60 } else { elapsed as usize }) {
+        t.time.store(AM + seconds, SeqCst);
+        t.relay
+            .lease(&lease_with_mark(1, number, mark, t.now(), 120))
+            .unwrap();
+    }
+    t.time.store(AM + elapsed, SeqCst);
+    let lease = lease_with_mark(1, number, mark, t.now(), 120);
     let wished = signed(
         lease
             .document
-            .replace("issued=", "recall=0\ngap=1\nissued="),
+            .replace("recall=0\ngap=0\n", &format!("recall={base}\ngap=1\n")),
         1,
     );
     let result = t
@@ -488,6 +512,13 @@ fn a_hub_gap_wish_fences_delivery_and_repeated_leases_make_one_recall() {
     );
     assert_eq!(t.relay.fetch(&t.grok).unwrap()["message"], Value::Null);
     assert_eq!(t.relay.lease(&wished).unwrap()["recall"], recall);
-    assert_eq!(recalls(&t.rows()).len(), 1);
+    assert_eq!(later_recalls(&t.rows()).len(), 1);
     assert_eq!(latest(&t.rows())["reason"], "gap");
+    let fresh = approval_with_recall(t.now(), 1, recall, 4);
+    send(&t, &fresh).unwrap();
+    assert_eq!(
+        t.relay.fetch(&t.grok).unwrap()["message"]["kind"],
+        "question"
+    );
+    assert_eq!(t.relay.fetch(&t.grok).unwrap()["message"], Value::Null);
 }

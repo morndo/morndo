@@ -31,6 +31,8 @@ export type Control = {
   renew: number;
   granted: number;
   lastLease: number;
+  leaseRecall: number;
+  gap: boolean;
   recall: number;
   probe: boolean;
   ready: boolean;
@@ -55,6 +57,8 @@ export function initial(): Control {
     renew: 0,
     granted: 0,
     lastLease: 0,
+    leaseRecall: 0,
+    gap: false,
     recall: 0,
     probe: false,
     ready: false,
@@ -155,13 +159,12 @@ function recallQuestions(h: Home, reason: "gap" | "restart", fromRelay: boolean)
 function record(v: unknown): asserts v is Record<string, unknown> {
   check(v && typeof v === "object" && !Array.isArray(v));
 }
+function observeRecall(h: Home, recall: number, reason: "gap" | "restart") {
+  h.control.recall = recall;
+  h.control.gap = false;
+  recallQuestions(h, reason, true);
+}
 function decodeRow(h: Home, r: Row, now: number) {
-  if (r.event === "recalled") {
-    check(r.reason === "gap" || r.reason === "restart");
-    h.control.recall = r.row;
-    recallQuestions(h, r.reason, true);
-    return;
-  }
   if (r.time > now + 30 && r.event !== "message") return;
   if (r.event === "closed" && r.reason === "asker" && typeof r.talk === "string" && talkId(r.talk)) {
     const t = h.talks.get(r.talk);
@@ -229,7 +232,11 @@ function page(h: Home, data: Record<string, unknown>, now: number, quarantine: b
       data.stop > 0 &&
       data.stop < Number.MAX_SAFE_INTEGER &&
       natural(data.highest) &&
-      data.highest >= c.cursor,
+      data.highest >= c.cursor &&
+      natural(data.recall) &&
+      data.recall >= c.recall &&
+      data.recall <= data.highest &&
+      (data.recall === 0 ? data.recall_reason === null : data.recall_reason === "gap" || data.recall_reason === "restart"),
   );
   check(data.lease_end === null || natural(data.lease_end));
   check(Array.isArray(data.rows) && data.rows.length <= 4096 && Array.isArray(data.refused));
@@ -255,7 +262,8 @@ function page(h: Home, data: Record<string, unknown>, now: number, quarantine: b
     if (quarantine && r.event !== "recalled") continue;
     if (r.event !== "recalled" && r.time < now - 90 * 86400) continue;
     if (r.event === "recalled") {
-      decodeRow(h, r, now);
+      check(r.row <= data.recall && (r.reason === "gap" || r.reason === "restart"));
+      observeRecall(h, r.row, r.reason);
       continue;
     }
     // A bad body consumes its row, never its successor.
@@ -264,6 +272,11 @@ function page(h: Home, data: Record<string, unknown>, now: number, quarantine: b
     } catch {
       /* retain the unreadable entry */
     }
+  }
+  // An emergency recall row can be overwritten by a later control event.
+  if (data.recall > c.recall && data.recall <= cursor) {
+    check(data.recall_reason === "gap" || data.recall_reason === "restart");
+    observeRecall(h, data.recall, data.recall_reason);
   }
   const end = rows.at(-1);
   if (end && !c.old) {
@@ -338,7 +351,10 @@ export class Relay {
     const now = this.now();
     return this.store.change(now, (h) => {
       const c = h.control;
-      if (c.running && c.lastLease && now - c.lastLease > 600) recallQuestions(h, "gap", false);
+      if (c.running && c.lastLease && now - c.lastLease > 600 && c.leaseRecall === c.recall) {
+        c.gap = true;
+        recallQuestions(h, "gap", false);
+      }
       for (const t of h.talks.values()) {
         const q = t.pending;
         // A refusal from an earlier build may still carry the whole form.
@@ -371,12 +387,12 @@ export class Relay {
         reachable: c.last > 0 && now - c.last < 30,
         talks: [...talks.values()].reverse().map((t) => {
           const { pending, ...rest } = t;
-          const showReview = pending?.review && !questionReachedGrok(t) &&
-            (pending.state !== "approved" || pending.resend);
+          const reached = questionReachedGrok(t);
           return {
             ...rest,
             ...(t.omitted ? { omitted: { ...t.omitted, message: omission } } : {}),
-            ...(pending && (!t.question || showReview)
+            ...(pending?.reason === "owner" && t.question?.fetched !== undefined ? { fetchedAfterDrop: true } : {}),
+            ...(pending && !reached
               ? {
                   pending: {
                     state: pending.state,
@@ -388,6 +404,7 @@ export class Relay {
                     stop: pending.stop,
                     recall: c.recall,
                     review: pending.review ?? 0,
+                    checking: c.gap && !!pending.signed,
                   },
                 }
               : {}),
@@ -412,7 +429,7 @@ export class Relay {
           h.charge(talk)
         );
       }
-      return step === "fetch" || step === "send";
+      return step === "fetch" || (step === "send" && !h.control.gap);
     });
   }
   submit(talk: string, form: unknown) {
@@ -465,7 +482,7 @@ export class Relay {
       if (q.state === "dropped") return { state: q.state, reason: q.reason, next: fetch };
       if (questionReachedGrok(t))
         return { state: "dropped", reason: "fetched", next: fetch };
-      if (q.state === "approved" && available && q.approval && q.stop === c.stop && now <= q.until) {
+      if (q.state === "approved" && available && !c.gap && q.approval && q.stop === c.stop && now <= q.until) {
         return { state: q.state, approval: q.approval, next: t.question && !q.resend ? fetch : "send" };
       }
       return { state: q.state, next: fetch };
@@ -482,14 +499,18 @@ export class Relay {
     return this.change(({ control: c, talks }, issued) => {
       const t = talks.get(talk),
         q = t?.pending;
-      check(q && q.state === "waiting" && q.stop === stop && q.hash === hash && c.stop === stop &&
+      check(q && q.stop === stop && q.hash === hash && c.stop === stop &&
         c.recall === recall && (q.review ?? 0) === review && !questionReachedGrok(t));
       if (action === "drop") {
+        check(q.state !== "dropped");
+        if (q.signed) c.gap = true;
         q.state = "dropped";
         q.reason = "owner";
+        delete q.approval;
         return;
       }
-      check(!this.first && !this.held() && live(c, issued) && !t.closed && issued <= q.until);
+      check(q.state === "waiting" && !c.gap && !this.first && !this.held() &&
+        live(c, issued) && !t.closed && issued <= q.until);
       const { text, post } = q.form;
       // Older waiting questions may predate the current vocabulary.
       // Return the refusal so the transaction commits the reason.
@@ -522,6 +543,7 @@ export class Relay {
       );
       q.signed = true;
       q.state = "approved";
+      q.review = (q.review ?? 0) + 1;
       delete q.reason;
     });
   }
@@ -705,7 +727,7 @@ export class Relay {
         c.renew = 0;
       }
       c.last = more ? 0 : now;
-      if (fresh(c, now) && now >= c.renew) return c;
+      if (fresh(c, now) && (c.gap || now >= c.renew)) return c;
     });
     if (renew && !this.held()) await this.lease(renew);
   }
@@ -719,10 +741,12 @@ export class Relay {
       // A timeout may still have extended the peer's deadline. It cannot
       // postpone our retry or extend a permission at home.
       c.renew = 0;
-      return true;
+      return { recall: c.recall, gap: c.gap ? 1 : 0 };
     });
     if (!send) return;
-    const r = await this.post("lease", { stop: saved.stop, seen: saved.cursor, mark: saved.mark, issued, until });
+    const r = await this.post("lease", {
+      stop: saved.stop, seen: saved.cursor, mark: saved.mark, ...send, issued, until,
+    });
     if (this.held()) return;
     this.change((h, now) => {
       const c = h.control;
@@ -748,6 +772,7 @@ export class Relay {
         c.renew = issued + 60;
         c.granted = until;
         c.lastLease = now;
+        if (natural(r.recall)) c.leaseRecall = r.recall;
         // A lease can write a recall after our read. Wait for its row before tap or work.
         if (r.recall !== c.recall) c.last = 0;
       }

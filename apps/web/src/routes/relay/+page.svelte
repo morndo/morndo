@@ -7,17 +7,17 @@
   type Entry<T> = { time: number; body?: T; fetched?: number; unreadable?: boolean };
   type Pending = {
     text: string; hash: string; post: number; stop: number; until: number; recall: number; review: number;
-    state: "waiting" | "approved" | "dropped"; reason?: string;
+    state: "waiting" | "approved" | "dropped"; reason?: string; checking?: boolean;
   };
   const omittedMessage = "One question was left out: it seemed to ask Grok to buy, book, order or pay.";
   type Talk = {
     omitted?: {time:number; reason:string};
-    talk: string; closed?: boolean; useful?: boolean;
+    talk: string; closed?: boolean; useful?: boolean; fetchedAfterDrop?: boolean;
     report?: Entry<{ summary: string; posts: {url: string; words: string}[] }>;
     pending?: Pending; question?: Entry<{post: number; text: string}>; answer?: Entry<{text: string}>;
   };
   type View = {
-    stop: number; ready: boolean; old: boolean; recover: boolean; reachable: boolean;
+    stop: number; gap?: boolean; ready: boolean; old: boolean; recover: boolean; reachable: boolean;
     running: boolean; confirmed: boolean; pendingStop: boolean; since: number; by: string; lease: number;
     today: string; current: string | null; talks: Talk[];
   };
@@ -129,9 +129,12 @@
         }
         return;
       }
-      notice = e instanceof ApiError && e.status === 409
-        ? "Already answered or the page changed. Check the latest state."
-        : "Could not confirm. Check the connection and try again.";
+      if (e instanceof ApiError && e.code === "relay_unreachable")
+        notice = "Relay is not reachable. Work is paused.";
+      else
+        notice = e instanceof ApiError && e.status === 409
+          ? "Already answered or the page changed. Check the latest state."
+          : "Could not confirm. Check the connection and try again.";
     } finally { await refresh(); busy = false; }
   }
   function decide(talk: string, p: Pending, action: "send"|"drop") {
@@ -185,22 +188,26 @@
           <bdi class="exact">{clean(t.question?.body?.text ?? q?.text ?? "")}</bdi>
         {/if}
       </section>
+      {#if t.fetchedAfterDrop}<p>Grok had already fetched this question.</p>{/if}
       {#if q}
-        {#if q.state === "waiting" && q.reason === "gap"}
+        {#if q.checking}
+          <p>The line to Relay was down. Checking whether Grok already has this question.</p>
+        {:else if q.state === "waiting" && q.reason === "gap"}
           <p>The line to Relay was down. Please tap again.</p>
         {:else if q.state === "waiting" && q.reason === "restart"}
           <p>Relay restarted. Please tap again.</p>
         {/if}
-        {#if q.state === "waiting" && v.running && !v.old && !v.recover && q.stop === v.stop && v.current === t.talk}
-          <p>Send by {time(q.until)} Berlin time</p>
+        {#if q.state !== "dropped" && v.running && !v.old && !v.recover && q.stop === v.stop && v.current === t.talk}
+          {#if q.state === "waiting" && !q.checking}<p>Send by {time(q.until)} Berlin time</p>{/if}
+          {#if q.state === "approved" && !t.question && !q.checking}<p>Approved until {time(q.until)}.</p>{/if}
           <div class="actions">
-            <button type="button" class="btn" disabled={busy || stopping || failed || !v.reachable} onclick={()=>decide(t.talk,q,"send")}>Send</button>
+            {#if q.state === "waiting" && !q.checking}
+              <button type="button" class="btn" disabled={busy || stopping || failed || !v.reachable || v.gap} onclick={()=>decide(t.talk,q,"send")}>Send</button>
+            {/if}
             <button type="button" class="btn quiet" disabled={busy || stopping} onclick={()=>decide(t.talk,q,"drop")}>Drop</button>
           </div>
         {:else if q.state === "dropped"}
           <p>Question dropped · {q.reason ?? "expired"}</p>
-        {:else if q.state === "approved"}
-          <p>Approved until {time(q.until)}.</p>
         {/if}
       {/if}
     {/if}
@@ -218,7 +225,7 @@
         </div>
       {/if}
     {:else if t.closed}<p class="muted">Talk closed</p>
-    {:else if t.question && !q && t.talk===v.current && v.running}<p class="muted">Waiting for the answer</p>{/if}
+    {:else if t.question && (!q || (q.state === "approved" && !q.checking)) && t.talk===v.current && v.running}<p class="muted">Waiting for the answer</p>{/if}
   </article>
 {/snippet}
 

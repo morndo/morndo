@@ -70,10 +70,11 @@ fn crash_child() {
     };
     let path = std::env::var_os("RELAY_TEST_STORE").unwrap();
     let request: Value = serde_json::from_reader(std::io::stdin()).unwrap();
-    let core = relay(
+    let core = relay_local(
         path.as_ref(),
         crash_settings(request["page_limit"].as_bool().unwrap()),
         &Arc::new(AtomicI64::new(AM)),
+        0,
         move |stage| {
             if stage == point {
                 let _ = Command::new("kill")
@@ -161,7 +162,7 @@ fn run_crashes(case: &str, points: &[&str], page_limit: bool) {
     let last = page_limit.then(|| fill_audit(&path));
     let baseline = fs::read(&file).unwrap();
     let before = snapshot(&path);
-    let core = relay(&path, settings.clone(), &t.time, |_| {});
+    let core = relay_local(&path, settings.clone(), &t.time, 0, |_| {});
     perform(&core, &request);
     drop(core);
     let after = snapshot(&path);
@@ -199,7 +200,7 @@ fn run_crashes(case: &str, points: &[&str], page_limit: bool) {
             let committed = point == "after_commit";
             let now = AM + 600;
             t.time.store(now, SeqCst);
-            let reopened = relay_with_seed(&path, settings.clone(), &t.time, 80, |_| {});
+            let reopened = relay_local(&path, settings.clone(), &t.time, 80, |_| {});
             let number = if committed { 2 } else { 1 };
             if committed {
                 reopened.start(&start(number, now), true).unwrap();

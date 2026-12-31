@@ -1253,7 +1253,22 @@ export function startHttp(p: {
         } else if (path === "/api/relay/tap") {
           if (body.action === "send") {
             if (!mayCommand(a.session, clock(), access.policy())) return json(res,403,{error:"step_up"});
-            await relay.refreshForTap();
+            let timeout: ReturnType<typeof setTimeout> | undefined;
+            try {
+              const refreshed = await Promise.race([
+                relay.refreshForTap().then(() => true),
+                new Promise<false>((resolve) => {
+                  timeout = setTimeout(() => resolve(false), 2500);
+                }),
+              ]);
+              if (!refreshed) return json(res, 503, { error: "relay_unreachable" });
+            } finally {
+              clearTimeout(timeout);
+            }
+            const current = auth(req);
+            if (!current) return json(res, 401, { error: "signed_out" }, { "Set-Cookie": clearCookie });
+            if (current.person !== OWNER_ID) return json(res, 403, { error: "forbidden" });
+            if (!mayCommand(current.session, clock(), access.policy())) return json(res, 403, { error: "step_up" });
           }
           const error = relay.tap(body);
           if (error) return json(res, 409, { error });

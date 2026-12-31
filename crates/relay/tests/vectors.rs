@@ -36,6 +36,8 @@ fn vectors() -> Value {
                     let mark = nonce(0);
                     problems.extend([
                         ("missing_mark", wire.replace(&format!("mark={mark}\n"), "")),
+                        ("missing_recall", wire.replace("recall=0\n", "")),
+                        ("invalid_gap", wire.replace("gap=0\n", "gap=2\n")),
                         (
                             "padded_mark",
                             wire.replace(&format!("mark={mark}"), &format!("mark={mark}=")),

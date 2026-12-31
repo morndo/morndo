@@ -24,6 +24,7 @@ fn a_stop_on_a_restored_copy_cannot_replace_the_hubs_row() {
     let t = Talk::new();
     let backup = restore_snapshot(&t);
     t.send_report();
+    t.relay.fetch(&t.asker).unwrap();
     let seen = latest(&t.rows()).clone();
     let path = t.dir.path().join("relay");
     drop(t.relay);
@@ -70,7 +71,7 @@ fn a_quiet_relay_keeps_its_latest_row_after_ninety_days() {
     let now = AM + 91 * DAY;
     t.time.store(now, SeqCst);
     t.relay.maintain().unwrap();
-    assert_eq!(t.rows()["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(t.rows()["rows"].as_array().unwrap().len(), 2);
     let current = t.rows();
     assert_eq!(latest(&current)["row"], seen["row"]);
     assert_eq!(latest(&current)["mark"], seen["mark"]);
@@ -122,7 +123,7 @@ fn excessive_seen_gap_changes_nothing() {
 #[test]
 fn a_signed_lease_requires_a_canonical_mark_and_zero_for_the_initial_cursor() {
     let legacy = format!(
-        "relay-lease/1\nstop=1\nseen=0\nissued={AM}\nuntil={}\n",
+        "relay-lease/1\nstop=1\nseen=0\nrecall=0\ngap=0\nissued={AM}\nuntil={}\n",
         AM + 120
     );
     let work = signer(1).verifying_key();
