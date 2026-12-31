@@ -45,7 +45,7 @@ cp "$bin" "$d/site/morndo-relay"
 cargo rustc --offline --locked --release -j4 --target x86_64-unknown-linux-gnu -p morndo-relay --bin morndo-relay -- -C debuginfo=1 -C strip=none
 cp "$bin" "$d/updated"
 if cmp -s "$d/site/morndo-relay" "$d/updated"; then exit 1; fi
-cp test/relay-machine/{boot.py,inside.sh} "$d/"
+cp test/relay-machine/{boot.py,inside.sh,limits.py} "$d/"
 docker network create --label "$label" --internal "$net" >/dev/null
 docker create --label "$label" --name "$id" --pull never --network none \
     -v "$cache:/cache:ro" ubuntu:26.04 bash -ec '
@@ -82,6 +82,18 @@ docker run --rm --pull never --label "$label" --network "$net" -v "$d:/fixture:r
         function nmap() { /usr/bin/nmap --min-rate 5000 --max-retries 1 "$@"; }
         export -f nmap
         bash /fixture/site/check.sh relay.example.invalid'
+docker run --rm --pull never --label "$label" --network "$net" -v "$d:/fixture:ro" "$id" \
+    python3 /fixture/limits.py > "$d/slots" &
+caller=$!
+for _ in {1..50}; do
+    if grep -q 'Share filled' "$d/slots"; then break; fi
+    sleep 0.1
+done
+grep 'Share filled' "$d/slots"
+docker run --rm --pull never --label "$label" --network "$net" -v "$d:/fixture:ro" "$id" \
+    curl -fsS --max-time 2 --cacert /fixture/root.crt "https://$name/healthz"
+wait "$caller"
+echo 'Second caller served'
 inside exercise
 docker restart -t 25 "$server" >/dev/null
 inside reboot

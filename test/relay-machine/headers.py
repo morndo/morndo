@@ -44,9 +44,27 @@ with HTTPServer(("127.0.0.1", 0), Backend) as server:
                         "--max-time", "3", "--cacert", dir / "ca.crt", "-fsS",
                         "-H", "X-Sample-Field: sample", "-H", "Accept: application/json",
                         f"https://127.0.0.1:{port}/healthz"], check=True)
+        import http.client
+        import ssl
+        tls = ssl.create_default_context(cafile=str(dir / "ca.crt"))
+        tls.verify_flags &= ~ssl.VERIFY_X509_STRICT
+        for host in ["other.example.invalid", "relay.example.invalid"]:
+            client = http.client.HTTPSConnection("127.0.0.1", port, context=tls)
+            client.request("GET", "/healthz", headers={"Host": host})
+            resp = client.getresponse()
+            assert (resp.status, resp.read(), resp.getheader("Server")) == (404, b"", None), host
+            assert client.sock is None, "front kept connection alive"
+        url = f"https://127.0.0.1:{port}"
+        for path in ["/MCP", "/%2Fmcp", "//mcp", "/mcp/", "/%6dcp", "/other/../mcp", "/v1//stop"]:
+            status = subprocess.check_output(["curl", "--noproxy", "*", "--path-as-is", "-sS",
+                "--cacert", dir / "ca.crt", "-w", "%{http_code}", url+path])
+            assert status == b"404", path
+            assert len(observed) == 1, f"{path} reached Relay"
         assert len(observed) == 1
         assert observed[0]["Accept"] == "application/json"
         assert "X-Sample-Field" not in observed[0], "extra header reached backend"
+        for key in ["Authorization", "Content-Type", "Mcp-Protocol-Version", "Mcp-Method", "Mcp-Name"]:
+            assert key not in observed[0], f"invented {key}"
     finally:
         proxy.terminate()
         proxy.wait(timeout=5)

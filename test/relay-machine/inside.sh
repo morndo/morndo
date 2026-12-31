@@ -40,10 +40,32 @@ case $1 in
         ssh-keygen -A
         python3 /fixture/boot.py < /fixture/boot.json
         mountpoint -q "$state" || mount "$state"
+        sha256sum morndo-relay > SHA256SUMS
+        # Resolve boundaries from real commands so no test switch ships.
+        for point in "apt-get update" "chmod 700" "systemctl daemon-reload"; do
+            awk -v point="$point" '
+                !cut && index($0, point) {
+                    if (point == "chmod 700") print
+                    print "    exit 88"
+                    cut=1
+                    if (point == "chmod 700") next
+                }
+                {print}
+                END {if (!cut) exit 1}
+            ' install.sh > interrupted.sh
+            rc=0
+            bash interrupted.sh --apply "$site" || rc=$?
+            test "$rc" = 88
+            test ! -f /etc/morndo/morndo-relay.sha256
+            echo "Interrupted at $point"
+        done
         apply
         rm /usr/local/sbin/curl
         systemd-analyze verify /etc/systemd/system/morndo-relay.service
         relay-check --on-machine
+        passwd -S root | grep '^root L '
+        passwd -S operator | grep '^operator L '
+
         ;;
     exercise)
         doc=$(mktemp /tmp/relay-start.XXXXXXXX)

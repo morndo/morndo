@@ -31,9 +31,48 @@ class Ubuntu(unittest.TestCase):
                       (kit / "morndo-relay.service").read_text())
 
     def test_socket_boot(self):
-        self.assertLess(boot.index("mkdir -p /run/sshd"), boot.index("sshd -t"))
-        self.assertIn("reload-or-restart ssh", boot)
-        self.assertIn("set -eu", boot)
+        commands = boot.split("runcmd:", 1)[1]
+        script = "\n".join(line[4:] for line in commands.splitlines() if line.startswith("    "))
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = pathlib.Path(tmp) / "command"
+            tool.write_text("#!/bin/sh\necho \"${0##*/} $*\"\n[ \"$1\" != -t ] || exit 1\n")
+            tool.chmod(0o700)
+            for name in ["mkdir", "systemctl", "sshd", "passwd"]:
+                (tool.parent / name).symlink_to(tool)
+            env = dict(os.environ, PATH=tmp + ":" + os.environ["PATH"])
+            run = subprocess.run(["bash", "-c", script.replace("/usr/sbin/sshd", "sshd")],
+                                 env=env, text=True, capture_output=True)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("mkdir -p /run/sshd", run.stdout)
+            self.assertNotIn("systemctl", run.stdout)
+        self.assertIn("passwd -l root", commands.splitlines()[-1])
+
+    def test_accounts(self):
+        # Exercise the password gate with a real locked-shadow status format.
+        lines = (kit / "check.sh").read_text().splitlines()
+        check = next((line for line in lines if "passwd -Sa" in line), None)
+        self.assertIsNotNone(check, "missing password audit")
+        for sample, allowed in [("root L\noperator L", True), ("root P", False),
+                                ("sample P", False), ("sample NP", False)]:
+            s = check.replace("passwd -Sa", "printf '%b\\n' '" + sample + "'")
+            self.assertEqual(subprocess.run(["bash", "-c", s]).returncode == 0, allowed)
+
+    def test_updates(self):
+        # Parse the actual apt file with the system reader on Ubuntu.
+        if not __import__("shutil").which("apt-config"):
+            self.skipTest("requires apt-config")
+        with tempfile.TemporaryDirectory() as tmp:
+            apt = pathlib.Path(tmp) / "settings"
+            content = boot.split("/etc/apt/apt.conf.d/99relay", 1)[1].split("content: |", 1)[1].split("  - path:", 1)[0]
+            apt.write_text(content)
+            flags = subprocess.check_output(["apt-config", "-c", apt, "dump"], text=True)
+            self.assertIn("--force-confold", flags)
+
+    def test_limits(self):
+        self.assertGreaterEqual(rules.count("ct count over"), 2)
+        for line in rules.splitlines():
+            if "ip6 saddr" in line:
+                self.assertIn("ffff:ffff:ffff:ffff::", line)
 
     def test_challenge(self):
         self.assertIn("disable_http_challenge", (kit / "Caddyfile").read_text())

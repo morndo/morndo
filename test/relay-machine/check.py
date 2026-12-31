@@ -16,14 +16,20 @@ class Front(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path == "/healthz":
+        if self.headers["Host"] != "relay.example.invalid":
+            status = 200 if fault == "host" else 404
+        elif self.path == "/healthz":
             status = 200
         elif self.path == "/mcp":
             length = int(self.headers["Content-Length"])
             self.rfile.read(length)
             status = 413 if length > 32768 and fault != "size" else 401
+            if fault == "legacy" and "Mcp-Protocol-Version" not in self.headers:
+                status = 400
             if fault == "auth":
                 status = 200
+        elif self.path in ["/MCP", "/%2Fmcp", "//mcp", "/mcp/", "/%6dcp"]:
+            status = 200 if fault == self.path else 404
         else:
             status = 200 if fault == "unknown" else 404
         self.send_response_only(status)
@@ -69,7 +75,7 @@ exec "{shutil.which("curl")}" "$@" --connect-to relay.example.invalid:443:127.0.
             tool = folder / name
             tool.write_text("#!/bin/bash\n" + body)
             tool.chmod(0o700)
-        for fault in "good dns certificate tls-port ssh extra http auth size unknown body version".split():
+        for fault in "good dns certificate tls-port ssh extra http auth size unknown body version legacy host /MCP /%2Fmcp //mcp /mcp/ /%6dcp".split():
             result = subprocess.run(["bash", deploy / "check.sh", "relay.example.invalid"],
                                     env=dict(os.environ, PATH=tmp + ":" + os.environ["PATH"], FAULT=fault))
             assert (result.returncode == 0) == (fault == "good"), fault

@@ -202,6 +202,9 @@ export async function rig(t: TestContext, start = true, initialTime = day) {
         classes.add(entry.class);
       }
       assert.ok(classes.has("health"));
+      if (requests.includes("relay_send") && requests.includes("relay_fetch")) {
+        t.diagnostic("TLS requests in this scenario: " + lines.length);
+      }
       if (requests.includes("relay_send")) assert.ok(classes.has("mcp"));
       for (const action of ["lease", "read", "stop"]) {
         if (requests.some((value) => value.startsWith("/v1/" + action))) assert.ok(classes.has(action));
@@ -482,6 +485,26 @@ export async function rig(t: TestContext, start = true, initialTime = day) {
     assert.ok(rpc.result?.structuredContent, "Relay did not answer MCP tools/call");
     return rpc.result.structuredContent;
   }
+  async function legacyClients() {
+    for (const version of [undefined, "2025-03-26"]) {
+      for (const method of ["initialize", "tools/list"]) {
+        const response = await fetch(relayURL + "/mcp", {
+          method: "POST",
+          headers: {
+            ...json, authorization: "Bearer " + grokKey, accept: "application/json, text/event-stream",
+            ...(version ? { "mcp-protocol-version": version } : {}),
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: method === "initialize"
+            ? { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "sample", version: "1" } }
+            : {} }),
+        });
+        assert.equal(response.status, 200, method + " version " + (version ?? "absent"));
+        const answer = await response.json() as { result: { tools?: unknown[]; protocolVersion?: string } };
+        if (method === "initialize") assert.equal(answer.result.protocolVersion, "2025-03-26");
+        else assert.ok(answer.result.tools?.length);
+      }
+    }
+  }
   const grok = {
     send: (kind: string, body: unknown) => mcp("relay_send", { kind, body }),
     fetch: () => mcp("relay_fetch"),
@@ -538,7 +561,7 @@ export async function rig(t: TestContext, start = true, initialTime = day) {
   };
   return {
     advance, calls, counts, dir, downloadStart, fastPass, framed, freshOwner, generations, grok, hubURL, launch, localStart,
-    mcp, owner, pass, requests, restart, rotate, sendReport, snapshot, stopHub, talk, tap, view, waitLease,
+    legacyClients, mcp, owner, pass, requests, restart, rotate, sendReport, snapshot, stopHub, talk, tap, view, waitLease,
     askerKey: () => askerKey, grokKey: () => grokKey, time: () => time,
     setHook: (value: Hook) => { hook = value; },
     setModel: (value: ModelReply) => { modelReply = value; },
