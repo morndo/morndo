@@ -100,7 +100,7 @@ describe("the hub's feed over two sockets", () => {
       const update = title("Filing");
       transcripts["s-builder"] = new TextEncoder().encode(title("Folding") + update);
       await observation.poll();
-      await delay(100);
+      await waitUntil(() => changes().length > 0, 2000);
       expect(changes()).toEqual([expect.objectContaining({ laneId: before?.id })]);
       expect(await builder()).toMatchObject({ stateWord: "working", doing: "Filing" });
       transcripts["s-builder"] = new TextEncoder().encode(title("Folding") + update + update);
