@@ -80,9 +80,48 @@ it("reads a file and advises about scripts, handlers, network pictures, network 
   expect(calls).toEqual([{ method: "POST", url: path, body: { slug, title, html } }]);
 });
 
+it.each([
+  '<div id="sample"></div><script>document.getElementById("sample").textContent = "Sample stock";</script>',
+  '<!doctype html><html><head><title>Sample title</title><style>p { color: lime }</style></head><body><!-- Sample stock --><noscript>Sample fallback</noscript><template><template><p>Sample stock</p></template><img src="data:image/gif;base64,R0lGODlh"></template><p>&nbsp;&#8203;</p></body></html>',
+  '<canvas width="32" height="24"></canvas><script>/* draw the sample stock */</script>',
+  '<svg><title>Sample stock</title><defs><path d="M1 1h2"></path></defs></svg>',
+])("refuses HTML with no content in the page view before sending it", async html => {
+  const answer = await run(["put", slug, "--title", title, "-"], html);
+  expect(answer).toEqual({ code: 2, stdout: "", stderr: "this page shows nothing without its script; write its text into the HTML\n" });
+  expect(calls).toEqual([]);
+});
+
+it.each([
+  '<p>Sample stock</p><script>/* colour the sample */</script>',
+  '<svg viewBox="0 0 8 8"><circle cx="4" cy="4" r="3"></circle></svg>',
+  '<video><source src="data:video/mp4;base64,AAAA"></video>',
+  '<picture><source srcset="data:image/gif;base64,R0lGODlh"><img alt=""></picture>',
+])("still files pages with static text or embedded media", async html => {
+  const answer = await run(["put", slug, "--title", title, "-"], html);
+  expect(answer.code, answer.stderr).toBe(0);
+  expect(answer.stdout).toBe(link + "\n");
+  if (html.includes("<script>")) expect(answer.stderr).toContain("Scripts do not run");
+  expect(calls).toEqual([{ method: "POST", url: path, body: { slug, title, html } }]);
+});
+
+it.each([
+  ['<img src="cover.jpg">', /picture.*data:/i],
+  ['<img srcset="data:image/gif;base64,R0lGODlh 1x,/cover.jpg 2x">', /picture.*data:/i],
+  ['<link rel="alternate stylesheet" href="/style.css">', /style.*HTML/i],
+  ['<style>@import url(./style.css);</style>', /style.*HTML/i],
+  ['<p style="background-image:url(../cover.jpg)"></p>', /picture.*data:/i],
+] as const)("advises about files beside the page in %s", async (tag, note) => {
+  const html = "<p>Sample stock</p>" + tag;
+  const answer = await run(["put", slug, "--title", title, "-"], html);
+  expect(answer.code, answer.stderr).toBe(0);
+  expect(answer.stdout).toBe(link + "\n");
+  expect(answer.stderr).toMatch(note);
+  expect(calls).toEqual([{ method: "POST", url: path, body: { slug, title, html } }]);
+});
+
 it("advises about network CSS imports and URLs", async () => {
   const answer = await run(["put", slug, "--title", title, "-"],
-    '<style>@import "//stock.example.test/sample.css"; p { background: url(https://stock.example.test/p.png); }</style>');
+    '<style>@import "//stock.example.test/sample.css"; p { background: url(https://stock.example.test/p.png); }</style><p>Sample stock</p>');
   expect(answer.code, answer.stderr).toBe(0);
   expect(answer.stdout + answer.stderr).toMatch(/network.*style/i);
   expect(answer.stdout + answer.stderr).toMatch(/network.*(picture|image)/i);

@@ -32,6 +32,7 @@ it("only returns the fixture HTML in JSON, including the hostile sample", async 
   expect(stock.headers.get("content-type")).toMatch(/^application\/json/);
   const inventory = await stock.json() as PageView;
   expect(validate("PageView", inventory).ok).toBe(true);
+  expect(inventory.html).not.toMatch(/<h1\b/i);
   expect(inventory.html).toMatch(/data-copy/);
   expect(inventory.html).toMatch(/data:image\//);
   const hostile = await fetch(base + "/pages/hostile-sample");
@@ -39,6 +40,8 @@ it("only returns the fixture HTML in JSON, including the hostile sample", async 
   expect(hostile.headers.get("cache-control")).toContain("no-store");
   const page = await hostile.json() as PageView;
   expect(validate("PageView", page).ok).toBe(true);
+  expect(page.html).not.toMatch(/<h1\b/i);
+  expect(page.html).toContain("<h2>Isolation sample</h2>");
   for (const text of [/<script/i, /https:\/\/[^/]+\.example\.test/, /<iframe/i, /<a href=/i]) {
     expect(page.html).toMatch(text);
   }

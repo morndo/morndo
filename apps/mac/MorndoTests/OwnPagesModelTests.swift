@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Morndo
@@ -86,6 +87,27 @@ import Testing
         await model.runPalette(row: "open-pages")
         #expect(model.page == .ownPages)
         #expect(model.paletteOpen == false)
+    }
+
+    @Test func theBylineUsesTheWorkspaceClockAndEnglishDateWords() throws {
+        let zone = try #require(TimeZone(identifier: "Europe/Berlin"))
+        let stamp = Cockpit.Timestamp("2026-11-16T23:30:00Z")
+        #expect(OwnPageByline.words(by: "Sample Workshop", at: stamp, zone: zone) == "by Sample Workshop, updated 17 Nov 2026 at 00:30")
+    }
+
+    @Test func theListAndPageDoNotTakeTheCommentKey() async throws {
+        let (model, _) = app()
+        await model.start()
+        let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                               windowNumber: 0, context: nil, characters: "c", charactersIgnoringModifiers: "c",
+                                               isARepeat: false, keyCode: 8))
+        for page in [Page.ownPages, .ownPage("sample-stock")] {
+            model.navigate(to: page)
+            #expect(model.canToggleComments == false)
+            model.toggleComments()
+            #expect(model.comments.on == false)
+            #expect(CommentKeys.handle(key, model) == false)
+        }
     }
 
     private func app(version: String = "1.24.0") -> (AppModel, MockHub) {

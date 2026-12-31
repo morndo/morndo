@@ -106,6 +106,27 @@ import WebKit
         try await pageEventually { try await self.words(in: page.webView, offset) == "620" }
     }
 
+    @Test func theReadingColumnKeepsItsGutterAndHidesEmbeddedFrames() async throws {
+        let page = OwnPageBrowser()
+        page.webView.frame = NSRect(x: 0, y: 0, width: 1000, height: 400)
+        page.show("""
+        <h2 id="sample">Sample stock</h2><table><tr><td><img></td></tr></table>
+        <iframe></iframe><object></object><embed>
+        """)
+        try await pageEventually { try await self.words(in: page.webView, "document.getElementById('sample')?.textContent") == "Sample stock" }
+        let edge = "String(document.body.getBoundingClientRect().left)"
+        #expect(try await words(in: page.webView, "getComputedStyle(document.body).maxWidth") == "\(Int(DecisionLayout.column))px")
+        #expect(try await words(in: page.webView, edge) == "120")
+        #expect(try await words(in: page.webView, "['iframe','object','embed','frame'].map(k => { const e=document.createElement(k); document.body.append(e); return getComputedStyle(e).display; }).join(',')") == "none,none,none,none")
+        #expect(try await words(in: page.webView, "['td','img'].map(k => getComputedStyle(document.querySelector(k)).verticalAlign).join(',')") == "middle,middle")
+        page.webView.frame.size.width = 360
+        try await pageEventually { try await self.words(in: page.webView, edge) == "\(Int(DecisionLayout.side))" }
+        page.webView.frame.size.width = 1000
+        page.show("<style>body { max-width: none; }</style><h2 id='wide'>Wide sample</h2>")
+        try await pageEventually { try await self.words(in: page.webView, "document.getElementById('wide')?.textContent") == "Wide sample" }
+        #expect(try await words(in: page.webView, edge) == "\(Int(DecisionLayout.side))")
+    }
+
     private func words(in view: WKWebView, _ script: String) async throws -> String? {
         try await view.callAsyncJavaScript("return (\(script));", arguments: [:], in: nil, contentWorld: OwnPageBrowser.world) as? String
     }

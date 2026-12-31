@@ -24,6 +24,30 @@ final class OwnPagesUITests: XCTestCase {
         waitExists(hostile)
         hostile.click()
         waitText(app.el("page.title"), contains: "Hostile sample page")
-        waitExists(app.webViews.staticTexts["Hostile sample page"].firstMatch)
+        waitExists(app.webViews.staticTexts["Isolation sample"].firstMatch)
+    }
+
+    @MainActor func testFindsPagesInThePaletteAndOpensARow() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let app = launchApp(gtm: gtm)
+        waitExists(app.el("brief.page"))
+        app.typeKey("k", modifierFlags: .command)
+        let field = app.el("palette.field")
+        waitExists(field)
+        field.typeText("Pages")
+        let entry = app.buttons["Pages"].firstMatch
+        waitExists(entry)
+        entry.click()
+
+        waitExists(app.el("pages.list"))
+        XCTAssertFalse(app.el("toolbar.comment").exists)
+        let row = app.el("pages.row.sample-inventory")
+        waitExists(row)
+        row.click()
+        waitExists(app.el("page.view"))
+        waitText(app.el("page.title"), contains: "Juniper shed inventory")
+        XCTAssertFalse(app.el("toolbar.comment").exists)
+        app.typeKey("c", modifierFlags: [])
+        XCTAssertFalse(app.el("comment.bar").exists)
     }
 }
