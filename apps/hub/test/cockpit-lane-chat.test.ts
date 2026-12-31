@@ -81,7 +81,11 @@ async function grove() {
     who, observation, typed, add,
     advance(ms: number) { time += ms; },
     rename() { currentName = "cedar"; },
-    async replace() { sessionId = "cedar-session"; time += 11_000; await observation.poll(); },
+    async replace(poll = true) {
+      sessionId = "cedar-session";
+      time += 11_000;
+      if (poll) await observation.poll();
+    },
     async restart() { await hub.close(); hub = await start(); who.hub = hub; },
   };
 }
@@ -165,13 +169,13 @@ it("retries a known refusal in place with the original words", async () => {
   expect((await read(g.who)).messages).toHaveLength(1);
 });
 
-it("a menu fails immediately and retry cannot cross a session change", async () => {
+it.each([true, false])("a menu fails immediately and retry checks the session (polled %s)", async polled => {
   const g = await grove();
   g.typed.mockResolvedValueOnce({ problem: "menu_open", typedAt: Date.now() });
   await post(g.who);
   const [failed] = (await read(g.who)).messages;
   expect(failed?.delivery).toMatchObject({ state: "failed", reason: "The agent’s window has a menu open." });
-  await g.replace();
+  await g.replace(polled);
   const retry = await post(g.who, "ash-retry", { retryMessageId: failed!.id });
   expect(retry).toMatchObject({ status: 400, body: { detail: "This agent has started a new conversation. Read it before you send." } });
   expect(g.typed).toHaveBeenCalledTimes(1);
@@ -182,11 +186,12 @@ it("a lost reply stays uncertain and another session cannot settle it", async ()
   g.typed.mockRejectedValueOnce(new SendInDoubt(null, "No reply."));
   const first = await post(g.who);
   expect(first.body).toMatchObject({ message: { delivery: { state: "uncertain" } } });
+  expect(await post(g.who)).toEqual(first);
   await g.replace();
   g.add(g.typed.mock.calls[0]![1], "user");
   await g.observation.poll();
   expect((await read(g.who)).messages).toEqual([]);
-  expect(await post(g.who)).toEqual(first);
+  expect(await post(g.who)).toMatchObject({ status: 400, body: { detail: "This agent has started a new conversation. Read it before you send." } });
   expect(g.typed).toHaveBeenCalledTimes(1);
 });
 
