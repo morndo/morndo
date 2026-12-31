@@ -14,7 +14,7 @@
     "@morndo/protocol": "0.0.0",
     "@morndo/service-kit": "0.0.0",
     "better-sqlite3": "^13.0.3",
-    "ws": "^8.22.0"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",
