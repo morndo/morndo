@@ -804,6 +804,7 @@ export const MIGRATIONS: readonly Migration[] = [
         id TEXT NOT NULL,
         lane TEXT NOT NULL,
         oldest_at INTEGER NOT NULL,
+        message_count INTEGER NOT NULL CHECK(message_count > 0),
         body TEXT NOT NULL,
         target TEXT NOT NULL DEFAULT 'unbound',
         bound_at INTEGER

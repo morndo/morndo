@@ -3,7 +3,7 @@
 // given streams, so the tests drive it against an in-process hub and the entry point (main.ts) wires the real ones.
 // Exit codes: 0 done, 1 the hub refused (one line on stderr, in words an agent can act on), 2 usage, 3 the hub can't
 // be reached or didn't answer in a shape this CLI knows.
-import { inboxItems, isDecisionAnswered, isIdleForStale, staleMessage, staleTasks, watchedKeys, type JudgedWait, type MergeRecord, type MergedView, type Task, type TaskEvent, type TaskKey, type TaskStatus, type Wait } from "@morndo/domain";
+import { inboxItems, isDecisionAnswered, isIdleForStale, outsideSender, staleMessage, staleTasks, watchedKeys, type JudgedWait, type MergeRecord, type MergedView, type OutsideMessage, type Task, type TaskEvent, type TaskKey, type TaskStatus, type Wait } from "@morndo/domain";
 import { mapLimit } from "@morndo/service-kit";
 import { LaneUsage } from "@morndo/protocol";
 import { promptFor } from "./prompt.ts";
@@ -58,6 +58,7 @@ export const HELP = `morndo-board: the team's board, for the manager and the lan
   edit T-12 [--title "…"] [--desc "…"] [--priority P]   (manager only)
   tell [--now] [--from <who>] [--key <key>] "<text>"|-
                                         leave a message for the Manager
+  Use --now only when production is harmed, somebody is in danger or a break-in, a person waits for an answer today, a deadline within the hour.
   outside [<id>] [--json]               the last seven days of outside messages (manager only)
   whoami                                who the hub takes this call for
   prompt --role manager|worker          the instructions block for a lane's prompt
@@ -136,11 +137,10 @@ function outsideRefusal(error: unknown, status: number): string {
   }
 }
 
-type OutsideMessage = { id: string; text: string; from: string; at: number; level: "now" | "later" };
 function isOutsideMessage(value: unknown): value is OutsideMessage {
   if (!value || typeof value !== "object") return false;
   const m = value as Partial<OutsideMessage>;
-  return typeof m.id === "string" && typeof m.text === "string" && typeof m.from === "string"
+  return typeof m.id === "string" && typeof m.text === "string" && typeof m.from === "string" && typeof m.via === "string"
     && typeof m.at === "number" && Number.isFinite(new Date(m.at).getTime()) && (m.level === "now" || m.level === "later");
 }
 
@@ -485,14 +485,15 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
         const d = await call("GET", id === undefined ? OUTSIDE_PATH : `${OUTSIDE_PATH}?id=${encodeURIComponent(id)}`);
         if (id !== undefined) {
           if (!isOutsideMessage(d.message)) throw new Unreachable("the hub didn't give the outside message");
-          io.out(redact(asJson ? JSON.stringify(d.message, null, 2) : outsideWords(d.message.text)));
+          const m = d.message;
+          io.out(redact(asJson ? JSON.stringify(m, null, 2) : `${outsideSender(m.from, m.via)}\n${outsideWords(m.text)}`));
           return 0;
         }
         if (!Array.isArray(d.messages) || !d.messages.every(isOutsideMessage))
           throw new Unreachable("the hub didn't give the outside message history");
         if (asJson) io.out(redact(JSON.stringify(d.messages, null, 2)));
         else if (d.messages.length === 0) io.out("No outside messages in the last seven days.");
-        else for (const m of d.messages) io.out(redact(outsideWords(`${m.id}  ${when(m.at)}  ${m.from}  ${m.level}`)));
+        else for (const m of d.messages) io.out(redact(outsideWords(`${m.id}  ${when(m.at)}  ${outsideSender(m.from, m.via)}  ${m.level}`)));
         return 0;
       }
       case "whoami": {

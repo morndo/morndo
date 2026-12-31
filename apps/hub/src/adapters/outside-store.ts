@@ -1,14 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { Store } from "./store.ts";
+import type { OutsideMessage } from "@morndo/domain";
+import type { AgentToken, Store } from "./store.ts";
 
 const HOUR = 60 * 60_000;
 const DAY = 24 * HOUR;
 export const OUTSIDE_HISTORY_MS = 7 * DAY;
 export const OUTSIDE_KEEP_MS = 30 * DAY;
 
-type Level = "now" | "later";
+const UNCONFIRMED = "outside.unconfirmed";
+type Level = OutsideMessage["level"];
 export type OutsideBody = { text: string; from: string; level: Level; key?: string };
-export type OutsideMessage = { id: string; at: number; level: Level; text: string; from: string };
 type Receipt = { id: string; level: Level; because?: "too_many_now" };
 type Stored = { id: string; at: number; level: Level; because: Receipt["because"] | null; body: string };
 type Digest = { id: string; lane: string; body: string; target: string };
@@ -24,7 +25,7 @@ export class OutsideStore {
 
   constructor(store: Store) { this.#store = store; }
 
-  admit(token: string, input: OutsideBody, now: number): Admission {
+  admit({ id: token, name: via }: Pick<AgentToken, "id" | "name">, input: OutsideBody, now: number): Admission {
     const { db, seals } = this.#store;
     return db.transaction((): Admission => {
       const keyHash = input.key === undefined ? null : createHash("sha256").update(input.key).digest("hex");
@@ -41,7 +42,7 @@ export class OutsideStore {
       const because = input.level === "now" && urgent >= 6 ? "too_many_now" : null;
       const level = because ? "later" : input.level;
       const id = randomUUID();
-      const body = seals.seal(JSON.stringify({ text: input.text, from: input.from }), messageContext(id));
+      const body = seals.seal(JSON.stringify({ text: input.text, from: input.from, via }), messageContext(id));
       db.prepare("INSERT INTO outside_messages (id, token_id, at, level, because, key_hash, body) VALUES (?, ?, ?, ?, ?, ?, ?)")
         .run(id, token, now, level, because, keyHash, body);
       return { ok: true, receipt: receipt({ id, level, because }) };
@@ -60,12 +61,12 @@ export class OutsideStore {
   }
 
   #open(row: Stored): OutsideMessage {
-    const { text, from } = JSON.parse(this.#store.seals.open(row.body, messageContext(row.id))) as Pick<OutsideMessage, "text" | "from">;
-    return { id: row.id, at: row.at, level: row.level, text, from };
+    const { text, from, via } = JSON.parse(this.#store.seals.open(row.body, messageContext(row.id))) as Pick<OutsideMessage, "text" | "from" | "via">;
+    return { id: row.id, at: row.at, level: row.level, text, from, via };
   }
 
   // Snapshot once. A restart retries the same sealed text, id and lane, even when more mail has come in.
-  next(now: number, due: number, lane: string, format: (items: OutsideMessage[], count: number) => string) {
+  next(now: number, due: number, lane: string, format: (items: OutsideMessage[], count: number, unconfirmed: number) => string) {
     const { db, seals } = this.#store;
     return db.transaction(() => {
       const pending = db.prepare("SELECT id, lane, body, target FROM outside_digest WHERE slot = 1").get() as Digest | undefined;
@@ -77,10 +78,10 @@ export class OutsideStore {
         min(at) AS oldest FROM outside_messages WHERE state = 'waiting'`).get() as { count: number; urgent: number; oldest: number | null };
       if (oldest === null || (urgent === 0 && oldest > due)) return null;
       const rows = db.prepare("SELECT * FROM outside_messages WHERE state = 'waiting' ORDER BY level DESC, at, rowid LIMIT 10").all() as Stored[];
-      const text = format(rows.map(r => this.#open(r)), count);
+      const text = format(rows.map(r => this.#open(r)), count, this.#store.setting<number>(UNCONFIRMED) ?? 0);
       const id = `outside:${randomUUID()}`;
       const body = seals.seal(text, digestContext(id));
-      db.prepare("INSERT INTO outside_digest (slot, id, lane, oldest_at, body) VALUES (1, ?, ?, ?, ?)").run(id, lane, oldest, body);
+      db.prepare("INSERT INTO outside_digest (slot, id, lane, oldest_at, message_count, body) VALUES (1, ?, ?, ?, ?, ?)").run(id, lane, oldest, count, body);
       db.prepare("UPDATE outside_messages SET state = 'batched' WHERE state = 'waiting'").run();
       return { id, lane, text, target: "unbound" };
     }).immediate();
@@ -99,18 +100,23 @@ export class OutsideStore {
     db.transaction(() => {
       if (db.prepare("DELETE FROM outside_digest WHERE id = ?").run(id).changes > 0) {
         db.prepare("UPDATE outside_messages SET state = 'history' WHERE state = 'batched'").run();
+        // This digest carried every outstanding retirement. An older receipt cannot clear a newer warning.
+        if (this.#store.setting<number>(UNCONFIRMED)) this.#store.saveSetting(UNCONFIRMED, 0);
       }
     }).immediate();
   }
 
-  prune(now: number, replayMs: number): void {
+  prune(now: number, replayMs: number): number {
     const { db } = this.#store;
-    db.transaction(() => {
+    return db.transaction(() => {
       db.prepare("DELETE FROM outside_messages WHERE at <= ?").run(now - OUTSIDE_KEEP_MS);
-      // The fleet may have forgotten an old attempted id. After that point the history is the fallback.
-      if (db.prepare("DELETE FROM outside_digest WHERE oldest_at <= ? OR bound_at <= ?").run(now - OUTSIDE_KEEP_MS, now - replayMs).changes > 0) {
-        db.prepare("UPDATE outside_messages SET state = 'history' WHERE state = 'batched'").run();
-      }
+      // The fleet may have forgotten an old attempted id. Keep the warning for the next digest.
+      const retired = db.prepare("DELETE FROM outside_digest WHERE oldest_at <= ? OR bound_at <= ? RETURNING message_count")
+        .get(now - OUTSIDE_KEEP_MS, now - replayMs) as { message_count: number } | undefined;
+      if (!retired) return 0;
+      db.prepare("UPDATE outside_messages SET state = 'history' WHERE state = 'batched'").run();
+      this.#store.saveSetting(UNCONFIRMED, (this.#store.setting<number>(UNCONFIRMED) ?? 0) + retired.message_count);
+      return retired.message_count;
     }).immediate();
   }
 }

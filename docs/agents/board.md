@@ -68,7 +68,8 @@ A mail filter can pass a short text summary it already has on stdin.
 printf '%s\n' "$mail_summary" | morndo-board tell --from mail-filter --key "$mail_event_id" -
 ```
 
-Use `--now` when production is harmed, someone waits for an answer today, or a deadline is within the hour.
+Use `--now` only when production is harmed, somebody is in danger or a break-in, a person waits for an answer today,
+a deadline within the hour.
 The hub checks the queue every five seconds. A `--now` goes on the next pass and carries the waiting messages with it.
 Otherwise the digest goes after the oldest message has waited 20 minutes. After six urgent messages from the same
 token in an hour, the hub puts further ones in the regular digest.

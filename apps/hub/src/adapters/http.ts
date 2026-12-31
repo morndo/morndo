@@ -876,7 +876,7 @@ export function startHttp(p: {
     if (!p.outside) return json(res, 503, { error: "no_manager_queue" });
     const body = outsideBody(await readJson(req, 32 * 1024, true));
     if (!body) return json(res, 400, { error: "bad_request" });
-    const admitted = outside.admit(who.token.id, body, clock());
+    const admitted = outside.admit(who.token, body, clock());
     if (admitted.ok) return json(res, 200, admitted.receipt);
     if (admitted.error === "key_conflict") return json(res, 409, { error: admitted.error });
     return json(res, 429, { error: admitted.error }, { "Retry-After": "300" });
