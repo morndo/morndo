@@ -1637,6 +1637,58 @@ test("dropping a question on a healthy line sends a drop wish without presenting
   expect(peer.reply.mock.calls.filter(([op]) => op === "lease").at(-1)?.[1]).toMatchObject({ gap: "drop" });
 });
 
+test("the next read renews the lease for an open recall wish before the minute is up", async () => {
+  const { relay, peer, advance } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+
+  advance(10);
+  peer.calls.length = 0;
+  await relay.tick();
+  expect(peer.calls).toEqual(["read"]);
+
+  relay.tap({ ...pageTap(relay), action: "drop" });
+  peer.calls.length = 0;
+  await relay.tick();
+  expect(peer.calls, "an open recall wish renews at the next read").toEqual(["read", "lease"]);
+  expect(peer.reply.mock.calls.at(-1)?.[1]).toMatchObject({ gap: "drop", recall: "0" });
+});
+
+test("an open recall wish blocks the asker's send on a live line", async () => {
+  const { relay } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+  expect(relay.may(talk, "send")).toBe(true);
+
+  relay.tap({ ...pageTap(relay), action: "drop" });
+  expect(relay.may(talk, "fetch")).toBe(true);
+  expect(relay.may(talk, "send"), "an open recall wish blocks the asker's send").toBe(false);
+
+  await relay.tick();
+  await relay.tick();
+  expect(relay.may(talk, "send")).toBe(true);
+});
+
+test("an open recall wish refuses an otherwise valid Send tap", async () => {
+  const { relay } = await setup();
+  await relay.tick();
+  relay.submit(talk, free);
+  // A drop in another talk can leave a recall wish open while this question waits.
+  relayStore(hub.store).update((control) => { control.gap = "drop"; });
+  expect(relay.may(talk, "fetch")).toBe(true);
+  expect(relay.view().talks[0]?.pending?.state).toBe("waiting");
+
+  expect(() => relay.tap(pageTap(relay)), "an open recall wish refuses the owner's tap").toThrow();
+  expect(relay.view().talks[0]?.pending).toMatchObject({ state: "waiting", review: 0 });
+
+  await relay.tick();
+  await relay.tick();
+  relay.tap(pageTap(relay));
+  expect(relay.status(talk)).toMatchObject({ state: "approved", next: "send", approval: expect.any(Object) });
+});
+
 test.each(["connection refused", "relay error", "lease expired"] as const)("a tap reports Relay unreachable when the read sees %s", async (failure) => {
   const { relay, peer, advance, owner } = await setup();
   await relay.tick();
