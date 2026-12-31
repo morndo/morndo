@@ -113,6 +113,17 @@ it("pages a lane with its own author and folded tool names, binding cursors to l
   expect((await get(g.who, path() + query)).status).toBe(400);
 });
 
+it("keeps the question tool input out of lane notes too", async () => {
+  const g = await grove();
+  g.add("", "assistant", { message: { content: [
+    { type: "tool_use", id: "tree-ask", name: "AskUserQuestion", input: { questions: [{ question: "Private tool argument." }] } },
+  ] } });
+  await g.observation.poll();
+  const view = await read(g.who);
+  expect(JSON.stringify(view)).not.toContain("Private tool argument.");
+  expect(view.messages).toMatchObject([{ notes: [{ text: "AskUserQuestion" }] }]);
+});
+
 it("only the owner can open a known window thread and the Manager has no lane alias", async () => {
   const { who, typed } = await grove();
   expect((await get(who, path())).status).toBe(200);
@@ -227,6 +238,8 @@ it("isolates two windows and a legacy Manager row and ages all three out", async
 it("pages and signals only opened lanes and drops the kept page after ten minutes", async () => {
   const g = await grove();
   const feed = await openFeed(g.who.hub, "/api/cockpit/feed", g.who.cookie);
+  const member = await makeFixtureMember(g.who.hub, "active");
+  const shared = await openFeed(g.who.hub, "/api/cockpit/feed", member.cookie);
   const tail = vi.spyOn(g.observation, "managerTail");
   const changes = () => frames(feed).filter(event => event.type === "thread.changed");
   try {
@@ -245,9 +258,10 @@ it("pages and signals only opened lanes and drops the kept page after ten minute
     await g.observation.poll();
     await new Promise(resolve => setTimeout(resolve, 50));
     expect(changes()).toHaveLength(2);
+    expect(frames(shared).filter(event => event.type === "thread.changed")).toEqual([]);
     expect(tail).toHaveBeenCalledTimes(1);
     await read(g.who);
     expect(tail.mock.results[1]?.value).toBeDefined();
     expect(await tail.mock.results[1]?.value).not.toBe(await tail.mock.results[0]?.value);
-  } finally { feed.ws.terminate(); }
+  } finally { feed.ws.terminate(); shared.ws.terminate(); }
 });
