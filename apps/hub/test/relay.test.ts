@@ -1573,12 +1573,41 @@ test("the question deadline expires a new tap, not a question already sent", asy
   advance(51);
   expect.soft(relay.view().talks[0]?.pending?.state, "an already-sent question stays approved past its sending deadline").toBe("approved");
 
-  addRecall(peer, "restart", now + 10801);
+  advance(31);
+  await relay.tick();
+  expect.soft(relay.view().talks[0]?.pending?.state, "an already-sent question stays approved past its sending deadline").toBe("approved");
+
+  addRecall(peer, "restart", now + 10832);
   await relay.tick();
   expect(relay.view().talks[0]?.pending).toMatchObject({ state: "dropped", reason: "expired" });
   const reply = await owner("tap", pageTap(relay), await hub.cookie());
   expect(reply.status).toBe(409);
   expect(await reply.json()).toEqual({ error: "question_expired" });
+});
+
+test.each([true, false])("the hub waits to learn Relay's receipt past the deadline (sent: %s)", async (accepted) => {
+  const { relay, peer, advance } = await setup();
+  await relay.tick();
+  advance(10750);
+  await relay.tick();
+  relay.submit(talk, free);
+  relay.tap(pageTap(relay));
+
+  if (accepted) {
+    const parsed = question(free, 1);
+    const number = ++peer.page.highest;
+    peer.page.rows.push({
+      ...row, row: number, mark: mark(number), time: now + 10750, recall: 0,
+      kind: "question", id: talk + "/question", from: "asker", body: parsed.body, hash: parsed.hash,
+    });
+  }
+  advance(51);
+  expect.soft(relay.view().talks[0]?.pending?.state, "the owner cannot know whether an approved send arrived yet").toBe("approved");
+  expect(relay.status(talk)).not.toHaveProperty("approval");
+  advance(30);
+  await relay.tick();
+  if (accepted) expect(relay.view().talks[0]?.pending).toMatchObject({ state: "approved", sent: true });
+  else expect(relay.view().talks[0]?.pending).toMatchObject({ state: "dropped", reason: "expired" });
 });
 
 test.each([false, true])("a tap under the old grant still times out after reading a recall (hub restart: %s)", async (restartHub) => {
