@@ -33,6 +33,40 @@ import Testing
         #expect(PhoneSession.greetingDuration(presentSignIn: true) == .milliseconds(900))
     }
 
+    @Test func theAppShowsOneLayerInFront() {
+        #expect(PhoneSession.front(restoring: true, hasWorkspace: false, greeting: false) == .cover)
+        #expect(PhoneSession.front(restoring: true, hasWorkspace: true, greeting: false) == .home)
+        #expect(PhoneSession.front(restoring: false, hasWorkspace: true, greeting: false) == .home)
+        #expect(PhoneSession.front(restoring: false, hasWorkspace: true, greeting: true) == .signIn)
+        #expect(PhoneSession.front(restoring: false, hasWorkspace: false, greeting: false) == .signIn)
+    }
+
+    #if DEBUG
+    @Test(.timeLimit(.minutes(1))) func aHubThatNeverAnswersLeavesNoBlankScreen() async throws {
+        let hub = try SilentHub()
+        defer { hub.close() }
+        let session = PhoneSession(arguments: ["--hub-url", "http://127.0.0.1:\(hub.port)"])
+        #expect(session.front == .cover)
+        await session.sceneChanged(.active)
+        let starting = Task { await session.start() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while session.workspace == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(session.workspace != nil)
+        #expect(session.front == .home)
+        #expect(!session.busy)
+
+        session.changeAddress()
+        #expect(session.workspace == nil)
+        #expect(session.front == .signIn)
+        #expect(!session.busy)
+
+        hub.close()
+        await starting.value
+    }
+    #endif
+
     @Test func theAddressHintIsReadableInItsField() {
         let (page, hint) = (Tokens.Color.bg, Tokens.Color.text2)
         func linear(_ channel: Double) -> Double {
@@ -856,5 +890,34 @@ enum PhoneHubFixtures {
              "artwork":{"src":"","glass":"","position":"","index":0,"total":0,"title":"","manner":"","alt":"","credit":""},
              "at":"2026-12-30T01:00:00Z","nextBriefAt":"2026-12-30T01:00:00Z","overnightSinceAt":"2026-12-30T01:00:00Z"}
             """.utf8)
+    }
+}
+
+/// A loopback listener that takes connections into its backlog and never answers one.
+private final class SilentHub {
+    let port: UInt16
+    private var descriptor: Int32
+
+    init() throws {
+        let listener = socket(AF_INET, SOCK_STREAM, 0)
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(listener, $0, length) == 0 && listen(listener, 32) == 0 && getsockname(listener, $0, &length) == 0
+            }
+        }
+        guard bound else { throw POSIXError(.EADDRNOTAVAIL) }
+        descriptor = listener
+        port = UInt16(bigEndian: address.sin_port)
+    }
+
+    func close() {
+        guard descriptor >= 0 else { return }
+        _ = Darwin.close(descriptor)
+        descriptor = -1
     }
 }
