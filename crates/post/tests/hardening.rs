@@ -446,3 +446,39 @@ fn an_unanswered_session_renews_when_its_retry_window_opens() {
     assert_eq!(*claims.lock().unwrap(), 2);
     assert_eq!(p.b.run(&["list"]).ok().lines().len(), 3);
 }
+
+#[test]
+fn a_deferred_sender_keeps_its_place_across_page_passes() {
+    let _test = isolate();
+    let p = pair();
+    let mut other_homes = Vec::new();
+    for name in ["sedge@lab", "robin@lab"] {
+        let home = Home::new();
+        p.mail.admit(&home, name, &p.proxy.url, false);
+        home.add(&p.b);
+        p.b.add(&home);
+        other_homes.push(home);
+    }
+    p.a.send("bob@lab", "first from alder");
+    for home in &other_homes {
+        for _ in 0..16 {
+            home.send("bob@lab", "another sender");
+        }
+    }
+    p.a.send("bob@lab", "second from alder");
+    let mut fail = true;
+    p.proxy.fail_requests(move |path, v| {
+        (path == "/key" && v["name"] == "alice@lab" && std::mem::take(&mut fail)).then_some(500)
+    });
+    p.b.run(&["list"]).ok();
+    p.b.run(&["list"]).ok();
+    p.b.run(&["list"]).ok();
+    let from_alder: Vec<_> = p.b.state()["letters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|letter| letter["from"] == "alice@lab")
+        .map(|letter| letter["text"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(from_alder, ["first from alder", "second from alder"]);
+}

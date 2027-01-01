@@ -681,12 +681,29 @@ fn receive(home: &Home, state: &mut State) -> Result<bool> {
                     }
                     Ok((Outcome::Refused(why), _)) => {
                         refused_note(state, &envelope.from, &why, &mut notes);
-                        rejected.push((envelope.n, envelope.from));
-                        continue;
+                        if !state
+                            .pending
+                            .get(&envelope.from)
+                            .is_some_and(|p| p.n == envelope.n)
+                        {
+                            rejected.push((envelope.n, envelope.from));
+                            continue;
+                        }
                     }
                     Err(e) if e.code == 70 => return Err(e),
                     Err(e) => {
                         eprintln!("note: a letter is still waiting: {e}");
+                        // A later pass may start at a different page. Keep the
+                        // earlier sealed envelope in front of this sender's queue.
+                        if envelope.shape_ok()
+                            && seal::message(&envelope).is_some()
+                            && !state.pending.contains_key(&envelope.from)
+                        {
+                            state
+                                .pending
+                                .insert(envelope.from.clone(), envelope.clone());
+                            home.save(state)?;
+                        }
                         blocked.insert(envelope.from);
                         continue;
                     }
