@@ -98,7 +98,7 @@
   .words > :global(p) { color: #c4c4c4; margin: 12px 0 0; text-wrap: pretty; }
   .words :global(.error) {
     align-self: flex-start;
-    background: rgb(17 17 17 / .86); color: #ffbf9d; padding: 6px 10px; border-radius: 10px;
+    background: rgb(17 17 17 / .86); color: #ffbf9d; padding: 6px 10px; border-radius: 10px; corner-shape: squircle;
   }
   .words :global(.error)::before {
     content: ""; display: inline-block; vertical-align: .1em; margin-right: 8px;
@@ -121,7 +121,7 @@
     content: ""; flex: 0 0 20px; height: 20px;
     background: center / contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' stroke='%23111' fill='none' stroke-width='1.7' stroke-linecap='round'%3E%3Ccircle cx='8' cy='9' r='4.2'/%3E%3Cpath d='M11.4 11.6 20 20m-3.2-3.2 2.4-2.4'/%3E%3C/svg%3E");
   }
-  .words :global(section) { max-width: 100%; padding: 14px; background: #111d; border-radius: 16px; }
+  .words :global(section) { max-width: 100%; padding: 14px; background: #111d; border-radius: 16px; corner-shape: squircle; }
   .words > :global(section) { margin-top: 20px; min-width: 0; }
   .hello { position: absolute; left: var(--inset); right: var(--inset); bottom: min(150px, 18vh); }
   [data-dawn=in] .words { opacity: 0; }
