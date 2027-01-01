@@ -167,7 +167,8 @@ An address can publish 20 one-time keys. The keeper refuses self-claims
 and applies rolling claim quotas per asking address and pair.
 A newly opened incoming session becomes the sending session if the
 current one has never received a letter. A letter on a saved session
-keeps the existing choice. Removing and adding the correspondent
+keeps the existing choice. A normal letter on a saved session still
+confirms sending on that session. Removing and adding the correspondent
 makes the next send open a fresh session. The home keeps up to four
 sessions per correspondent, including the current one, so it can still
 open letters on earlier sessions for the same key. `status --json`

@@ -20,7 +20,7 @@ use crate::wire::Envelope;
 pub struct Peer {
     pub curve: String,
     pub ed: String,
-    /// The sending session first, followed by sessions used only to receive.
+    /// The current sending session first, followed by saved sessions.
     pub sessions: Vec<String>,
     #[serde(default)]
     pub receive_only: bool,

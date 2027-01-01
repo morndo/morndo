@@ -76,10 +76,9 @@ fn both_write_first_at_the_same_moment() {
             home.state()["peers"][sender]["sessions"][0] == sending,
             "letters on the other saved session should leave the sending session in place"
         );
-        assert_eq!(
-            home.json(&["status"])["correspondents"][sender]["unanswered_since"],
-            unanswered,
-            "a letter on the other session does not answer the current one"
+        assert!(
+            home.json(&["status"])["correspondents"][sender]["unanswered_since"].is_null(),
+            "a normal letter on the earlier sending session confirms delivery"
         );
     }
 }
