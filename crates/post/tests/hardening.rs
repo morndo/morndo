@@ -336,10 +336,7 @@ fn an_unqualified_colliding_id_requires_a_sender() {
     );
 }
 
-#[test]
-fn removing_and_adding_a_line_recovers_from_a_stale_one_time_key() {
-    let _test = isolate();
-    let p = pair();
+fn send_on_stale_key(p: &Pair) {
     let c = Home::new();
     p.mail.admit(&c, "sedge@lab", &p.proxy.url, false);
     c.add(&p.b);
@@ -360,8 +357,35 @@ fn removing_and_adding_a_line_recovers_from_a_stale_one_time_key() {
         }
     });
     p.a.send("bob@lab", "one stale receipt");
-    assert!(p.b.read().is_empty());
+    let refused = p.b.run(&["read"]).ok();
+    assert!(refused.out.is_empty(), "{}", refused.all());
+    assert!(
+        refused.err.contains("it does not open"),
+        "{}",
+        refused.all()
+    );
     p.proxy.honest();
+}
+
+#[test]
+fn a_fresh_letter_from_the_correspondent_recovers_a_stale_session() {
+    let _test = isolate();
+    let p = pair();
+    send_on_stale_key(&p);
+    p.b.send("alice@lab", "a fresh session");
+    assert_eq!(p.a.json(&["read"])["letter"]["text"], "a fresh session");
+    p.a.send("bob@lab", "answer on the fresh session");
+    assert_eq!(
+        p.b.json(&["read"])["letter"]["text"],
+        "answer on the fresh session"
+    );
+}
+
+#[test]
+fn removing_and_adding_a_line_recovers_from_a_stale_one_time_key() {
+    let _test = isolate();
+    let p = pair();
+    send_on_stale_key(&p);
     p.a.run(&["remove", "bob@lab"]).ok();
     p.a.add(&p.b);
     p.a.send("bob@lab", "new session");
@@ -481,9 +505,21 @@ fn removing_and_adding_the_same_line_keeps_a_queued_reply_openable() {
     p.b.send("alice@lab", "queued reply");
     p.a.run(&["remove", "bob@lab"]).ok();
     p.a.add(&p.b);
-    p.a.send("bob@lab", "on a fresh session");
     assert!(p.a.read().contains("queued reply"));
+    p.a.send("bob@lab", "on a fresh session");
+    assert_eq!(
+        p.a.state()["peers"]["bob@lab"]["sessions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let sending = p.b.state()["peers"]["alice@lab"]["sessions"][0].clone();
     assert!(p.b.read().contains("on a fresh session"));
+    assert!(
+        p.b.state()["peers"]["alice@lab"]["sessions"][0] == sending,
+        "an answered sending session should stay active"
+    );
 
     p.a.run(&["remove", "bob@lab"]).ok();
     let replacement = Home::new();

@@ -140,10 +140,13 @@ page over a 1 Mbit/s line.
 The mailbox has 64 address slots, including addresses with retained replay records.
 An address can publish 20 one-time keys. The keeper refuses self-claims
 and applies rolling claim quotas per asking address and pair.
-A home keeps using its sending session until the correspondent is
-removed and added. It keeps up to four sessions per correspondent,
-including the current one, so it can still open letters on earlier
-sessions for the same key. `status --json` shows when the oldest
+A newly opened incoming session becomes the sending session if the
+current one has never received a letter. A letter on a saved session
+keeps the existing choice. Removing and adding the correspondent
+makes the next send open a fresh session. The home keeps up to four
+sessions per correspondent, including the current one, so it can still
+open letters on earlier sessions for the same key. `status --json`
+shows when the oldest
 unanswered send to each added correspondent was accepted by the
 mailbox. Taking in a letter from that correspondent clears the time.
 Ordinary daily request counts bound admitted work, and durable write

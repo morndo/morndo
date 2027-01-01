@@ -197,8 +197,12 @@ pub fn take_in(
 
     let mut account = None;
     let mut opened = None;
+    let mut sending_answered = false;
     for (i, sealed) in peer.sessions.iter().enumerate() {
         let mut session = home.session(sealed)?;
+        if i == 0 && !peer.receive_only {
+            sending_answered = session.has_received_message();
+        }
         if let OlmMessage::PreKey(m) = &message
             && m.session_id() != session.session_id()
         {
@@ -250,13 +254,13 @@ pub fn take_in(
         return no("it is older than what that sender already delivered");
     }
     let missing = inner.seq - peer.received - 1;
-    let at = if let Some(i) = at {
-        peer.sessions.remove(i);
-        i
+    let sealed = home.keep_session(&session);
+    if let Some(i) = at {
+        peer.sessions[i] = sealed;
     } else {
-        usize::from(!peer.receive_only && !peer.sessions.is_empty())
-    };
-    peer.sessions.insert(at, home.keep_session(&session));
+        // A fresh inbound session can answer a first send that never reached the peer.
+        peer.sessions.insert(usize::from(sending_answered), sealed);
+    }
     peer.sessions.truncate(SESSIONS_KEPT);
     peer.received = inner.seq;
     peer.unanswered = None;

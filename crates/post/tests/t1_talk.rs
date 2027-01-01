@@ -44,13 +44,35 @@ fn both_write_first_at_the_same_moment() {
             .unwrap();
     assert!(a.wait().unwrap().success());
     assert!(b.wait().unwrap().success());
-    assert!(p.a.read().contains("bob goes first"));
-    assert!(p.b.read().contains("alice goes first"));
-    for i in 0..3 {
+    let homes = [
+        (&p.a, "bob@lab", "bob goes first", "b"),
+        (&p.b, "alice@lab", "alice goes first", "a"),
+    ];
+    for (home, sender, first, _) in homes {
+        let original = home.state()["peers"][sender]["sessions"][0].clone();
+        assert_eq!(home.json(&["read"])["letter"]["text"], first);
+        assert!(
+            home.state()["peers"][sender]["sessions"][1] == original,
+            "the new incoming session should send after the simultaneous first letters"
+        );
+    }
+
+    for i in 1..=10 {
         p.a.send("bob@lab", &format!("a {i}"));
         p.b.send("alice@lab", &format!("b {i}"));
-        assert!(p.a.read().contains(&format!("b {i}")));
-        assert!(p.b.read().contains(&format!("a {i}")));
+    }
+    for (home, sender, _, prefix) in homes {
+        let sending = home.state()["peers"][sender]["sessions"][0].clone();
+        for i in 1..=10 {
+            let result = home.json(&["read"]);
+            assert_eq!(result["letter"]["from"], sender);
+            assert_eq!(result["letter"]["text"], format!("{prefix} {i}"));
+        }
+        assert!(home.json(&["read"])["letter"].is_null());
+        assert!(
+            home.state()["peers"][sender]["sessions"][0] == sending,
+            "letters on the other saved session should leave the sending session in place"
+        );
     }
 }
 

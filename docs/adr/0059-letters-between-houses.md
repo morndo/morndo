@@ -17,10 +17,11 @@ the join or explicitly refuses it. The keeper routes bounded pages of sealed env
 distributes signed one-time keys under per-address and per-pair
 limits. It reserves request capacity for admitted homes. An address
 already counted toward capacity can be allowed again. The homes use
-vodozemac's Olm sessions. A home keeps
-its sending session until the correspondent is removed and added.
-It keeps a bounded number of sessions for opening in-flight letters
-from the same key, and reports unanswered sends in its local status.
+vodozemac's Olm sessions. A newly opened incoming session can replace
+a sending session that has never received a letter. Removing and
+adding a correspondent makes the next send open a fresh session. A
+home keeps a bounded number of sessions for opening in-flight letters
+from the same key and reports unanswered sends in its local status.
 The mailbox and recipient each apply a rolling limit of 20 letters
 per sender in 24 hours. The home saves the first deferred envelope
 and its mailbox number before paging past it. It revisits skipped
