@@ -48,6 +48,14 @@ final class PhoneWorkspace {
     private var sendingAnswers: Set<Cockpit.DecisionId> = []
     private var writtenDrafts: [Cockpit.DecisionId: String] = [:]
 
+    // Decision ids include the hub version. Keep only the last unresolved
+    // command for each version, including when a lost reply reads back open.
+    private struct Attempt {
+        let command: Cockpit.Command
+        let key: String
+    }
+    private var attempts: [Cockpit.DecisionId: Attempt] = [:]
+
     private struct QuickAnswerFailure {
         let words: String
         let label: String
@@ -70,6 +78,14 @@ final class PhoneWorkspace {
         var model: DecisionModel
         var note: String
         var outcome: Outcome
+        var recent = true
+        var optionLabel: String?
+
+        func matches(_ detail: Cockpit.DecisionView) -> Bool {
+            guard detail.state == .answered, let optionLabel else { return false }
+            // answerNote hides written text, so only a distinct option can match.
+            return ["Sent", "Queued", "Delivery uncertain"].contains { detail.doneNote == "\($0): \(optionLabel)" }
+        }
 
         var display: Cockpit.BriefDecision {
             var display = row
@@ -96,8 +112,11 @@ final class PhoneWorkspace {
     var agentReceipts: [Cockpit.LaneId: String] {
         var receipts: [Cockpit.LaneId: String] = [:]
         for answer in quickAnswers.values {
-            guard let lane = answer.row.laneId, answer.outcome != .uncertain, answer.outcome != .takenBack,
-                  answer.display.state != .open else { continue }
+            guard answer.recent, let lane = answer.row.laneId else { continue }
+            switch answer.outcome {
+            case .answered, .confirmed: break
+            default: continue
+            }
             receipts[lane] = "Answered: \(answer.label)"
         }
         return receipts
@@ -299,7 +318,9 @@ final class PhoneWorkspace {
 
     private func refreshBrief() async {
         await brief.load()
-        followBrief()
+        if brief.readFailure == nil {
+            for id in quickAnswers.keys { quickAnswers[id]?.recent = false }
+        }
         let rows = brief.readFailure == nil ? brief.view?.decisions : nil
         let listed = rows.map { Set($0.map(\.id)) }
         let open = rows.map { Set($0.filter { $0.state == .open }.map(\.id)) }
@@ -339,6 +360,7 @@ final class PhoneWorkspace {
                 break
             }
         }
+        followBrief()
         if let rows {
             quickAnswerFailures = quickAnswerFailures.filter { id, failure in
                 if let answer = quickAnswers[id] {
@@ -363,6 +385,18 @@ final class PhoneWorkspace {
         decisionRows.first { $0.id == id } ?? knownRows[id]
     }
 
+    func recipient(for detail: Cockpit.DecisionView) -> String {
+        if let lane = detail.laneId ?? row(detail.id)?.laneId, let roster = sidebar.view {
+            let lanes = roster.groups.flatMap(\.lanes) + roster.managerLanes
+            if let name = lanes.first(where: { $0.id == lane })?.title, !name.isEmpty { return "To \(name)" }
+            if lane == roster.manager?.laneId { return "To the Manager" }
+        }
+        if let name = (detail.proposer ?? row(detail.id)?.proposer)?.name, !name.isEmpty {
+            return name == "Manager" ? "To the Manager" : "To \(name)"
+        }
+        return "To the agent that asked"
+    }
+
     func decision(_ id: Cockpit.DecisionId) -> DecisionModel {
         if let currentDecision, currentDecision.id == id { return currentDecision }
         let model = DecisionModel(hub: hub, id: id)
@@ -377,7 +411,7 @@ final class PhoneWorkspace {
     }
 
     func answerQuickly(_ id: Cockpit.DecisionId, shownLabel: String) async -> String? {
-        await send(id, shownLabel: shownLabel, words: nil) { model in
+        await send(id, shownLabel: shownLabel, words: nil, offeredChoice: nil) { model in
             guard let detail = model.view, Self.quickAnswerLabel(for: detail) == shownLabel else { return nil }
             let matching = model.options.filter { $0.label == shownLabel }
             if let option = matching.first(where: \.recommended) ?? matching.first { return .option(option.key) }
@@ -395,28 +429,33 @@ final class PhoneWorkspace {
         defer { sendingAnswers.remove(id) }
         let label = choice == .words ? text : shownLabel
         let topic = row(id)?.topicName
-        let problem = await send(id, shownLabel: label, words: choice == .words ? text : nil) { model in
+        let problem = await send(id, shownLabel: label, words: choice == .words ? text : nil, offeredChoice: choice) { model in
             let offered = PhoneChoices(model: model).rows
             return offered.contains { $0.choice == choice && (choice == .words || $0.label == shownLabel) }
                 ? choice : nil
         }
-        guard problem == nil else { return problem }
+        if let problem {
+            announce(problem)
+            return problem
+        }
         if choice == .words && words(for: id) == typed { write("", for: id) }
         questions.show(id)
         questions.answered(id)
         saved = PhoneSaved(id: id, topic: topic ?? "", words: label)
+        announce("Answer saved")
         return nil
     }
 
     private func send(_ id: Cockpit.DecisionId, shownLabel: String, words: String?,
-                      offered: (DecisionModel) -> PhoneAnswer?) async -> String? {
+                      offeredChoice: PhoneAnswer?, offered: (DecisionModel) -> PhoneAnswer?) async -> String? {
         let position = decisionRows.enumerated().first { $0.element.id == id }
         let visit = briefVisit
         let model = DecisionModel(hub: hub, id: id)
+        var optionLabel: String?
         func keep(_ outcome: QuickAnswer.Outcome, note: String) {
             if let position, visit == briefVisit {
                 quickAnswers[id] = QuickAnswer(row: position.element, index: position.offset, label: shownLabel,
-                                               model: model, note: note, outcome: outcome)
+                                               model: model, note: note, outcome: outcome, optionLabel: optionLabel)
                 if !answerOrder.contains(id) { answerOrder.append(id) }
             }
         }
@@ -454,30 +493,47 @@ final class PhoneWorkspace {
         }
         if visit == briefVisit, let prior = quickAnswers[id], prior.outcome == .uncertain, let detail = model.view {
             settleQuickAnswer(prior, from: model, detail: detail)
-            if detail.state != .open { return nil }
+            if detail.state != .open {
+                if case .confirmed = quickAnswers[id]?.outcome, prior.label == shownLabel,
+                   case .decisionChoose(let sent) = attempts[id]?.command, offeredChoice == .option(sent.option) {
+                    return nil
+                }
+                return Self.closedMessage(detail)
+            }
         }
         guard let choice = offered(model) else {
             let note = model.view?.state != .open ? model.view?.doneNote : nil
             return refuse(status: nil, words: note.flatMap { $0.isEmpty ? nil : $0 }
                           ?? "This answer changed. Open the brief to review it.")
         }
-        var refusal: String?
-        var kind: DecisionModel.FailureKind?
+        let command: Cockpit.Command
         switch choice {
         case .option(let key):
-            if let option = model.options.first(where: { $0.key == key }) { await model.choose(option) }
-        case .approve: await model.approve()
-        case .decline: await model.decline()
-        case .words:
-            // The command the Mac sends for an answer in the person's own words.
-            do {
-                try await hub.send(.decisionChange(.init(decisionId: id, text: words ?? "")))
-            } catch {
-                (refusal, kind) = Self.commandFailure(error)
+            command = .decisionChoose(.init(decisionId: id, option: key))
+            if shownLabel != "Written answer", model.options.count(where: { $0.label == shownLabel }) == 1 {
+                optionLabel = shownLabel
             }
-            await model.load()
+        case .approve:
+            if let detail = model.view, let word = DecisionModel.completionWord(for: detail) {
+                command = .decisionChange(.init(decisionId: id, text: word))
+            } else {
+                command = .decisionApprove(.init(decisionId: id))
+            }
+        case .decline: command = .decisionDecline(.init(decisionId: id))
+        case .words: command = .decisionChange(.init(decisionId: id, text: words ?? ""))
         }
-        if choice != .words { (refusal, kind) = (model.actionRefusal, model.commandFailureKind) }
+        let key = attempts[id].flatMap { $0.command == command ? $0.key : nil } ?? hub.actionKeys.fresh()
+        attempts[id] = Attempt(command: command, key: key)
+        var refusal: String?
+        var kind: DecisionModel.FailureKind?
+        do {
+            try await hub.send(command, key: key)
+            attempts[id] = nil
+        } catch {
+            (refusal, kind) = Self.commandFailure(error)
+            if kind != .uncertain { attempts[id] = nil }
+        }
+        await model.load()
         if let failure = refusal {
             switch kind {
             case .refused(let status): return refuse(status: status, words: failure)
@@ -490,7 +546,8 @@ final class PhoneWorkspace {
                 keep(.uncertain, note: failure)
                 if let detail, visit == briefVisit, let answer = quickAnswers[id] {
                     settleQuickAnswer(answer, from: model, detail: detail)
-                    if quickAnswers[id]?.outcome != .uncertain { return nil }
+                    if case .confirmed = quickAnswers[id]?.outcome { return nil }
+                    if detail.state != .open { return Self.closedMessage(detail) }
                 }
             default: break
             }
@@ -568,6 +625,11 @@ final class PhoneWorkspace {
         }
     }
 
+    static func closedMessage(_ detail: Cockpit.DecisionView) -> String {
+        if detail.state == .expired { return "This question expired." }
+        return detail.doneNote.isEmpty ? "Answered elsewhere." : "Answered elsewhere. \(detail.doneNote)"
+    }
+
     private func settleQuickAnswer(_ answer: QuickAnswer, from model: DecisionModel, detail: Cockpit.DecisionView) {
         let id = answer.row.id
         var settled = answer
@@ -575,7 +637,7 @@ final class PhoneWorkspace {
         switch detail.state {
         case .open: quickAnswers[id] = nil
         case .answered, .approved, .declined:
-            settled.outcome = .confirmed(detail.state)
+            settled.outcome = answer.matches(detail) ? .confirmed(detail.state) : .refused(detail.state)
             settled.note = detail.doneNote
             quickAnswers[id] = settled
         case .expired:

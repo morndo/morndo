@@ -443,16 +443,15 @@ private struct PhoneQuestionList: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     @ViewBuilder private var oneAtATime: some View {
-        if workspace.questions.position > 0 {
-            Button { workspace.questions.closeList() } label: {
-                PhoneActionButton(title: "One at a time", tone: .ink, arrow: true)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("one-at-a-time")
-            .padding(.horizontal, 22)
-            .padding(.vertical, 12)
-            .background(PhoneColor.background)
+        Button { workspace.questions.closeList() } label: {
+            PhoneActionButton(title: workspace.questions.current == nil ? "All done" : "One at a time",
+                              tone: .ink, arrow: true)
         }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("one-at-a-time")
+        .padding(.horizontal, 22)
+        .padding(.vertical, 12)
+        .background(PhoneColor.background)
     }
 
     var body: some View {

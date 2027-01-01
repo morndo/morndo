@@ -81,7 +81,9 @@ struct PhoneDecision: View {
                     }
                 }
                 if workspace.questions.contains(id) { PhoneSegments(path: workspace.questions).padding(.top, 4).padding(.bottom, 8) }
-                if let model, let view = model.view {
+                if let closedMessage {
+                    closedQuestion(closedMessage)
+                } else if let model, let view = model.view {
                     let choices = PhoneChoices(model: model)
                     if step == .writing && !large {
                         writingPage(model, view)
@@ -127,17 +129,71 @@ struct PhoneDecision: View {
         .foregroundStyle(PhoneColor.text)
     }
 
+    private var closedMessage: String? {
+        if model?.readFailureKind == .refused(status: 404) { return "This question is no longer available." }
+        guard let view = model?.view else { return nil }
+        switch view.state {
+        case .expired: return "This question expired."
+        case .answered, .approved, .declined:
+            guard !workspace.answers.contains(where: { $0.id == id }) else { return nil }
+            return PhoneWorkspace.closedMessage(view)
+        default: return nil
+        }
+    }
+
+    private func closedQuestion(_ message: String) -> some View {
+        VStack(spacing: 16) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if let title = workspace.row(id)?.title {
+                        Text(title).phoneSerif(28).phoneWrap()
+                    }
+                    Text(message).phoneSans(17).phoneWrap()
+                    let draft = workspace.words(for: id)
+                    if !draft.isEmpty {
+                        Text(verbatim: draft).phoneSans(18).phoneWrap()
+                            .textSelection(.enabled)
+                        Button {
+                            UIPasteboard.general.string = draft
+                        } label: {
+                            PhoneActionButton(title: "Copy my answer", tone: .quiet)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 22)
+            }
+            Button {
+                if workspace.questions.contains(id) {
+                    workspace.questions.show(id)
+                    workspace.questions.answered(id)
+                    workspace.questions.advance()
+                }
+                dismiss()
+            } label: {
+                PhoneActionButton(title: "Next", arrow: true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("next-question")
+        }
+        .padding(.horizontal, 22)
+        .padding(.bottom, 12)
+    }
+
     private var backWord: String {
-        switch step {
+        if closedMessage != nil { return origin }
+        return switch step {
         case .reading: origin
         case .choosing: "Read"
         case .writing: model.map { PhoneChoices(model: $0).writesOnly } == true ? "Read" : "Choices"
         }
     }
 
-    private var popsBySwipe: Bool { step == .reading || workspace.saved?.id == id }
+    private var popsBySwipe: Bool { step == .reading || closedMessage != nil || workspace.saved?.id == id }
 
     private func goBack() {
+        if closedMessage != nil { dismiss(); return }
         switch step {
         case .reading: dismiss()
         case .choosing: step = .reading
@@ -457,7 +513,7 @@ struct PhoneDecision: View {
             pageName("Answer in my own words").padding(.bottom, -8)
             TextEditor(text: draft)
                 .focused($writing)
-                .accessibilityLabel("Your answer")
+                .accessibilityLabel("Your answer. \(workspace.recipient(for: view))")
                 .accessibilityIdentifier("decision-draft")
                 .phoneSans(18)
                 .scrollContentBackground(.hidden)
@@ -475,7 +531,7 @@ struct PhoneDecision: View {
                 .disabled(sending)
             // Still p4 names no recipient; a question with no options to choose from says where the words go.
             if PhoneChoices(model: model).writesOnly {
-                Text("To \(view.proposer?.name ?? "the Manager")").phoneSans(14)
+                Text(workspace.recipient(for: view)).phoneSans(14)
                     .foregroundStyle(PhoneColor.muted).phoneWrap()
             }
             if let warning = workspace.draftWarning {
@@ -673,7 +729,7 @@ private struct PhoneConfirmation: View {
         .onAppear {
             if clock == nil { clock = PhoneSavedClock(voiceOver: voiceOver, reduceMotion: reduceMotion) }
         }
-        .onChange(of: voiceOver) { if voiceOver { clock?.stop() } }
+        .onChange(of: voiceOver || reduceMotion) { if voiceOver || reduceMotion { clock?.stop() } }
         .task(id: clock?.runs) {
             guard clock?.runs == true, held == nil else { return }
             try? await Task.sleep(for: .seconds(PhoneSavedClock.seconds(showing: saved.words)))
