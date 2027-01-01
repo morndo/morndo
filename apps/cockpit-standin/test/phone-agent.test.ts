@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import type { LaneView, SidebarView, ThreadView } from "@morndo/cockpit-api";
+import type { DecisionView, LaneView, SidebarView, ThreadView } from "@morndo/cockpit-api";
 import { expect, it } from "vitest";
 
 const script = fileURLToPath(new URL("../../ios/scripts/standin.mjs", import.meta.url));
@@ -39,11 +39,11 @@ it("accepts a written answer to a design question with options and reopens it on
     const read = async () => {
       const response = await fetch(root + "/decisions/d1");
       expect(response.status).toBe(200);
-      return response.json();
+      return await response.json() as DecisionView;
     };
     const question = await read();
     expect(question.state).toBe("open");
-    expect(question.options.length).toBeGreaterThan(0);
+    expect(question.options?.length).toBeGreaterThan(0);
     const change = { type: "decision.change", decisionId: question.id, text: "Try the blue page" };
     expect((await act(root, "phone-write", change)).status).toBe(200);
     expect(await read()).toMatchObject({ state: "answered", doneNote: "Sent: Written answer", canUndo: true });
