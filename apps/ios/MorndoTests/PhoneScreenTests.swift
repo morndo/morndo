@@ -119,6 +119,30 @@ private final class PhoneTestBundle: NSObject {}
         #expect(host.sizeThatFits(in: CGSize(width: 350, height: 2000)).width <= 350)
     }
 
+    @Test func anOptionsTableIsGroupedByOptionAndAnotherIsUntouched() {
+        let options = PhoneDecisionMarkdown(source: """
+            | Factor | Keep | Trial · recommended |
+            | --- | --- | --- |
+            | Setup | Cards | Slips |
+            | Stock | Paper | Gloss |
+
+            A note under the table.
+            """)
+        #expect(options.optionGroups == [
+            .init(name: "Keep", suggested: false, facts: [.init(name: "Setup", value: "Cards"),
+                                                          .init(name: "Stock", value: "Paper")]),
+            .init(name: "Trial", suggested: true, facts: [.init(name: "Setup", value: "Slips"),
+                                                          .init(name: "Stock", value: "Gloss")]),
+        ])
+        #expect(options.plainText.contains("A note under the table."))
+        let other = PhoneDecisionMarkdown(source: """
+            | Day | Room |
+            | --- | --- |
+            | Monday | Loft |
+            """)
+        #expect(other.optionGroups.isEmpty)
+    }
+
     @Test func markdownRecognizesNestedListsQuotesAndLiteralCode() {
         let note = PhoneDecisionMarkdown(source: """
             ## Plan
