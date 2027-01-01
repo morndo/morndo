@@ -286,6 +286,13 @@ final class DecisionJourneyTests: XCTestCase {
         let app = launch("MORNDO_IOS_PLAIN", "http://127.0.0.1:44272")
         let agents = tab("Agents", in: app)
         XCTAssertTrue(agents.waitForExistence(timeout: 20))
+        // The filed question has a deadline so it starts first.
+        let count = app.buttons["question-count"]
+        XCTAssertTrue(count.waitForExistence(timeout: 10))
+        let filed = count.label
+        XCTAssertEqual(filed, "1 of 4")
+        app.buttons["later"].tap()
+        XCTAssertNotEqual(count.label, filed)
         agents.tap()
         let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "agent-row-"))
             .matching(NSPredicate(format: "label CONTAINS %@", "Labels")).firstMatch
@@ -294,11 +301,17 @@ final class DecisionJourneyTests: XCTestCase {
         let read = app.buttons["agent-open-decision"]
         XCTAssertTrue(read.waitForExistence(timeout: 10))
         read.tap()
-        let count = app.buttons["question-count"]
         XCTAssertTrue(count.waitForExistence(timeout: 10))
+        XCTAssertEqual(count.label, filed)
         count.tap()
-        XCTAssertTrue(app.buttons["one-at-a-time"].waitForExistence(timeout: 5))
+        let back = app.buttons["one-at-a-time"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
         XCTAssertTrue(tab("Brief", in: app).isSelected)
+        back.tap()
+        XCTAssertTrue(count.waitForExistence(timeout: 5))
+        XCTAssertEqual(count.label, filed)
+        let cover = app.descendants(matching: .any)["cover-title"]
+        XCTAssertTrue(cover.label.localizedCaseInsensitiveContains("workshop labels"), cover.label)
         agents.tap()
         XCTAssertTrue(read.waitForExistence(timeout: 5))
     }
@@ -481,6 +494,9 @@ final class DecisionJourneyTests: XCTestCase {
         app.buttons["open-decision"].tap()
         XCTAssertTrue(app.buttons["next-question"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["This question expired."].exists)
+        XCTAssertFalse(app.buttons["question-count"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Question 0 of")).firstMatch.exists)
     }
 
     @MainActor func testReturnFromWaitingToAllDone() {

@@ -200,6 +200,99 @@ import UIKit
         #expect(app.answers.isEmpty)
     }
 
+    // answerNote in cockpit-views/decisions.ts names the option or the
+    // kind of answer. The hub never puts a written draft in the note.
+    private enum Submission: String, CaseIterable {
+        case ship = "Ship the sample"
+        case hold = "Hold the sample"
+        case written = "Written answer"
+
+        var choice: PhoneAnswer {
+            switch self {
+            case .ship: .option("ship")
+            case .hold: .option("hold")
+            case .written: .words
+            }
+        }
+
+        var words: String { self == .written ? "Choose the green cover" : rawValue }
+        var command: String { self == .written ? "decision.change" : "decision.choose" }
+
+        @MainActor func send(to app: PhoneWorkspace) async -> String? {
+            if self == .written { app.write(words, for: "sample") }
+            return await app.answer("sample", choice, shownLabel: words)
+        }
+    }
+
+    private func receiptHub() async -> TestHub {
+        let hub = TestHub(holdFirstChoice: false)
+        await hub.offer(options: #"[{"key":"ship","label":"Ship the sample","recommended":true},"#
+            + #"{"key":"hold","label":"Hold the sample","recommended":false}]"#)
+        return hub
+    }
+
+    @Test(arguments: Submission.allCases, ["Ship the sample", "Hold the sample", "Written answer", ""])
+    private func aReceiptMustNameTheSubmittedAnswer(own: Submission, reported: String) async throws {
+        let hub = await receiptHub()
+        let app = await opened(hub)
+        defer { app.pause() }
+        await hub.loseNextReceiptRead()
+        let problem = await own.send(to: app)
+        try #require(problem != nil)
+        #expect(app.saved == nil)
+        let note = reported.isEmpty ? "" : "Sent: \(reported)"
+        await hub.resolveAnswer(true, note: note)
+        await app.refresh()
+        let ours = own.rawValue == reported
+        #expect(app.answers.map(\.words) == (ours ? [own.words] : []))
+        #expect(app.decisionRows.first?.doneNote == note)
+        #expect(app.canTakeBack("sample") == ours)
+        #expect(app.canUndoQuickAnswer("sample") == ours)
+        _ = await app.takeBack("sample")
+        #expect(await hub.commands == (ours ? [own.command, "decision.undo"] : [own.command]))
+    }
+
+    @Test(arguments: Submission.allCases, ["Ship the sample", "Hold the sample", "Written answer", ""])
+    private func takeBackChecksTheFreshNoteBeforeActing(own: Submission, reported: String) async throws {
+        let hub = await receiptHub()
+        let app = await opened(hub)
+        defer { app.pause() }
+        await hub.setReceipt("Sent: \(own.rawValue)")
+        try #require(await own.send(to: app) == nil)
+        try #require(app.canTakeBack("sample"))
+        await hub.setReceipt(reported.isEmpty ? "" : "Sent: \(reported)")
+        _ = await app.takeBack("sample")
+        let ours = own.rawValue == reported
+        #expect(await hub.commands == (ours ? [own.command, "decision.undo"] : [own.command]))
+        #expect(app.answers.isEmpty)
+    }
+
+    @Test(arguments: Submission.allCases, ["Queued", "Delivery uncertain", "Sent"])
+    private func deliveryChangesKeepTheOriginalWordsAndUndo(own: Submission, delivery: String) async throws {
+        let hub = await receiptHub()
+        let app = await opened(hub)
+        defer { app.pause() }
+        await hub.setReceipt("Queued: \(own.rawValue)")
+        try #require(await own.send(to: app) == nil)
+        app.finishSaved()
+        let note = "\(delivery): \(own.rawValue)"
+        await hub.setReceipt(note)
+        await app.refresh()
+        #expect(app.answers.map(\.words) == [own.words])
+        #expect(app.decisionRows.first?.doneNote == note)
+        #expect(app.canTakeBack("sample"))
+        await hub.setUndoRight(false)
+        await app.refresh()
+        #expect(!app.canTakeBack("sample"))
+        await hub.setUndoRight(true)
+        await hub.setReceipt("Sent: \(own.rawValue)")
+        await app.refresh()
+        #expect(app.answers.first?.words == own.words)
+        #expect(app.canTakeBack("sample"))
+        _ = await app.takeBack("sample")
+        #expect(await hub.commands == [own.command, "decision.undo"])
+    }
+
     @Test func aLostReplyAndTakeBackEndTheFirstAttempt() async throws {
         let hub = TestHub(holdFirstChoice: false)
         await hub.setReceipt("Sent: Ship the sample")
