@@ -1144,7 +1144,7 @@ it("logs a collision with a filed id only once across polls and settlement", asy
   } finally { warn.mockRestore(); }
 });
 
-it("keeps the owner's brief answer when settlement cancels its Manager delivery", async () => {
+it.each(["settlement", "take-back"])("retries the owner's queued brief answer after %s", async outcome => {
   const { started } = await start({ items: [], firstHistory: [] });
   const queued = (id: string) => ({
     id, node: "sample-node", target: { lane: "manager" }, state: "queued" as const, queuedAt: NOW, notAfter: DUE,
@@ -1168,13 +1168,23 @@ it("keeps the owner's brief answer when settlement cancels its Manager delivery"
   if (filed.ok !== "filed") throw new Error("sample brief was refused");
   const owner = started.access.authenticate(await started.cookie(), false);
   expect(owner).not.toBeNull();
-  const result = await escalations.answer(owner!, filed.id, { kind: "option", key: "b" }, "sample-queued-tap");
+  const seen = escalations.board().items.find(item => item.id === filed.id)!.version;
+  const answer = () => escalations.answer(owner!, filed.id, { kind: "option", key: "b" }, "sample-queued-tap", seen);
+  const result = await answer();
   expect(result.ok).toBe(true);
   expect(queue.answersTo(filed.id)[0]?.state).toBe("queued");
+  if (outcome === "take-back") {
+    expect((await escalations.takeBack(owner!, filed.id, "sample-undo")).ok).toBe(true);
+    expect(await answer()).toMatchObject({ ok: false, problem: "not_delivered", item: { status: "open", decision: null } });
+    return;
+  }
   expect(briefs.settle(manager, filed.id, null).ok).toBe(true);
   await expect.poll(() => queue.answersTo(filed.id)[0]?.state).toBe("given_up");
   expect(started.store.decision(filed.id)?.delivery).toBeUndefined();
   expect(briefs.show(manager, filed.id)).toMatchObject({
     ok: true, request: { status: "settled", answer: { byOwner: true, version: 1, key: "b", label: "Extend the triage script" } },
+  });
+  expect(await answer()).toMatchObject({
+    ok: true, item: { status: "settled", briefVersion: 1, decision: { choice: { key: "b", label: "Extend the triage script" } } },
   });
 });
