@@ -26,7 +26,8 @@
   let hub: HubCheck | null = null;
   let checkingPasskey = $state(false);
   let entering = $state(false);
-  let linking = $state(false);
+  // null until first opened. Closing only hides the part: a request that waits for approval goes on.
+  let linking = $state<boolean | null>(null);
   let busy = $state(false);
   let error = $state<string | null>(null);
   // Desktop (the Slack-style client) from 900px; narrower screens get the phone: Chats, Today, Status, Board and Home.
@@ -110,7 +111,7 @@
       const me = await api.get<Me>("/api/me");
       if (!readPin() && hub) writePin({ fingerprint: hub.fingerprint, device: me.endpoint.name, pairedAt: Date.now() });
       view = signedIn(me);
-      linking = false;
+      linking = null;
     } catch (e) {
       error = explain(e);
     } finally {
@@ -176,16 +177,18 @@
         {#if browserSupportsWebAuthn()}
           <div class="actions">
             <button class="btn passkey" onclick={unlock} disabled={busy}>{busy ? "Waiting for your passkey…" : "Unlock with passkey"}</button>
-            <button class="btn quiet" aria-expanded={linking} onclick={() => (linking = !linking)}>Link a new device</button>
+            <button class="btn quiet" aria-expanded={linking === true} onclick={() => (linking = !linking)}>Link a new device</button>
           </div>
         {:else}
           <p class="error">This browser can't use passkeys, so it can't unlock Morndo.</p>
         {/if}
-        {#if linking || !browserSupportsWebAuthn()}
-          {#if !view.paired}
-            <p>New device? Link it from a device that is signed in, or run <code>morndo pair</code> on your computer and scan its QR code.</p>
-          {/if}
-          {#if browserSupportsWebAuthn()}<LinkRequest />{/if}
+        {#if linking !== null || !browserSupportsWebAuthn()}
+          <div class="linking" hidden={browserSupportsWebAuthn() && !linking}>
+            {#if !view.paired}
+              <p>New device? Link it from a device that is signed in, or run <code>morndo pair</code> on your computer and scan its QR code.</p>
+            {/if}
+            {#if browserSupportsWebAuthn()}<LinkRequest />{/if}
+          </div>
         {/if}
       {/if}
     {/if}

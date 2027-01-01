@@ -56,7 +56,10 @@
     padding: max(44px, env(safe-area-inset-top)) var(--inset) max(44px, env(safe-area-inset-bottom));
     background: #111; color: white; font: 1rem/1.5 "Schibsted Grotesk", sans-serif;
     overflow-wrap: anywhere; -webkit-font-smoothing: antialiased;
-    --fg: white; --muted: #c4c4c4; --danger-text: #ffbf9d; --surface: #222; --fill: #333;
+    /* The scene is dark whatever the system says, so what sits in it takes dark colours. */
+    color-scheme: dark;
+    --fg: white; --muted: #c4c4c4; --danger: #f46974; --danger-text: #ffbf9d; --surface: #222; --fill: #333;
+    --line: #2c2f36; --edge: #979ba4;
   }
   .scene {
     position: absolute; z-index: -1; overflow: hidden; inset: 0 0 auto;
@@ -95,7 +98,7 @@
     letter-spacing: -.6px; text-wrap: balance;
   }
   .question :global(h1) { font-size: 2.25rem; line-height: 1.12; }
-  .words > :global(p) { color: #c4c4c4; margin: 12px 0 0; text-wrap: pretty; }
+  .words > :global(p), .words > :global(.linking > p) { color: #c4c4c4; margin: 12px 0 0; text-wrap: pretty; }
   .words :global(.error) {
     align-self: flex-start;
     background: rgb(17 17 17 / .86); color: #ffbf9d; padding: 6px 10px; border-radius: 10px; corner-shape: squircle;
@@ -108,21 +111,27 @@
   .words :global(.btn) {
     max-width: 100%; overflow-wrap: anywhere;
     display: flex; justify-content: center; align-items: center; gap: 10px; cursor: pointer;
-    min-height: 54px; padding: 8px 14px; border: 0; border-radius: 27px;
-    background: #f5f5f5; color: #111; font: 600 1.0625rem/1.25 "Schibsted Grotesk", sans-serif;
+    min-height: 54px; padding: 8px 14px; border-radius: 27px;
+    font: 600 1.0625rem/1.25 "Schibsted Grotesk", sans-serif;
     text-align: center; text-decoration: none;
   }
+  .words :global(.btn:not(.danger)) { border: 0; background: #f5f5f5; color: #111; }
+  /* A dangerous button must not pass for the primary one: no ground, danger text and edge. */
+  .words :global(.btn.danger) { background: transparent; color: var(--danger-text); border: 1px solid var(--danger); }
   .words :global(.btn.quiet) { background: transparent; color: #c4c4c4; font-weight: 500; min-height: 46px; }
-  .words :global(.btn:hover:enabled) { background: white; }
+  .words :global(.btn:not(.danger):hover:enabled) { background: white; }
   .words :global(.btn.quiet:hover:enabled) { background: #ffffff19; color: white; }
-  .words :global(.btn:focus-visible) { outline: 3px solid #f2dc8a; outline-offset: 3px; }
+  /* Inside a box a quiet button is one control among others, and its edge is what says it is one. */
+  .words :global(section .btn.quiet) { border: 1px solid var(--edge); }
+  .words :global(:focus-visible) { outline: 3px solid #f2dc8a; outline-offset: 3px; }
   .words :global(.btn:disabled) { cursor: default; opacity: .8; }
+  .words :global(.btn.quiet:disabled) { opacity: .55; }
   .words :global(.passkey)::before {
     content: ""; flex: 0 0 20px; height: 20px;
     background: center / contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' stroke='%23111' fill='none' stroke-width='1.7' stroke-linecap='round'%3E%3Ccircle cx='8' cy='9' r='4.2'/%3E%3Cpath d='M11.4 11.6 20 20m-3.2-3.2 2.4-2.4'/%3E%3C/svg%3E");
   }
   .words :global(section) { max-width: 100%; padding: 14px; background: #111d; border-radius: 16px; corner-shape: squircle; }
-  .words > :global(section) { margin-top: 20px; min-width: 0; }
+  .words > :global(section), .words > :global(.linking > section) { margin-top: 20px; min-width: 0; }
   .hello { position: absolute; left: var(--inset); right: var(--inset); bottom: min(150px, 18vh); }
   [data-dawn=in] .words { opacity: 0; }
   [data-dawn=in] img { filter: brightness(1.25) saturate(1.1) hue-rotate(-6deg); }
