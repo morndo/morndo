@@ -14,9 +14,13 @@ const fakeLine = receiver + "#" + "2".repeat(26);
 const trace: [number, ...string[]][] = [
   [0, "status", "--json"], [0, "list", "--json"], [0, "history", "--json"],
   [0, "history", "--json", "--limit", "2"], [0, "history", "--json", "--limit", "2", "--after", "$cursor"],
+  [65, "history", "--json", "--limit", "129"],
+  [65, "history", "--json", "--limit", "2", "--after", "1/larch@fern/not-an-id"],
   [0, "stop"], [0, "status", "--json"], [0, "history", "--json"], [70, "list", "--json"],
   [70, "read", "--json", "--", "$reference"], [0, "start"],
   [65, "read", "sample-invalid-reference", "--json"], [66, "read", "0".repeat(16), "--json"],
+  [65, "read", "--json", "--", "-larch@fern/" + "a".repeat(16)],
+  [65, "read", "--json", "--", "larch@-fern/" + "a".repeat(16)],
   [0, "read", "--json", "--", "$reference"], [0, "read", "--json", "--", "$reference"], [0, "list", "--json"],
   [0, "read", "--json"], [0, "drafts", "--json"], [68, "release", "--json", "--", "$draft", "$wrong"],
   [0, "release", "--json", "--", "$draft", "$digest"], [0, "release", "--json", "--", "$draft", "$digest"],
@@ -76,7 +80,7 @@ async function sample(run: Program, names: Variables) {
     assert.equal(code, expected, `post ${args[0]} at step ${index + 1}`);
     const value = args.includes("--json") && code === 0 ? JSON.parse(stdout) : null;
     if (args[0] === "read" && value?.letter) opened = true;
-    if (args[0] === "history" && !opened) {
+    if (args[0] === "history" && value && !opened) {
       const row = value.letters.find((l: { id: string }) => l.id === names.$incoming);
       if (row) {
         assert.equal(row.about, null);

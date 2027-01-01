@@ -21,6 +21,9 @@ function fail(code: number): never {
   process.exit(code);
 }
 const out = (value: unknown) => process.stdout.write(JSON.stringify(value) + "\n");
+const validId = (id: string) => /^[a-fA-F0-9]{16}$/.test(id);
+const validAddress = (address: string) =>
+  address.length <= 64 && /^[a-z0-9][a-z0-9._-]*@[a-z0-9][a-z0-9._-]*$/.test(address);
 const incoming = state.letters.filter(l => l.direction === "incoming");
 const waiting = incoming.filter(l => l.state === "new" || l.state === "opening");
 const positional = args.filter(arg => arg !== "--json" && arg !== "--");
@@ -53,9 +56,9 @@ switch (command) {
     const cmp = (a: Pick<Row, "time" | "from" | "id">, b: Pick<Row, "time" | "from" | "id">) =>
       b.time - a.time || order(a.from, b.from) || order(a.id, b.id);
     let sorted = limit === undefined ? state.letters : [...state.letters].sort(cmp);
-    if (cursor) {
-      const [time, from, id] = cursor.split("/");
-      if (!from || !id || !Number.isSafeInteger(Number(time))) fail(65);
+    if (cursor !== undefined) {
+      const [time, from, id, ...extra] = cursor.split("/");
+      if (!time || !/^\d+$/.test(time) || !from || Buffer.byteLength(from) > 64 || !id || !validId(id) || extra.length) fail(65);
       sorted = sorted.filter(row => cmp(row, { time: Number(time), from, id }) > 0);
     }
     const rows = limit === undefined ? sorted : sorted.slice(0, limit);
@@ -77,7 +80,8 @@ switch (command) {
     const ref = positional[0];
     let found: Row | undefined;
     if (ref !== undefined) {
-      if (!/^(?:[a-z0-9._-]+@[a-z0-9._-]+\/)?[a-f0-9]{16}$/i.test(ref)) fail(65);
+      const slash = ref.indexOf("/");
+      if (slash < 0 ? !validId(ref) : !validAddress(ref.slice(0, slash)) || !validId(ref.slice(slash + 1))) fail(65);
       const matches = incoming.filter(l => ref === l.id || ref === l.from + "/" + l.id);
       if (matches.length > 1) fail(65);
       found = matches[0];
