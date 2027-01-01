@@ -324,11 +324,11 @@ describe("a Decision the record can no longer attribute", () => {
     });
     s.poll();
     expect(await s.answer(auth("ep2"), "ny-7", { kind: "option", key: "ship" }, "r1")).toMatchObject({ ok: true });   // v1: answered, its row done
-    manager.push({ id: "m2", at: ++now, author: { kind: "agent", name: "manager" }, kind: "text",
+    manager.push({ id: "m2", at: T0, author: { kind: "agent", name: "manager" }, kind: "text",
       text: "The demo release is ready again, with the fix.\n\n[buttons ny-7] ship=Ship it | hold=Hold for a day" });
     s.poll();                                                                                                          // asked again: open, a new version
     expect(s.board().items.find(i => i.id === "ny-7")?.status).toBe("open");
-    manager.push({ id: "m-tap", at: ++now, author: { kind: "principal", name: "You" }, kind: "text", text: "[tap ny-7] ship (Ship it)" });
+    manager.push({ id: "m-tap", at: T0, author: { kind: "principal", name: "You" }, kind: "text", text: "[tap ny-7] ship (Ship it)" });
     s.poll();
     expect(s.board().items.find(i => i.id === "ny-7")?.status).toBe("answered");
     expect(s.seenBy(endpointId("ep2")).items.find(i => i.id === "ny-7")?.decision?.via).toBe("elsewhere");

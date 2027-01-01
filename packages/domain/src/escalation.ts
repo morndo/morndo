@@ -293,7 +293,7 @@ export class Escalations {
     } else {
       e = known;
       const newer = askedAfter(s.ask, e.askedAt, e.briefVersion)
-        && (!e.decision || askedAfter(s.ask, e.decision.at, e.decision.briefVersion));
+        && (e.decision?.briefVersion === undefined || askedAfter(s.ask, e.decision.at, e.decision.briefVersion));
       // E1: asked again (a newer message for the same id, or a hub-tracked brief restated as the next version, DB9) is
       // the same Escalation with the newest wording and options.
       // An answer given before the new ask doesn't answer it (the asker asked again on purpose).
