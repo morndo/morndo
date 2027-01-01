@@ -17,7 +17,16 @@ fn drain(h: &Home) -> Vec<String> {
         if r.code != Some(0) || !r.out.contains("from: ") {
             return texts;
         }
-        texts.push(r.out.split_once("\n\n").unwrap().1.trim_end().to_owned());
+        texts.push(
+            r.out
+                .split_once("\n\n")
+                .unwrap()
+                .1
+                .lines()
+                .map(|line| line.strip_prefix("> ").unwrap())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
         assert!(texts.len() < 20);
     }
 }

@@ -1,0 +1,448 @@
+mod common;
+use common::*;
+
+use serde_json::{Value, json};
+use std::io::Write;
+use std::net::TcpStream;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+const DAY: u64 = 86_400;
+const NOW: u64 = 2_000_000_000;
+
+fn isolate() -> MutexGuard<'static, ()> {
+    static IO: Mutex<()> = Mutex::new(());
+    IO.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn drafts() -> Pair {
+    let (mail, proxy) = Proxy::start();
+    let (a, b) = (Home::new(), Home::new());
+    mail.admit(&a, "alice@lab", &proxy.url, true);
+    mail.admit(&b, "bob@lab", &proxy.url, false);
+    a.add(&b);
+    b.add(&a);
+    Pair { a, b, mail, proxy }
+}
+
+fn draft(home: &Home, rest: &[&str]) -> Value {
+    let mut args = vec!["send", "bob@lab", "garden note", "--json"];
+    args.extend(rest);
+    serde_json::from_str(&home.run(&args).ok().out).unwrap()
+}
+
+fn release(home: &Home, d: &Value) -> Ran {
+    home.run(&[
+        "release",
+        d["id"].as_str().unwrap(),
+        d["digest"].as_str().unwrap(),
+    ])
+}
+
+fn api(url: &str, path: &str, v: Value) -> (u16, Value) {
+    let (code, body) = post(&format!("{url}{path}"), &serde_json::to_vec(&v).unwrap());
+    (code, serde_json::from_slice(&body).unwrap())
+}
+
+fn fetch(mail: &Mailbox, home: &Home) -> Value {
+    api(
+        &mail.url,
+        "/fetch",
+        json!({
+            "name": home.state()["name"], "token": home.state()["token"], "wait_ms": 0
+        }),
+    )
+    .1
+}
+
+#[test]
+fn draft_outlives_the_letter_it_replies_to() {
+    let _test = isolate();
+    let p = drafts();
+    p.a.clock(NOW);
+    p.b.send("alice@lab", "original");
+    let opened = p.a.json(&["read"]);
+    let id = opened["letter"]["id"].as_str().unwrap();
+    p.a.clock(NOW + 29 * DAY);
+    let d = draft(&p.a, &["--reply", id]);
+    p.a.clock(NOW + 31 * DAY);
+    release(&p.a, &d).ok();
+    assert_eq!(p.b.json(&["read"])["letter"]["reply_to"], id);
+}
+
+#[test]
+fn recovered_receipt_expires_at_its_original_arrival_deadline() {
+    let _test = isolate();
+    let p = pair();
+    p.b.clock(NOW);
+    p.a.send("bob@lab", "arrives once");
+    assert_eq!(p.b.crash("acknowledged", &["list"]).code, None);
+    p.b.clock(NOW + 29 * DAY);
+    assert_eq!(p.b.json(&["read"])["letter"]["time"], NOW);
+    p.b.clock(NOW + 30 * DAY);
+    assert_eq!(
+        p.b.json(&["history"])["letters"].as_array().unwrap().len(),
+        0
+    );
+}
+
+#[test]
+fn release_reports_its_own_receipt_with_later_letters_waiting() {
+    let _test = isolate();
+    let p = drafts();
+    let clock = p.mail.store.join("clock");
+    for i in 0..20 {
+        std::fs::write(&clock, (NOW + i).to_string()).unwrap();
+        release(&p.a, &draft(&p.a, &[])).ok();
+    }
+    p.b.run(&["list"]).ok();
+    let first = draft(&p.a, &[]);
+    let second = draft(&p.a, &[]);
+    assert_eq!(release(&p.a, &first).code, Some(77));
+    assert_eq!(release(&p.a, &second).code, Some(77));
+    std::fs::write(clock, (NOW + DAY).to_string()).unwrap();
+    release(&p.a, &first).ok();
+    assert_eq!(release(&p.a, &second).code, Some(77));
+}
+
+#[test]
+fn pages_bound_the_number_of_sealed_envelopes_and_drain_in_order() {
+    let _test = isolate();
+    let p = pair();
+    for i in 0..12 {
+        p.a.send("bob@lab", &format!("note {i}"));
+    }
+    let page = fetch(&p.mail, &p.b);
+    let messages = page["messages"].as_array().unwrap();
+    assert!(messages.len() <= 8 && !messages.is_empty());
+    assert!(
+        messages
+            .windows(2)
+            .all(|pair| pair[0]["n"].as_u64() < pair[1]["n"].as_u64())
+    );
+    assert_eq!(p.b.run(&["list"]).ok().lines().len(), 12);
+}
+
+#[test]
+fn oversized_envelopes_are_refused_at_the_mailbox_and_home() {
+    use base64::{Engine, prelude::BASE64_STANDARD};
+    let _test = isolate();
+    let p = pair();
+    let huge = |v: &mut Value| {
+        let mut bytes = BASE64_STANDARD.decode(v["body"].as_str().unwrap()).unwrap();
+        bytes.resize(60_000, 0);
+        v["body"] = BASE64_STANDARD.encode(bytes).into();
+    };
+    p.proxy.on_request(move |path, v| {
+        if path == "/send" {
+            huge(v);
+        }
+    });
+    assert_eq!(p.a.run(&["send", "bob@lab", "first"]).code, Some(65));
+    p.proxy.honest();
+    // Use the ordinary delivery path to check the home-side length guard separately.
+    p.a.run(&["list"]).ok();
+    p.proxy.on_response(move |path, v| {
+        if path == "/fetch"
+            && let Some(e) = v["messages"].as_array_mut().unwrap().first_mut()
+        {
+            huge(e);
+        }
+    });
+    let r = p.b.run(&["list"]).ok();
+    assert!(r.err.contains("too large"), "{}", r.all());
+}
+
+#[test]
+fn routed_counters_and_replay_material_are_separate_from_a_removed_account() {
+    let _test = isolate();
+    let p = pair();
+    let a = p.a.state();
+    let own = json!({"from": "alice@lab", "token": a["token"], "name": "alice@lab"});
+    assert_eq!(api(&p.mail.url, "/claim", own).0, 403);
+    let other = json!({"from": "alice@lab", "token": a["token"], "name": "bob@lab"});
+    assert_eq!(api(&p.mail.url, "/claim", other.clone()).0, 200);
+    p.mail.admin(&["remove", "bob@lab"]).ok();
+    let state: Value =
+        serde_json::from_slice(&std::fs::read(p.mail.store.join("mailbox.json")).unwrap()).unwrap();
+    assert!(state["accounts"]["bob@lab"].is_null());
+    assert!(state["retired_keys"].is_null());
+    assert!(
+        state["used_keys"]["bob@lab"]
+            .as_array()
+            .is_some_and(|v| v.len() == 1)
+    );
+}
+
+#[test]
+fn one_partner_cannot_exhaust_another_partners_claims() {
+    let _test = isolate();
+    let p = pair();
+    let c = Home::new();
+    p.mail.admit(&c, "sedge@lab", &p.proxy.url, false);
+    c.add(&p.b);
+    p.b.add(&c);
+    let ask = json!({"from": "alice@lab", "token": p.a.state()["token"], "name": "bob@lab"});
+    for _ in 0..3 {
+        api(&p.mail.url, "/claim", ask.clone());
+    }
+    assert_eq!(api(&p.mail.url, "/claim", ask).0, 429);
+    c.send("bob@lab", "sedge arrives");
+    assert!(p.b.read().contains("sedge arrives"));
+}
+
+fn stalled(addr: &str, token: Option<&str>) -> TcpStream {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(stream, "POST /fetch HTTP/1.1\r\nHost: loopback.invalid\r\nContent-Length: 80\r\nConnection: close\r\n").unwrap();
+    if let Some(token) = token {
+        write!(stream, "Authorization: Bearer {token}\r\n").unwrap();
+    }
+    write!(stream, "\r\n").unwrap();
+    stream
+}
+
+#[test]
+fn slow_unadmitted_bodies_and_one_partner_leave_room_for_other_homes() {
+    let _test = isolate();
+    let p = pair();
+    let address = p.mail.url.strip_prefix("http://").unwrap();
+    let a = p.a.state();
+    let mut streams: Vec<_> = (0..64).map(|_| stalled(address, None)).collect();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        api(
+            &p.mail.url,
+            "/status",
+            json!({"name":"bob@lab","token":p.b.state()["token"],"wait_ms":0})
+        )
+        .0,
+        200
+    );
+    streams.clear();
+    for _ in 0..16 {
+        streams.push(stalled(address, a["token"].as_str()));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        api(
+            &p.mail.url,
+            "/status",
+            json!({"name":"alice@lab","token":a["token"],"wait_ms":0})
+        )
+        .0,
+        503
+    );
+    assert_eq!(
+        api(
+            &p.mail.url,
+            "/status",
+            json!({"name":"bob@lab","token":p.b.state()["token"],"wait_ms":0})
+        )
+        .0,
+        200
+    );
+}
+
+#[test]
+fn home_limits_envelopes_and_notice_work_per_pass() {
+    let _test = isolate();
+    let p = pair();
+    p.proxy.on_response(|path, v| {
+        if path == "/fetch" {
+            v["messages"] = (1..=64)
+                .map(|n| json!({"n":n,"id":"","from":"","to":"","kind":0,"body":""}))
+                .collect();
+        }
+    });
+    let before = p.proxy.bytes().len();
+    p.b.run(&["list"]).ok();
+    let bytes = p.proxy.bytes();
+    let requests = String::from_utf8_lossy(&bytes[before..]);
+    assert!(requests.matches("/ack").count() <= 8);
+    assert!(p.b.json(&["history"])["notices"].as_array().unwrap().len() <= 16);
+}
+
+#[test]
+fn rejected_join_has_no_token_for_a_different_mailbox() {
+    let _test = isolate();
+    let (_a, proxy) = Proxy::start();
+    let b = Mailbox::start();
+    let h = Home::new();
+    let line = h.key("alder@fern", false);
+    let identity = api(&b.url, "/identity", json!({})).1;
+    let mailbox_id = identity["mailbox"].clone();
+    proxy.on_response(move |path, v| {
+        if path == "/identity" {
+            *v = identity.clone();
+        }
+    });
+    let captured = Arc::new(Mutex::new(Value::Null));
+    let saved = captured.clone();
+    proxy.on_request(move |path, v| {
+        if path == "/join" {
+            *saved.lock().unwrap() = v.clone();
+        }
+    });
+    assert_eq!(h.run(&["join", "--mailbox", &proxy.url]).code, Some(67));
+    let old = captured.lock().unwrap().clone();
+    assert_eq!(old["origin"], proxy.url);
+    assert_eq!(old["mailbox"], mailbox_id);
+    assert!(h.state()["token"].as_str().unwrap_or("").is_empty());
+    b.admin(&["allow", &line]).ok();
+    assert_eq!(api(&b.url, "/join", old.clone()).0, 403);
+    h.join(&b.url);
+    assert_ne!(old["token"], h.state()["token"]);
+}
+
+#[test]
+fn every_plain_subject_and_text_line_is_marked() {
+    let _test = isolate();
+    let p = pair();
+    let text = "first\n\nid: a separate line\nabout: another line";
+    p.a.run(&["send", "bob@lab", text, "--about", "opening\nsecond"])
+        .ok();
+    let id = p.b.run(&["list"]).ok().lines()[0][0].clone();
+    let plain = p.b.read();
+    assert!(plain.contains("> first\n> \n> id: a separate line\n> about: another line"));
+    assert!(plain.contains("> opening\n> second"));
+    assert_eq!(p.b.json(&["read", &id])["letter"]["text"], text);
+}
+
+#[test]
+fn an_unqualified_colliding_id_requires_a_sender() {
+    let _test = isolate();
+    let p = pair();
+    p.a.send("bob@lab", "first");
+    let first = p.b.json(&["read"]);
+    let id = first["letter"]["id"].as_str().unwrap();
+    // An on-disk fixture models two independently authenticated, equal ids.
+    let mut state = p.b.state();
+    let mut other = state["letters"][0].clone();
+    other["from"] = "sedge@lab".into();
+    other["text"] = "second".into();
+    state["letters"].as_array_mut().unwrap().push(other);
+    std::fs::write(
+        p.b.0.join("state.json"),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(p.b.run(&["read", id]).code, Some(65));
+    assert_eq!(
+        p.b.json(&["read", &format!("sedge@lab/{id}")])["letter"]["text"],
+        "second"
+    );
+}
+
+#[test]
+fn removing_and_adding_a_line_recovers_from_a_stale_one_time_key() {
+    let _test = isolate();
+    let p = pair();
+    let c = Home::new();
+    p.mail.admit(&c, "sedge@lab", &p.proxy.url, false);
+    c.add(&p.b);
+    p.b.add(&c);
+    let captured = Arc::new(Mutex::new(Value::Null));
+    let saved = captured.clone();
+    p.proxy.on_response(move |path, v| {
+        if path == "/claim" {
+            *saved.lock().unwrap() = v.clone();
+        }
+    });
+    c.send("bob@lab", "consumes the one-time key");
+    assert!(p.b.read().contains("consumes"));
+    let stale = captured.lock().unwrap().clone();
+    p.proxy.on_response(move |path, v| {
+        if path == "/claim" {
+            *v = stale.clone();
+        }
+    });
+    p.a.send("bob@lab", "one stale receipt");
+    assert!(p.b.read().is_empty());
+    p.proxy.honest();
+    p.a.run(&["remove", "bob@lab"]).ok();
+    p.a.add(&p.b);
+    p.a.send("bob@lab", "new session");
+    assert!(p.b.read().contains("new session"));
+}
+
+#[test]
+fn full_size_sealed_letters_cross_a_page_at_one_megabit_per_second() {
+    let _test = isolate();
+    let p = pair();
+    let text = "\u{1}".repeat(8192);
+    let subject = "\u{2}".repeat(200);
+    for _ in 0..6 {
+        p.a.run(&["send", "bob@lab", &text, "--about", &subject])
+            .ok();
+    }
+    let page = fetch(&p.mail, &p.b);
+    let bytes = serde_json::to_vec(&page).unwrap().len();
+    assert!(bytes > 320_000 && bytes <= 384 * 1024 + 1024, "{bytes}");
+    assert_eq!(page["more"], true);
+    p.proxy.tap.lock().unwrap().fetch_bytes_per_second = Some(125_000);
+    assert_eq!(p.b.json(&["list"])["letters"].as_array().unwrap().len(), 6);
+}
+
+#[test]
+fn the_held_quota_discards_overflow_from_one_sender() {
+    let _test = isolate();
+    let p = pair();
+    p.b.clock(NOW);
+    for day in 0..3 {
+        std::fs::write(p.mail.store.join("clock"), (NOW + day * DAY).to_string()).unwrap();
+        for _ in 0..20 {
+            p.a.send("bob@lab", "quota sample");
+        }
+        p.b.run(&["list"]).ok();
+    }
+    let h = p.b.json(&["history"]);
+    let letters = h["letters"].as_array().unwrap();
+    assert_eq!(letters.len(), 40);
+    assert_eq!(letters.iter().filter(|l| l["state"] == "held").count(), 20);
+    assert!(h["notices"].as_array().unwrap().len() <= 16);
+    assert!(
+        fetch(&p.mail, &p.b)["messages"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_mailbox_that_never_finishes_its_reply_times_out() {
+    let _test = isolate();
+    let p = pair();
+    p.proxy.on_response(|path, _| {
+        if path == "/fetch" {
+            std::thread::sleep(Duration::from_secs(10));
+        }
+    });
+    let start = std::time::Instant::now();
+    assert_eq!(p.b.run(&["list"]).code, Some(76));
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn an_unanswered_session_renews_when_its_retry_window_opens() {
+    let _test = isolate();
+    let p = pair();
+    p.a.clock(NOW);
+    let claims = Arc::new(Mutex::new(0));
+    let seen = claims.clone();
+    p.proxy.on_request(move |path, _| {
+        if path == "/claim" {
+            *seen.lock().unwrap() += 1;
+        }
+    });
+    p.a.send("bob@lab", "unanswered");
+    p.a.clock(NOW + 899);
+    p.a.send("bob@lab", "same session");
+    assert_eq!(*claims.lock().unwrap(), 1);
+    p.a.clock(NOW + 900);
+    p.a.send("bob@lab", "renewed session");
+    assert_eq!(*claims.lock().unwrap(), 2);
+    assert_eq!(p.b.run(&["list"]).ok().lines().len(), 3);
+}

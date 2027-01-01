@@ -12,8 +12,7 @@ fn isolated_mailboxes() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn draft_pair() -> Pair {
-    let mail = Mailbox::start();
-    let proxy = Proxy::start(&mail.url);
+    let (mail, proxy) = Proxy::start();
     let (a, b) = (Home::new(), Home::new());
     mail.admit(&a, "alder@fern", &proxy.url, true);
     mail.admit(&b, "reed@cove", &proxy.url, false);
@@ -371,13 +370,17 @@ fn a_crash_after_mailbox_ack_recovers_the_staged_letter() {
 fn an_unconfirmed_key_refresh_does_not_hide_delivered_letters() {
     let _fixture = isolated_mailboxes();
     let p = pair();
-    let a = p.a.state();
-    let claim = serde_json::to_vec(&json!({
-        "from": "alice@lab", "token": a["token"], "name": "bob@lab"
-    }))
-    .unwrap();
-    for _ in 0..11 {
-        assert_eq!(post(&format!("{}/claim", p.mail.url), &claim).0, 200);
+    for i in 0..6 {
+        let home = Home::new();
+        p.mail
+            .admit(&home, &format!("clave{i}@lab"), &p.proxy.url, false);
+        let claim = serde_json::to_vec(&json!({
+            "from": home.state()["name"], "token": home.state()["token"], "name": "bob@lab"
+        }))
+        .unwrap();
+        for _ in 0..2 {
+            assert_eq!(post(&format!("{}/claim", p.mail.url), &claim).0, 200);
+        }
     }
     p.a.send("bob@lab", "already acknowledged");
     p.proxy

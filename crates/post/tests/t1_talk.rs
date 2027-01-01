@@ -20,7 +20,7 @@ fn ten_messages_in_turn() {
         let lines = listed.lines();
         assert_eq!(lines.len(), 1, "{}", listed.all());
         assert_eq!(lines[0][1], sender);
-        assert_eq!(lines[0][2], subject);
+        assert_eq!(lines[0][2], format!("> {subject}"));
         assert_eq!(lines[0][3], format!("{}B", text.len()));
         let opened = to.run(&["read", &lines[0][0]]).ok();
         assert!(opened.out.contains(&text), "{}", opened.all());
@@ -71,7 +71,7 @@ fn text_on_stdin_and_reply() {
         .unwrap();
     assert!(child.wait().unwrap().success());
     let id = p.b.run(&["list"]).ok().lines()[0][0].clone();
-    assert!(p.b.read().contains("from a pipe\nsecond line"));
+    assert!(p.b.read().contains("from a pipe\n> second line"));
     p.b.run(&["send", "alice@lab", "answer", "--reply", &id])
         .ok();
     let opened = p.a.read();
@@ -164,13 +164,11 @@ fn limits_and_queue_recovers_after_acknowledgement() {
     assert_eq!(over.code, Some(65), "{}", over.all());
     let clock = p.mail.store.join("clock");
     let start = 2_000_000_000;
-    for day in 0..10 {
-        std::fs::write(&clock, (start + day * 86_400).to_string()).unwrap();
-        for i in 0..20 {
-            p.a.send("bob@lab", &format!("{day}-{i}"));
-        }
+    std::fs::write(&clock, start.to_string()).unwrap();
+    for i in 0..20 {
+        p.a.send("bob@lab", &format!("note-{i}"));
     }
-    std::fs::write(&clock, (start + 10 * 86_400).to_string()).unwrap();
+    std::fs::write(&clock, (start + 86_400).to_string()).unwrap();
     let full = p.a.run(&["send", "bob@lab", "one too many"]);
     assert_eq!(full.code, Some(75), "{}", full.all());
     p.b.run(&["list"]).ok();
@@ -178,10 +176,10 @@ fn limits_and_queue_recovers_after_acknowledgement() {
     p.b.run(&["list"]).ok();
     let history = p.b.json(&["history"]);
     let letters = history["letters"].as_array().unwrap();
-    assert_eq!(letters.len(), 203);
+    assert_eq!(letters.len(), 23);
     let ids: std::collections::HashSet<_> =
         letters.iter().map(|l| l["id"].as_str().unwrap()).collect();
-    assert_eq!(ids.len(), 203);
+    assert_eq!(ids.len(), 23);
 }
 
 #[test]

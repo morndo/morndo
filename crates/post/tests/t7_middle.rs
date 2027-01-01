@@ -22,12 +22,15 @@ impl Drop for Middle {
 
 impl Middle {
     fn start() -> Middle {
-        let (for_alice, for_bob) = (Mailbox::start(), Mailbox::start());
+        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let url = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let (for_alice, for_bob) = (
+            Mailbox::with_origin(Some(&url)),
+            Mailbox::with_origin(Some(&url)),
+        );
         let (as_bob, as_alice) = (Home::new(), Home::new());
         for_alice.admit(&as_bob, "bob@lab", &for_alice.url, false);
         for_bob.admit(&as_alice, "alice@lab", &for_bob.url, false);
-        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
-        let url = format!("http://{}", server.server_addr().to_ip().unwrap());
         let (s, a, b) = (server.clone(), for_alice.url.clone(), for_bob.url.clone());
         std::thread::spawn(move || {
             for mut req in s.incoming_requests() {

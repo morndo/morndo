@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -35,10 +35,19 @@ pub struct Mailbox {
 
 impl Mailbox {
     pub fn start() -> Mailbox {
+        Self::with_origin(None)
+    }
+
+    pub fn with_origin(origin: Option<&str>) -> Mailbox {
         let store = tmp("store");
-        let mut child = Command::new(BIN)
+        let mut command = Command::new(BIN);
+        command
             .args(["mailbox", "serve", "--listen", "127.0.0.1:0", "--store"])
-            .arg(&store)
+            .arg(&store);
+        if let Some(origin) = origin {
+            command.args(["--origin", origin]);
+        }
+        let mut child = command
             .env("MORNDO_POST_TEST_CLOCK", store.join("clock"))
             .stdout(Stdio::piped())
             .spawn()
@@ -198,6 +207,23 @@ pub struct Tap {
     pub request: Option<Hook>,
     pub response: Option<Hook>,
     failure: Option<Failure>,
+    pub fetch_bytes_per_second: Option<u64>,
+}
+
+struct Metered {
+    bytes: io::Cursor<Vec<u8>>,
+    rate: u64,
+}
+
+impl Read for Metered {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        let n = output.len().min(4096);
+        let sent = self.bytes.read(&mut output[..n])?;
+        std::thread::sleep(std::time::Duration::from_secs_f64(
+            sent as f64 / self.rate as f64,
+        ));
+        Ok(sent)
+    }
 }
 
 /// A man in the middle that stands where the mailbox stands.
@@ -208,9 +234,11 @@ pub struct Proxy {
 }
 
 impl Proxy {
-    pub fn start(upstream: &str) -> Proxy {
+    pub fn start() -> (Mailbox, Proxy) {
         let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
         let url = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let mailbox = Mailbox::with_origin(Some(&url));
+        let upstream = &mailbox.url;
         let tap = Arc::new(Mutex::new(Tap::default()));
         let (s, t, upstream) = (server.clone(), tap.clone(), upstream.to_owned());
         std::thread::spawn(move || {
@@ -251,12 +279,30 @@ impl Proxy {
                             reply = serde_json::to_vec(&v).unwrap();
                         }
                     }
-                    let _ =
-                        req.respond(tiny_http::Response::from_data(reply).with_status_code(status));
+                    let rate = if path == "/fetch" && status == 200 {
+                        t.lock().unwrap().fetch_bytes_per_second
+                    } else {
+                        None
+                    };
+                    let len = reply.len();
+                    let reader = match rate {
+                        Some(rate) => Box::new(Metered {
+                            bytes: io::Cursor::new(reply),
+                            rate,
+                        }) as Box<dyn Read + Send>,
+                        None => Box::new(io::Cursor::new(reply)),
+                    };
+                    let _ = req.respond(tiny_http::Response::new(
+                        tiny_http::StatusCode(status),
+                        Vec::new(),
+                        reader,
+                        Some(len),
+                        None,
+                    ));
                 });
             }
         });
-        Proxy { url, tap, server }
+        (mailbox, Proxy { url, tap, server })
     }
     pub fn on_request(&self, hook: impl FnMut(&str, &mut Value) + Send + 'static) {
         self.tap.lock().unwrap().request = Some(Box::new(hook));
@@ -290,7 +336,16 @@ pub fn post(url: &str, body: &[u8]) -> (u16, Vec<u8>) {
         .proxy(None)
         .build()
         .into();
-    let mut r = agent.post(url).send(body).unwrap();
+    let v: Value = serde_json::from_slice(body).unwrap();
+    let mut request = agent.post(url);
+    if url.ends_with("/join") {
+        if let Some(origin) = v["origin"].as_str().and_then(|o| o.strip_prefix("http://")) {
+            request = request.header("Host", origin);
+        }
+    } else if let Some(token) = v["token"].as_str() {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    let mut r = request.send(body).unwrap();
     (r.status().as_u16(), r.body_mut().read_to_vec().unwrap())
 }
 
@@ -303,8 +358,7 @@ pub struct Pair {
 }
 
 pub fn pair() -> Pair {
-    let mail = Mailbox::start();
-    let proxy = Proxy::start(&mail.url);
+    let (mail, proxy) = Proxy::start();
     let (a, b) = (Home::new(), Home::new());
     mail.admit(&a, "alice@lab", &proxy.url, false);
     mail.admit(&b, "bob@lab", &proxy.url, false);

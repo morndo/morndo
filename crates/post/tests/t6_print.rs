@@ -35,6 +35,9 @@ fn counterpart_plain_text_is_left_as_it_is() {
     p.a.run(&["send", "bob@lab", text, "--about", "plain ]0; subject"])
         .ok();
     let opened = p.b.read();
-    assert!(opened.contains(text), "{opened:?}");
-    assert!(opened.contains("about: plain ]0; subject"), "{opened:?}");
+    assert!(
+        opened.contains("Grüße [31m] ~ 漢字 مرحبا 🦀\n> \tindented [2J"),
+        "{opened:?}"
+    );
+    assert!(opened.contains("about:\n> plain ]0; subject"), "{opened:?}");
 }

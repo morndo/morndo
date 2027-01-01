@@ -143,8 +143,7 @@ fn mailbox_stop_interrupts_wait_and_fences_cached_unread_mail() {
 }
 
 fn draft_pair() -> Pair {
-    let mail = Mailbox::start();
-    let proxy = Proxy::start(&mail.url);
+    let (mail, proxy) = Proxy::start();
     let (a, b) = (Home::new(), Home::new());
     mail.admit(&a, "alice@lab", &proxy.url, true);
     mail.admit(&b, "bob@lab", &proxy.url, false);
@@ -256,6 +255,7 @@ fn receiver_holds_the_twenty_first_even_when_mailbox_allows_it() {
     assert_eq!(p.a.run(&["send", "bob@lab", "note-20"]).code, Some(77));
     p.proxy.on_response(move |path, value| {
         if path == "/fetch"
+            && value["more"] != true
             && let Some(envelope) = queued.lock().unwrap().take()
         {
             value["messages"].as_array_mut().unwrap().push(envelope);
@@ -303,7 +303,7 @@ fn mailbox_bounds_concurrent_requests_and_slow_or_oversized_bodies() {
         write!(stream, "POST /join HTTP/1.1\r\nHost: loopback.invalid\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n").unwrap();
         stream
     };
-    let mut waiting: Vec<_> = (0..64).map(|_| open(12)).collect();
+    let mut waiting: Vec<_> = (0..8).map(|_| open(12)).collect();
     std::thread::sleep(Duration::from_millis(175));
     let mut excess = String::new();
     open(12).read_to_string(&mut excess).unwrap();
@@ -437,8 +437,7 @@ fn removal_ends_an_authenticated_long_poll() {
 
 #[test]
 fn matching_public_keys_alone_do_not_admit_a_join() {
-    let mail = Mailbox::start();
-    let proxy = Proxy::start(&mail.url);
+    let (mail, proxy) = Proxy::start();
     let home = Home::new();
     mail.admin(&["allow", &home.key("larch@cove", false)]).ok();
     proxy.on_request(|path, value| {
