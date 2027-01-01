@@ -259,6 +259,45 @@ final class DecisionJourneyTests: XCTestCase {
         XCTAssertTrue(app.buttons["choose-answer"].waitForExistence(timeout: 10))
     }
 
+    @MainActor func testAReopenedQuestionReturnsToReadingWithoutTheTakeBackCallback() async throws {
+        let address = ProcessInfo.processInfo.environment["MORNDO_IOS_STANDIN"] ?? "http://127.0.0.1:44271"
+        let app = launch("MORNDO_IOS_STANDIN", address)
+        let read = app.buttons["read-brief"]
+        XCTAssertTrue(read.waitForExistence(timeout: 20))
+        read.tap()
+        let choose = app.buttons["choose-answer"]
+        XCTAssertTrue(choose.waitForExistence(timeout: 10))
+        choose.tap()
+        let option = app.buttons["answer-option-shift"]
+        option.tap()
+        let commit = app.buttons["commit-answer"]
+        let words = commit.label
+        commit.tap()
+        XCTAssertTrue(app.buttons["take-back"].waitForExistence(timeout: 10))
+
+        app.staticTexts[words].tap() // Stop automatic advance.
+
+        // A feed read can retire the receipt before the undo reply arrives.
+        // Reopen from another client so the confirmation never calls back.
+        let url = try XCTUnwrap(URL(string: address + "/api/cockpit/actions"))
+        var undo = URLRequest(url: url)
+        undo.httpMethod = "POST"
+        undo.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        undo.setValue(UUID().uuidString, forHTTPHeaderField: "Idempotency-Key")
+        undo.httpBody = Data(#"{"type":"decision.undo","decisionId":"d1"}"#.utf8)
+        let (_, response) = try await URLSession.shared.data(for: undo)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+
+        guard choose.waitForExistence(timeout: 10) else {
+            XCTFail("The reopened question should start on its reading page.")
+            return
+        }
+        choose.tap()
+        XCTAssertTrue(commit.waitForExistence(timeout: 5))
+        XCTAssertFalse(option.isSelected)
+        XCTAssertFalse(commit.isEnabled)
+    }
+
     @MainActor func testReadAnswerTakeBackAndReturn() {
         let app = launch("MORNDO_IOS_STANDIN", "http://127.0.0.1:44271")
         let read = app.buttons["read-brief"]
