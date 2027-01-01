@@ -234,6 +234,16 @@ import UIKit
         #expect(PhoneReadingAlignment.order([.context, .filed(0)]) == [.context, .filed(0)])
     }
 
+    @Test(arguments: [
+        (DecisionModel.Section.numbers, false, 2, true), (.numbers, false, 1, false), (.proof, false, 3, true),
+        (.proof, false, 0, false), (.examples, true, 0, true), (.examples, false, 0, false),
+        (.filed(0), false, 0, false), (.context, false, 0, false), (.nextSteps, false, 2, false),
+    ])
+    func aHeadingIsCentredAboveAPictureOrNumberPair(section: DecisionModel.Section, comparison: Bool, figures: Int,
+                                                    centred: Bool) {
+        #expect(PhoneReadingAlignment.headsPair(section, comparison: comparison, figures: figures) == centred)
+    }
+
     // MARK: Choices and own words
 
     @Test func choicesKeepTheHubsOrderWithNothingSelected() async {

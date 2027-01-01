@@ -195,9 +195,7 @@ final class DecisionJourneyTests: XCTestCase {
         other.tap()
         XCTAssertTrue(draft.waitForExistence(timeout: 10))
         draft.tap()
-        if let existing = draft.value as? String, existing != draft.placeholderValue, !existing.isEmpty {
-            draft.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count))
-        }
+        clear(draft)
         draft.typeText("Check the blue cover.")
         back.tap()
         XCTAssertTrue(first.waitForExistence(timeout: 10))
@@ -212,6 +210,7 @@ final class DecisionJourneyTests: XCTestCase {
         XCTAssertTrue(draft.waitForExistence(timeout: 10))
         XCTAssertFalse((draft.value as? String ?? "").contains("Check the blue cover."))
         draft.tap()
+        clear(draft)
         draft.typeText("Check the page count.")
         app.buttons["agent-send"].tap()
         XCTAssertTrue(app.staticTexts["Check the page count."].waitForExistence(timeout: 10))
@@ -329,13 +328,8 @@ final class DecisionJourneyTests: XCTestCase {
             write.tap()
             XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         }
-        func clear() {
-            if let old = field.value as? String, old != field.placeholderValue, !old.isEmpty {
-                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
-            }
-        }
         open()
-        clear()
+        clear(field)
         let send = app.buttons["send-written-answer"]
         XCTAssertFalse(send.isEnabled)
         field.typeText("Cover the blue labels")
@@ -349,7 +343,75 @@ final class DecisionJourneyTests: XCTestCase {
         app.launch()
         open()
         XCTAssertEqual(field.value as? String, "Cover the blue labels")
-        clear()
+        clear(field)
+    }
+
+    @MainActor func testTheWritingBoxStandsAboveTheButton() {
+        let app = launch("MORNDO_IOS_STANDIN", "http://127.0.0.1:44271")
+        checkWritingBox(app)
+        app.terminate()
+        app.launchArguments += ["--capture-width", "320"]
+        app.launch()
+        checkWritingBox(app)
+    }
+
+    @MainActor private func checkWritingBox(_ app: XCUIApplication) {
+        openWriting(app)
+        let field = app.descendants(matching: .any)["decision-draft"]
+        clear(field)
+        field.typeText(String(repeating: "Show the price on Friday after we check the mobile page. ", count: 6))
+        let send = app.buttons["send-written-answer"]
+        let sentence = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "If you do not answer"))
+            .firstMatch
+        XCTAssertTrue(sentence.exists)
+        XCTAssertLessThanOrEqual(field.frame.maxY, sentence.frame.minY, "The box runs under the sentence.")
+        XCTAssertLessThanOrEqual(field.frame.maxY, send.frame.minY, "The box runs under the button.")
+        clear(field)
+    }
+
+    @MainActor func testTheEdgeSwipeGoesOneStepBack() {
+        let app = launch("MORNDO_IOS_STANDIN", "http://127.0.0.1:44271")
+        openWriting(app)
+        let field = app.descendants(matching: .any)["decision-draft"]
+        clear(field)
+        field.typeText("Keep the old page")
+        func swipeBack() {
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.001, dy: 0.2))
+            from.press(forDuration: 0.06,
+                       thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.2)))
+        }
+        swipeBack()
+        XCTAssertTrue(app.buttons["commit-answer"].waitForExistence(timeout: 5), "Writing goes back to choosing.")
+        app.buttons["answer-words"].tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "Keep the old page")
+        clear(field)
+        swipeBack()
+        XCTAssertTrue(app.buttons["commit-answer"].waitForExistence(timeout: 5))
+        swipeBack()
+        XCTAssertTrue(app.buttons["choose-answer"].waitForExistence(timeout: 5), "Choosing goes back to reading.")
+        swipeBack()
+        XCTAssertTrue(app.buttons["read-brief"].waitForExistence(timeout: 5), "Reading goes back to the question.")
+    }
+
+    @MainActor private func openWriting(_ app: XCUIApplication) {
+        let read = app.buttons["read-brief"]
+        XCTAssertTrue(read.waitForExistence(timeout: 20))
+        read.tap()
+        let choose = app.buttons["choose-answer"]
+        XCTAssertTrue(choose.waitForExistence(timeout: 10))
+        choose.tap()
+        let words = app.buttons["answer-words"]
+        for _ in 0..<3 where !words.isHittable { app.swipeUp() }
+        words.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+    }
+
+    /// Empties a field whatever an earlier run left in it: the tap at its far corner puts the cursor at the end.
+    @MainActor private func clear(_ field: XCUIElement) {
+        guard let old = field.value as? String, old != field.placeholderValue, !old.isEmpty else { return }
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.9)).tap()
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
     }
 
     @MainActor private func launch(_ variable: String, _ fallback: String) -> XCUIApplication {
