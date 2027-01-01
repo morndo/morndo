@@ -6,6 +6,89 @@ import Testing
 @testable import Morndo
 
 @MainActor struct FirstRunTests {
+    @Test func dawnUsesTheLocalHour() {
+        #expect(PhoneSignIn.greeting(hour: 11) == "Good morning.")
+        #expect(PhoneSignIn.greeting(hour: 12) == "Good afternoon.")
+        #expect(PhoneSignIn.greeting(hour: 17) == "Good afternoon.")
+        #expect(PhoneSignIn.greeting(hour: 18) == "Good evening.")
+    }
+
+    @Test func signInReadsInOrderAndEditsTheAddressOnRequest() {
+        let address = "https://hub.example.test"
+        var form = SignInForm(address: address, message: "Check again")
+        #expect(form.host == "hub.example.test")
+        #expect(!form.editing)
+        #expect(form.lines == [.heading, .detail, .message("Check again"), .button, .address])
+        form.editing = true
+        #expect(form.showsField)
+        #expect(SignInForm(address: "").showsField)
+        #expect(!SignInForm(address: "").canSubmit)
+    }
+
+    @Test func passkeyButtonAndReturnToTheBrief() {
+        #expect(SignInForm.button(busy: false, checking: false) == "Sign in with your passkey")
+        #expect(SignInForm.button(busy: true, checking: false) == "Waiting for your passkey…")
+        #expect(SignInForm.button(busy: false, checking: true) == "Try again")
+        #expect(PhoneSession.greetingDuration(presentSignIn: false) == .zero)
+        #expect(PhoneSession.greetingDuration(presentSignIn: true) == .milliseconds(900))
+    }
+
+    @Test func theAppShowsOneLayerInFront() {
+        #expect(PhoneSession.front(restoring: true, hasWorkspace: false, greeting: false) == .cover)
+        #expect(PhoneSession.front(restoring: true, hasWorkspace: true, greeting: false) == .home)
+        #expect(PhoneSession.front(restoring: false, hasWorkspace: true, greeting: false) == .home)
+        #expect(PhoneSession.front(restoring: false, hasWorkspace: true, greeting: true) == .signIn)
+        #expect(PhoneSession.front(restoring: false, hasWorkspace: false, greeting: false) == .signIn)
+    }
+
+    #if DEBUG
+    @Test(.timeLimit(.minutes(1))) func aHubThatNeverAnswersLeavesNoBlankScreen() async throws {
+        let hub = try SilentHub()
+        defer { hub.close() }
+        let session = PhoneSession(arguments: ["--hub-url", "http://127.0.0.1:\(hub.port)"])
+        #expect(session.front == .cover)
+        await session.sceneChanged(.active)
+        let starting = Task { await session.start() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while session.workspace == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(session.workspace != nil)
+        #expect(session.front == .home)
+        #expect(!session.busy)
+
+        session.changeAddress()
+        #expect(session.workspace == nil)
+        #expect(session.front == .signIn)
+        #expect(!session.busy)
+
+        hub.close()
+        await starting.value
+    }
+    #endif
+
+    @Test func theAddressHintIsReadableInItsField() {
+        let (page, hint) = (Tokens.Color.bg, Tokens.Color.text2)
+        func linear(_ channel: Double) -> Double {
+            let value: Double = channel / 255
+            if value <= 0.04045 { return value / 12.92 }
+            return pow((value + 0.055) / 1.055, 2.4)
+        }
+        func luminance(_ red: Double, _ green: Double, _ blue: Double) -> Double {
+            let r: Double = 0.2126 * linear(red)
+            let g: Double = 0.7152 * linear(green)
+            let b: Double = 0.0722 * linear(blue)
+            return r + g + b
+        }
+        let tint: Double = SignInForm.fieldTint
+        func lit(_ channel: Double) -> Double { channel + (255 - channel) * tint }
+        let behind: Double = luminance(lit(page.red), lit(page.green), lit(page.blue))
+        let words: Double = luminance(hint.red, hint.green, hint.blue)
+        let ratio: Double = (words + 0.05) / (behind + 0.05)
+        #expect(hint.alpha == 1)
+        #expect(ratio >= 4.5)
+    }
+
     #if DEBUG
     @Test func aJourneyClearsOnlyItsFirstLaunchAddress() throws {
         let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
@@ -807,5 +890,34 @@ enum PhoneHubFixtures {
              "artwork":{"src":"","glass":"","position":"","index":0,"total":0,"title":"","manner":"","alt":"","credit":""},
              "at":"2026-12-30T01:00:00Z","nextBriefAt":"2026-12-30T01:00:00Z","overnightSinceAt":"2026-12-30T01:00:00Z"}
             """.utf8)
+    }
+}
+
+/// A loopback listener that takes connections into its backlog and never answers one.
+private final class SilentHub {
+    let port: UInt16
+    private var descriptor: Int32
+
+    init() throws {
+        let listener = socket(AF_INET, SOCK_STREAM, 0)
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(listener, $0, length) == 0 && listen(listener, 32) == 0 && getsockname(listener, $0, &length) == 0
+            }
+        }
+        guard bound else { throw POSIXError(.EADDRNOTAVAIL) }
+        descriptor = listener
+        port = UInt16(bigEndian: address.sin_port)
+    }
+
+    func close() {
+        guard descriptor >= 0 else { return }
+        _ = Darwin.close(descriptor)
+        descriptor = -1
     }
 }

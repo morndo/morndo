@@ -12,6 +12,9 @@ final class PhoneSession {
     private(set) var workspace: PhoneWorkspace?
     private(set) var busy = false
     private(set) var problem: String?
+    private(set) var restoring = true
+    private(set) var showGreeting = false
+    var editingAddress = false
     var addressText: String
     let captureScreen: Int?
 
@@ -66,10 +69,42 @@ final class PhoneSession {
         return url
     }
 
+    /// What is on top: the bare background while a saved sign-in is looked up, the brief, or the sign-in page (which also
+    /// carries the greeting, over the brief).
+    enum Front { case cover, home, signIn }
+
+    static func front(restoring: Bool, hasWorkspace: Bool, greeting: Bool) -> Front {
+        if hasWorkspace { return greeting ? .signIn : .home }
+        return restoring ? .cover : .signIn
+    }
+
+    var front: Front { Self.front(restoring: restoring, hasWorkspace: workspace != nil, greeting: showGreeting) }
+
+    static func greetingDuration(presentSignIn: Bool) -> Duration {
+        presentSignIn ? .milliseconds(900) : .zero
+    }
+
     func start() async {
+        defer { restoring = false }
+        #if DEBUG
+        if showPicture(ProcessInfo.processInfo.arguments) { return }
+        #endif
         guard address == nil, !addressText.isEmpty else { return }
         await openAddress(presentSignIn: false)
     }
+
+    #if DEBUG
+    /// Holds one state of the sign-in page still, for a picture of it: `--dawn-picture waiting`.
+    private func showPicture(_ arguments: [String]) -> Bool {
+        guard let item = arguments.firstIndex(of: "--dawn-picture")
+            .flatMap({ arguments.dropFirst($0 + 1).first }) else { return false }
+        busy = item == "waiting"
+        if item == "message" { problem = "The hub cannot be reached." }
+        editingAddress = item == "change"
+        showGreeting = item == "greeting"
+        return true
+    }
+    #endif
 
     func sceneChanged(_ value: ScenePhase) async {
         phase = value
@@ -82,8 +117,10 @@ final class PhoneSession {
             problem = "Enter the hub’s HTTPS address."
             return
         }
+        editingAddress = false
         busy = true
-        defer { busy = false }
+        var connecting = true
+        defer { if connecting { busy = false } }
         problem = nil
         if address != url {
             disconnect()
@@ -97,7 +134,8 @@ final class PhoneSession {
             await auth.retryIdentity(hub: unsigned, origin: origin)
         }
         if case .identityMismatch = auth.state(origin) { return }
-        if auth.token(origin) == nil, presentSignIn {
+        let needsSignIn = auth.token(origin) == nil && presentSignIn
+        if needsSignIn {
             guard await auth.signIn(hub: unsigned, address: url, origin: origin) else { return }
         }
         disconnect()
@@ -121,7 +159,23 @@ final class PhoneSession {
         ))
         let file = captureScreen == nil ? prepareDraft(for: origin) : nil
         let workspace = PhoneWorkspace(hub: hub, draftFile: file)
+        let duration = Self.greetingDuration(presentSignIn: needsSignIn)
+        showGreeting = duration > .zero
         self.workspace = workspace
+        // The person has a screen to act on from here. What follows only reads and may hang: it holds neither the cover
+        // nor the button, and a later attempt's `busy` is not this one's to clear.
+        restoring = false
+        busy = false
+        connecting = false
+        if showGreeting {
+            Task { [weak self] in
+                // The fade into the brief is part of the greeting's time, not on top of it.
+                let fade = Duration.milliseconds(250)
+                try? await Task.sleep(for: duration - fade)
+                guard let self, self.generation == connected else { return }
+                withAnimation(.easeOut(duration: fade / .seconds(1))) { self.showGreeting = false }
+            }
+        }
         await workspace.sceneChanged(phase)
         await auth.keepPin(from: base, origin: origin)
     }
@@ -154,6 +208,7 @@ final class PhoneSession {
     }
 
     func changeAddress() {
+        editingAddress = true
         disconnect()
         address = nil
         origin = nil
@@ -161,6 +216,7 @@ final class PhoneSession {
     }
 
     private func disconnect() {
+        showGreeting = false
         generation += 1
         workspace?.retire()
         workspace?.hub.clearToken()

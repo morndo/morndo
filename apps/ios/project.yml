@@ -57,7 +57,7 @@ targets:
       - path: ../mac/Morndo/Resources/AppIcon.icon
         buildPhase: resources
       - path: ../../docs/design/cockpit/hero-art
-        includes: ["*-960.webp"]
+        includes: ["*-960.webp", "09-seaport-1536.webp"]
         buildPhase: resources
       - path: ../mac/Morndo/App/Store.swift
     dependencies:

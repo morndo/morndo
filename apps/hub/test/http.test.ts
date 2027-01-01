@@ -116,6 +116,13 @@ describe("static shell", () => {
     expect(csp).toContain("frame-ancestors 'none'");
     expect(r.headers.get("x-content-type-options")).toBe("nosniff");
   });
+  it("serves the sign-in painting as image/webp", async () => {
+    mkdirSync(join(config.webDir, "dawn"), { recursive: true });
+    writeFileSync(join(config.webDir, "dawn", "09-seaport-960.webp"), "RIFF");
+    const r = await req("/dawn/09-seaport-960.webp");
+    expect(r.status).toBe(200);
+    expect(r.headers.get("content-type")).toBe("image/webp");
+  });
   it("sends Strict-Transport-Security for a hub whose origin is https, on a page and on an API answer", async () => {
     // RFC 6797 §6.1: max-age only. No includeSubDomains (the host's other names are not the hub's to speak for), no preload.
     const hsts = "max-age=31536000";

@@ -259,6 +259,7 @@ try {
 
   const askToLink = async (d: Awaited<ReturnType<typeof newDevice>>) => {
     await d.page.goto(office.base);
+    await d.page.getByRole("button", { name: "Link a new device" }).click();
     await d.page.getByRole("button", { name: "Link with a signed-in device" }).click();
     const addressBox = d.page.getByRole("textbox", { name: "Address to approve this device" });
     await addressBox.waitFor({ timeout: 10_000 });
@@ -313,6 +314,7 @@ try {
     const d = await newDevice(browser, { width: 420, height: 900 });
     try {
       await d.page.goto(office.base);
+      await d.page.getByRole("button", { name: "Link a new device" }).click();
       await d.page.getByRole("button", { name: "Link with a signed-in device" }).click();
       const addressBox = d.page.getByRole("textbox", { name: "Address to approve this device" });
       await addressBox.waitFor({ timeout: 10_000 });
@@ -329,6 +331,7 @@ try {
     const d = await newDevice(browser, { width: 420, height: 900 });
     try {
       await d.page.goto(office.base);
+      await d.page.getByRole("button", { name: "Link a new device" }).click();
       await d.page.getByRole("button", { name: "Link with a signed-in device" }).click();
       const addressBox = d.page.getByRole("textbox", { name: "Address to approve this device" });
       await addressBox.waitFor({ timeout: 10_000 });

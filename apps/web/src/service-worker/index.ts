@@ -7,7 +7,8 @@ import { onNotificationClick, onPush, type SwWorld } from "../lib/sw-push.ts";
 
 const CACHE = `morndo-${version}`;
 // The manifest's paths have no leading slash; a request's pathname has one.
-const ASSETS = [...immutable, ...assets].map(f => new URL(f.path, `${sw.location.origin}/`).pathname);
+// Only sign-in needs the painting and its typefaces. Let the browser select one resolution on demand.
+const ASSETS = [...immutable, ...assets].filter(f => !f.path.startsWith("dawn/")).map(f => new URL(f.path, `${sw.location.origin}/`).pathname);
 
 sw.addEventListener("install", event => {
   event.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => sw.skipWaiting()));

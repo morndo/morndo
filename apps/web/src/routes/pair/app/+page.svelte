@@ -5,6 +5,7 @@
   // state, and one passkey challenge per look; this page runs the prompt and opens the morndo:// callback itself. A
   // fetch cannot follow a redirect to a custom scheme.
   import { onMount } from "svelte";
+  import DawnScene from "#lib/DawnScene.svelte";
   import { startAuthentication } from "@simplewebauthn/browser";
   import { api, ApiError, explain } from "#lib/api.ts";
 
@@ -15,6 +16,7 @@
   // A verify spends its look's challenge, so a second try asks for a fresh one.
   let tried = false;
   let busy = $state(false);
+  let signedIn = $state(false);
   let problem = $state("");
   // A 429 says when to try again; Sign in is off until then.
   let waiting = $state(false);
@@ -55,8 +57,10 @@
       tried = true;
       const response = await startAuthentication({ optionsJSON: current.options });
       const done = await api.post<{ callback: string }>("/api/pair/app/verify", { flowId: current.flowId, response });
+      signedIn = true;
       location.assign(done.callback);
     } catch (error) {
+      signedIn = false;
       failed(error);
     } finally {
       busy = false;
@@ -64,14 +68,16 @@
   }
 </script>
 
-<main class="page">
+<DawnScene question state={signedIn ? "in" : busy ? "waiting" : "idle"}>
   {#if offered}
     <h1>Sign in Morndo on {offered.deviceName}?</h1>
     <p class="muted">Morndo asks for the passkey on this device. A password is never enough.</p>
   {:else if !problem}
     <p class="muted">Asking the hub for this sign-in…</p>
   {/if}
-  <button class="btn" onclick={signIn} disabled={busy || waiting}>{busy ? "Waiting for your passkey…" : "Sign in"}</button>
-  <button class="btn quiet" onclick={cancel} disabled={busy}>Cancel</button>
   {#if problem}<p class="error" role="alert">{problem}</p>{/if}
-</main>
+  <div class="actions">
+    <button class="btn passkey" onclick={signIn} disabled={busy || waiting}>{busy ? "Waiting for your passkey…" : "Sign in"}</button>
+    <button class="btn quiet" onclick={cancel} disabled={busy}>Cancel</button>
+  </div>
+</DawnScene>

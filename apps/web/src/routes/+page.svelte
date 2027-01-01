@@ -5,6 +5,7 @@
   import { api, ApiError, explain } from "#lib/api.ts";
   import { stepUp } from "#lib/stepup.ts";
   import { checkHub, readPin, writePin, type HubCheck } from "#lib/hub.ts";
+  import DawnScene from "#lib/DawnScene.svelte";
   import Fingerprint from "#lib/Fingerprint.svelte";
   import Phone from "#lib/phone/Phone.svelte";
   import Desktop from "#lib/desktop/Desktop.svelte";
@@ -23,6 +24,10 @@
 
   let view = $state<View>({ kind: "checking" });
   let hub: HubCheck | null = null;
+  let checkingPasskey = $state(false);
+  let entering = $state(false);
+  // null until first opened. Closing only hides the part: a request that waits for approval goes on.
+  let linking = $state<boolean | null>(null);
   let busy = $state(false);
   let error = $state<string | null>(null);
   // Desktop (the Slack-style client) from 900px; narrower screens get the phone: Chats, Today, Status, Board and Home.
@@ -49,11 +54,13 @@
     busy = true;
     error = null;
     try {
+      checkingPasskey = true;
       await stepUp();
       if (view.kind === "member") view = { ...view, verified: true };
     } catch (e) {
       error = explain(e);
     } finally {
+      checkingPasskey = false;
       busy = false;
     }
   }
@@ -93,19 +100,24 @@
   // never a probe of /api/updates, whose 404 on a hub without a fleet every page logged as a console error.
 
   async function unlock() {
+    checkingPasskey = true;
     busy = true;
     error = null;
     try {
       const { flowId, options } = await api.post<{ flowId: string; options: Parameters<typeof startAuthentication>[0]["optionsJSON"] }>("/api/login/options");
       const response = await startAuthentication({ optionsJSON: options });
       await api.post<{ endpoint: { name: string } }>("/api/login/verify", { flowId, response });
+      entering = true;
       const me = await api.get<Me>("/api/me");
       if (!readPin() && hub) writePin({ fingerprint: hub.fingerprint, device: me.endpoint.name, pairedAt: Date.now() });
       view = signedIn(me);
+      linking = null;
     } catch (e) {
       error = explain(e);
     } finally {
+      checkingPasskey = false;
       busy = false;
+      entering = false;
     }
   }
 
@@ -116,7 +128,7 @@
   <Desktop device={view.device} office={view.office} verifiedAt={view.verifiedAt} policy={view.policy} desktop={view.desktop} engines={view.engines} updates={view.updates} onSignedOut={() => (view = { kind: "locked", paired: true })} />
 {:else if view.kind === "ready"}
   <Phone device={view.device} verifiedAt={view.verifiedAt} policy={view.policy} desktop={view.desktop} engines={view.engines} updates={view.updates} onSignedOut={() => (view = { kind: "locked", paired: true })} />
-{:else}
+{:else if view.kind === "mismatch"}
   <main class="page">
     <div class="brand">
       <img src="/favicon.svg" alt="" width="56" height="56" />
@@ -126,46 +138,61 @@
       </div>
     </div>
 
-    {#if view.kind === "checking"}
-      <p class="muted">Checking the hub's identity…</p>
-    {:else if view.kind === "mismatch"}
-      <section class="stop" role="alert">
-        <h2>The hub's identity changed</h2>
-        <p>This device paired with a different hub. Someone may be pretending to be yours, or the hub was reinstalled. Don't unlock here.</p>
-        <p class="muted">Pinned at pairing:</p>
-        <Fingerprint value={view.pinned} />
-        <p class="muted">This hub shows:</p>
-        <Fingerprint value={view.presented} />
-        <p>If you reinstalled the hub yourself, pair this device again with <code>morndo pair</code>.</p>
-      </section>
-    {:else if view.kind === "member"}
-      <h2>{view.office}</h2>
+    <section class="stop" role="alert">
+      <h2>The hub's identity changed</h2>
+      <p>This device paired with a different hub. Someone may be pretending to be yours, or the hub was reinstalled. Don't unlock here.</p>
+      <p class="muted">Pinned at pairing:</p>
+      <Fingerprint value={view.pinned} />
+      <p class="muted">This hub shows:</p>
+      <Fingerprint value={view.presented} />
+      <p>If you reinstalled the hub yourself, pair this device again with <code>morndo pair</code>.</p>
+    </section>
+  </main>
+{:else}
+  <DawnScene state={entering ? "in" : checkingPasskey ? "waiting" : "idle"}>
+    {#if view.kind === "member"}
+      <h1>{view.office}</h1>
       <p>Signed in as {view.name}.</p>
       <p>Use Morndo for Mac to open this workspace.</p>
-      {#if view.verified}
-        <a class="btn" href="morndo://auth">Open Morndo for Mac</a>
-      {:else}
-        <button class="btn" onclick={verifyMember} disabled={busy}>Verify with your passkey</button>
-      {/if}
-      <button class="btn quiet" onclick={leaveWorkspace} disabled={busy}>Sign out</button>
       {#if error}<p class="error" role="alert">{error}</p>{/if}
+      <div class="actions">
+        {#if view.verified}
+          <a class="btn" href="morndo://auth">Open Morndo for Mac</a>
+        {:else}
+          <button class="btn passkey" onclick={verifyMember} disabled={busy}>Verify with your passkey</button>
+        {/if}
+        <button class="btn quiet" onclick={leaveWorkspace} disabled={busy}>Sign out</button>
+      </div>
       <MemberDevices onSignedOut={() => (view = { kind: "locked", paired: true })} />
-    {:else if view.kind === "failed"}
-      <p class="error">{view.message}</p>
-      <button class="btn quiet" onclick={load}>Try again</button>
     {:else}
-      {#if !browserSupportsWebAuthn()}
-        <p class="error">This browser can't use passkeys, so it can't unlock Morndo.</p>
+      <h1>By morning, it's done.</h1>
+      {#if view.kind === "checking"}
+        <p>Checking the hub's identity…</p>
+      {:else if view.kind === "failed"}
+        <p class="error" role="alert">{view.message}</p>
+        <div class="actions"><button class="btn" onclick={load}>Try again</button></div>
       {:else}
-        <button class="btn" onclick={unlock} disabled={busy}>{busy ? "Waiting for your passkey…" : "Unlock with passkey"}</button>
-        {#if error}<p class="error">{error}</p>{/if}
+        <p>Unlock to see what your agents did overnight and what needs you.</p>
+        {#if error}<p class="error" role="alert">{error}</p>{/if}
+        {#if browserSupportsWebAuthn()}
+          <div class="actions">
+            <button class="btn passkey" onclick={unlock} disabled={busy}>{busy ? "Waiting for your passkey…" : "Unlock with passkey"}</button>
+            <button class="btn quiet" aria-expanded={linking === true} onclick={() => (linking = !linking)}>Link a new device</button>
+          </div>
+        {:else}
+          <p class="error">This browser can't use passkeys, so it can't unlock Morndo.</p>
+        {/if}
+        {#if linking !== null || !browserSupportsWebAuthn()}
+          <div class="linking" hidden={browserSupportsWebAuthn() && !linking}>
+            {#if !view.paired}
+              <p>New device? Link it from a device that is signed in, or run <code>morndo pair</code> on your computer and scan its QR code.</p>
+            {/if}
+            {#if browserSupportsWebAuthn()}<LinkRequest />{/if}
+          </div>
+        {/if}
       {/if}
-      {#if !view.paired}
-        <p class="muted">New device? Link it from a device that is signed in, or run <code>morndo pair</code> on your computer and scan its QR code.</p>
-      {/if}
-      {#if browserSupportsWebAuthn()}<LinkRequest />{/if}
     {/if}
-  </main>
+  </DawnScene>
 {/if}
 
 <style>

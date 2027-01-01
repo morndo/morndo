@@ -99,6 +99,8 @@ it("the step-up page asks for a fresh passkey check in Morndo", { timeout: 60_00
   try {
     const page = await web.browser.newPage();
     await page.goto(web.url + "?flow=f1&state=registered-state");
+    await page.getByRole("heading").waitFor();
+    expect(await page.getByRole("button").allTextContents()).toEqual(["Confirm", "Cancel"]);
     const heading = page.getByRole("heading");
     await heading.waitFor();
     expect({
@@ -112,3 +114,48 @@ it("the step-up page asks for a fresh passkey check in Morndo", { timeout: 60_00
     await web.close();
   }
 });
+
+for (const [route, heading, action] of [
+  ["pair", "Sign in Morndo on Sample Phone?", "Sign in"],
+  ["step-up", "Confirm it's you for Morndo?", "Confirm"],
+] as const) {
+  it(`${route} waits with the passkey and navigates during the greeting`, { timeout: 60_000 }, async () => {
+    const web = await startWeb(`<!doctype html><meta charset="utf-8"><script type="module">
+      import { mount } from "svelte";
+      import Page from "/src/routes/${route}/app/+page.svelte";
+      navigator.credentials.get = () => new Promise(resolve => {
+        window.finish = () => resolve({
+          id: "sample", rawId: new ArrayBuffer(1), type: "public-key", getClientExtensionResults: () => ({}),
+          response: { authenticatorData: new ArrayBuffer(1), clientDataJSON: new ArrayBuffer(1), signature: new ArrayBuffer(1) },
+        });
+      });
+      mount(Page, { target: document.body });
+    </script>`);
+    try {
+      const page = await web.browser.newPage();
+      await page.clock.install({ time: new Date(2026, 3, 5, 12) });
+      const callback = "morndo://auth?state=sample";
+      await page.route("**/api/**", r => r.fulfill({ json: r.request().url().endsWith("/verify")
+        ? { callback } : { flowId: "sample", deviceName: "Sample Phone", state: "sample", options: { challenge: "YWJj" } } }));
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Page.enable");
+      const requests: string[] = [];
+      cdp.on("Page.frameRequestedNavigation", event => requests.push(event.url));
+      await page.goto(web.url + "?flow=sample");
+      await page.getByText(heading).waitFor();
+      const scene = page.locator("[data-dawn]");
+      expect(await scene.getAttribute("data-dawn", { timeout: 1500 })).toBe("idle");
+      expect(await page.getByRole("button", { name: "Cancel" }).isVisible()).toBe(true);
+      await page.getByRole("button", { name: action }).click();
+      await page.waitForFunction(() => "finish" in window);
+      expect(await scene.getAttribute("data-dawn")).toBe("waiting");
+      await page.clock.pauseAt(new Date(2026, 3, 5, 12, 1));
+      await page.evaluate(() => (window as unknown as { finish(): void }).finish());
+      await expect.poll(() => requests).toContain(callback);
+      expect(await scene.getAttribute("data-dawn")).toBe("in");
+      expect(await scene.innerText()).toContain("Good afternoon.");
+    } finally {
+      await web.close();
+    }
+  });
+}
