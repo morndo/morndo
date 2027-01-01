@@ -69,6 +69,17 @@ final class PhoneSession {
         return url
     }
 
+    /// What is on top: the bare background while a saved sign-in is looked up, the brief, or the sign-in page (which also
+    /// carries the greeting, over the brief).
+    enum Front { case cover, home, signIn }
+
+    static func front(restoring: Bool, hasWorkspace: Bool, greeting: Bool) -> Front {
+        if hasWorkspace { return greeting ? .signIn : .home }
+        return restoring ? .cover : .signIn
+    }
+
+    var front: Front { Self.front(restoring: restoring, hasWorkspace: workspace != nil, greeting: showGreeting) }
+
     static func greetingDuration(presentSignIn: Bool) -> Duration {
         presentSignIn ? .milliseconds(900) : .zero
     }
@@ -108,7 +119,8 @@ final class PhoneSession {
         }
         editingAddress = false
         busy = true
-        defer { busy = false }
+        var connecting = true
+        defer { if connecting { busy = false } }
         problem = nil
         if address != url {
             disconnect()
@@ -150,6 +162,11 @@ final class PhoneSession {
         let duration = Self.greetingDuration(presentSignIn: needsSignIn)
         showGreeting = duration > .zero
         self.workspace = workspace
+        // The person has a screen to act on from here. What follows only reads and may hang: it holds neither the cover
+        // nor the button, and a later attempt's `busy` is not this one's to clear.
+        restoring = false
+        busy = false
+        connecting = false
         if showGreeting {
             Task { [weak self] in
                 // The fade into the brief is part of the greeting's time, not on top of it.

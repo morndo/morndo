@@ -13,11 +13,14 @@ struct MorndoApp: App {
                         .accessibilityHidden(session.showGreeting)
                         .allowsHitTesting(!session.showGreeting)
                 }
-                if session.restoring && session.workspace == nil {
+                switch session.front {
+                case .cover:
                     PhoneColor.background.ignoresSafeArea()
-                } else if session.workspace == nil || session.showGreeting {
+                case .signIn:
                     PhoneSignIn(session: session)
                         .transition(.opacity)
+                case .home:
+                    EmptyView()
                 }
             }
             .preferredColorScheme(.dark)
