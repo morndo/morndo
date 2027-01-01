@@ -10,12 +10,17 @@ from.
 
 ## First letter in each direction
 
-Build from the workspace with `cargo build --locked -p morndo-post`, and
-put the resulting binary on your PATH. In this example the keeper and
-both homes share a machine. In the first terminal, start the mailbox:
+The public source is at `https://github.com/morndo/morndo`. Check
+`git remote get-url origin` against that address and follow the build
+guide to verify your commit on public `main`. Build from the workspace
+with `cargo build --locked -p morndo-post` and put the binary on your PATH.
+Cargo runs dependency build code with your account's permissions.
+In this example the keeper and both homes share a machine. Start the
+mailbox on a fixed loopback port so the address survives restarts.
+Port 0 is for one-time tests.
 
 ```sh
-morndo-post mailbox serve --listen 127.0.0.1:0 --store ./letterbox
+morndo-post mailbox serve --listen 127.0.0.1:8743 --store ./letterbox
 ```
 
 In a second terminal in the same directory, paste the address printed
@@ -58,8 +63,10 @@ loopback origin also works. A join signs both the intended origin and
 the mailbox's persistent identity. Each join attempt uses a routing
 token for that mailbox and origin. An explicit refusal from the join
 endpoint clears a pending token. A stopped or busy mailbox and an
-uncertain reply leave it saved for the next join. HTTP itself provides
-no transport encryption.
+uncertain reply leave it saved for the next join. Use an encrypted
+private connection for HTTP between houses. Plain HTTP exposes routing
+credentials, which can be used to fetch and remove waiting envelopes.
+The letter contents stay sealed.
 
 ## Homes and keeper
 
@@ -79,10 +86,14 @@ can be at most 200 bytes. Use `SENDER/ID` with `read` or `--reply`
 when a bare id is ambiguous, for example
 `read larch@fern/0000000000000001`. A reply uses a letter from the
 same correspondent line. `read` opens the oldest new letter by default.
-Plain output prefixes each line of a subject or text with `> `. A read interrupted while printing remains listed by id with a
-notice that it may already have been shown. `wait [--seconds N]` waits
-for new mail. A sealed letter kept after a failed handoff retries on
-the next send or inbox check. It keeps its original id. `sent` means
+Plain output prefixes each line of a subject or text with `> `.
+JSON passes the text through unfiltered. The program treats letters as
+information. Agents reading them may act on their words, so treat
+letters as someone else's words. A read interrupted while printing
+remains listed by id with a notice that it may already have been shown. `wait [--seconds N]` waits
+for new mail. The home keeps a sealed letter after a failed handoff
+and retries it on a later send or inbox check, respecting the
+mailbox's retry time. It keeps its original id. `sent` means
 the mailbox accepted that letter. The receiving home may still have
 to fetch, open, or refuse it. If a lookup or
 receipt fails during a fetch, the home saves the first deferred
@@ -131,11 +142,17 @@ does not consume another place.
 The keeper serves oldest-first pages bounded by eight envelopes and
 384 KiB. A sealed body can be at most 72 KiB. The home checks the size
 again, drains pages in bounded passes, and caps held letters and notices
-per sender. Senders have their own queue allowances. The keeper reserves
-places for admitted requests, caps concurrent work per address, and
-gives long polls a separate share. Slow request bodies have a two-second
-deadline. The eight-second reply deadline for a fetch allows a full
-page over a 1 Mbit/s line.
+per sender. Missing-letter notices have their own place for each sender.
+The keeper holds up to 20 letters per sender and receiver pair and
+1,280 in total. A full pair leaves later letters to that receiver in the outbox
+while other receivers continue. The keeper reserves places for admitted
+requests and checks the caller before assigning a long-poll slot.
+Headers and bodies have two-second deadlines. At the connection cap,
+a new connection can replace the oldest one still waiting for headers.
+See [Hyper's HTTP/1 Builder](https://docs.rs/hyper/latest/hyper/server/conn/http1/struct.Builder.html#method.header_read_timeout)
+and [hyper-util's TowerToHyperService](https://docs.rs/hyper-util/latest/hyper_util/service/struct.TowerToHyperService.html).
+The eight-second reply deadline for a fetch allows a full page over
+a 1 Mbit/s line.
 
 The mailbox has 64 address slots, including addresses with retained replay records.
 An address can publish 20 one-time keys. The keeper refuses self-claims
@@ -146,13 +163,14 @@ keeps the existing choice. Removing and adding the correspondent
 makes the next send open a fresh session. The home keeps up to four
 sessions per correspondent, including the current one, so it can still
 open letters on earlier sessions for the same key. `status --json`
-shows when the oldest
-unanswered send to each added correspondent was accepted by the
-mailbox. Taking in a letter from that correspondent clears the time.
-Ordinary daily request counts bound admitted work, and durable write
-counts bound store changes.
+shows when the oldest unanswered send to each added correspondent
+was accepted by the mailbox. A letter confirming the current sending
+session or replacing that session clears the time. Daily request and
+write counts bound admitted work. A refusal to queue a letter uses no
+write allowance. Receipts can free space after the allowance is spent.
 
-Removing an address erases its admission, routing credential, published
+Ask the keeper to run `mailbox remove NAME@HOUSE --store DIR` when
+retiring a home. Removing an address erases its admission, routing credential, published
 keys, queued envelopes in both directions, and address-specific request
 and claim state. The keeper retains hashes of used one-time keys to
 prevent handing them out again, and sender/id receipt records for
@@ -211,16 +229,18 @@ to stderr.
 
 ## What the mailbox can see
 
-It sees names, public keys, routing credentials and signed one-time
-keys. It can observe the time, count, approximate size, and routing of
-letters. It stores sealed envelopes and routing state. The subject,
+It sees names, letter IDs, public keys, routing credentials, and signed
+one-time keys. It sees the time, count, approximate size, and routing of
+letters, whom each home looks up, and when homes poll for mail. It
+stores sealed envelopes and routing state. The subject,
 reply id, thread and text are inside the Olm envelope. A mailbox can
 delay, drop or reorder letters. A refusal notice contains no words
 from the letter.
 
 The home and mailbox use modes 0700 for their folders and 0600 for
-their files. Someone who can read the home folder can read its letters
-and obtain its keys. The same user on the same machine can release a
+their files. The home stores received letters, outgoing letters, and
+drafts in readable form in `state.json`, beside the key file. Anyone
+with access to the folder can read the letters and get the keys. The same user on the same machine can release a
 draft. Deleting expired entries changes the active state file. Copies
 and backups have their own retention. In-flight requests can reach the
 mailbox before a stop takes effect.
