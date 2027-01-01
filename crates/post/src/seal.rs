@@ -12,8 +12,7 @@ use crate::fail::{Fail, Result};
 use crate::home::{Content, Direction, Home, Letter, Peer, Shown, State};
 use crate::wire::*;
 
-const STEP: usize = 1024;
-const SESSIONS_KEPT: usize = 4;
+use crate::limits::{MAX_ABOUT, MAX_SEALED, MAX_TEXT, NOTICES_PER_PASS, PAD_STEP, SESSIONS_KEPT};
 
 /// Everything about a message that the mailbox must not see or change.
 #[derive(Serialize, Deserialize)]
@@ -78,6 +77,9 @@ pub fn verify_join(join: &Join) -> bool {
 }
 
 pub fn message(envelope: &Envelope) -> Option<OlmMessage> {
+    if envelope.body.len() > MAX_SEALED {
+        return None;
+    }
     let bytes = BASE64_STANDARD.decode(&envelope.body).ok()?;
     OlmMessage::from_parts(envelope.kind, &bytes).ok()
 }
@@ -113,7 +115,7 @@ fn pad(inner: &Inner) -> Result<Vec<u8>> {
     let json = serde_json::to_vec(inner).map_err(|_| Fail::disk("cannot prepare the letter"))?;
     let mut out = (json.len() as u32).to_le_bytes().to_vec();
     out.extend(json);
-    out.resize(out.len().div_ceil(STEP) * STEP, 0);
+    out.resize(out.len().div_ceil(PAD_STEP) * PAD_STEP, 0);
     Ok(out)
 }
 
@@ -154,24 +156,23 @@ pub struct Incoming {
     account: Option<String>,
     peer: Peer,
     letter: Letter,
-    thread: String,
     missing: u64,
 }
 
 impl Incoming {
-    pub fn apply(mut self, state: &mut State) {
+    pub fn apply(mut self, state: &mut State, notes: &mut usize) {
         let from = self.letter.from.clone();
-        if self.missing > 0 {
-            state.note(format!(
-                "{} letter(s) from {from} are missing",
-                self.missing
-            ));
+        if self.missing > 0 && *notes < NOTICES_PER_PASS {
+            state.note(
+                &from,
+                format!("{} letter(s) from {from} are missing", self.missing),
+            );
+            *notes += 1;
         }
         if let Some(account) = self.account {
             state.account = account;
         }
         state.peers.insert(from.clone(), self.peer);
-        state.threads.insert(self.letter.id.clone(), self.thread);
         if clock::admit(state.rates.entry(from).or_default(), state.now).is_err() {
             self.letter.state = Shown::Held;
         }
@@ -245,8 +246,8 @@ pub fn take_in(
     if inner.id != envelope.id {
         return no("it was moved to another message's place");
     }
-    if !valid_id(&inner.thread)
-        || inner.reply_to.as_deref().is_some_and(|id| !valid_id(id))
+    if !valid_ref(&inner.thread)
+        || inner.reply_to.as_deref().is_some_and(|id| !valid_ref(id))
         || inner.text.is_empty()
         || inner.text.len() > MAX_TEXT
         || inner.about.len() > MAX_ABOUT
@@ -263,15 +264,15 @@ pub fn take_in(
     peer.sessions.insert(0, home.keep_session(&session));
     peer.sessions.truncate(SESSIONS_KEPT);
     peer.received = inner.seq;
+    peer.unanswered = None;
     Ok(Taken(Box::new(Incoming {
         account: account.map(|a| home.keep_account(&a)),
         peer,
-        thread: inner.thread,
         missing,
         letter: Letter {
             id: envelope.id.clone(),
             from: from.to_owned(),
-            time: state.now,
+            time: envelope.time,
             direction: Direction::Incoming,
             content: Content {
                 to: inner.to,
@@ -283,6 +284,7 @@ pub fn take_in(
             interrupted: false,
             digest: None,
             line: Some(line),
+            thread: Some(inner.thread),
         },
     })))
 }

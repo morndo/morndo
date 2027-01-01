@@ -49,8 +49,13 @@ post_fern read
 
 For separate machines, run the home commands at their respective homes
 and the keeper commands where the store lives. Set up a private
-transport to the loopback listener separately and use its HTTP origin
-for `join`. HTTP itself provides no transport encryption.
+transport to the loopback listener separately. If homes join through a
+different HTTP origin, give the keeper that URL with
+`mailbox serve --origin URL` and use the same URL for `join`. The bound
+loopback origin also works. A join signs both the intended origin and
+the mailbox's persistent identity. Each join attempt uses a routing
+token for that mailbox and origin. A definitive refusal clears the
+token. HTTP itself provides no transport encryption.
 
 ## Homes and keeper
 
@@ -66,12 +71,16 @@ same keys.
 
 Use `send NAME@HOUSE [TEXT] [--about SUBJECT] [--reply ID]`. With no TEXT
 argument, it reads stdin. The text must be 1–8192 bytes and the subject
-can be at most 200 bytes. A reply uses a letter from the same
-correspondent line. `read [ID]` opens the oldest new letter by
-default. A read interrupted while printing remains listed by id with a
+can be at most 200 bytes. Use `SENDER/ID` with `read` or `--reply`
+when a bare id is ambiguous, for example
+`read larch@fern/0000000000000001`. A reply uses a letter from the
+same correspondent line. `read` opens the oldest new letter by default.
+Plain output prefixes each line of a subject or text with `> `. A read interrupted while printing remains listed by id with a
 notice that it may already have been shown. `wait [--seconds N]` waits
 for new mail. A sealed letter kept after a failed handoff retries on
-the next send or inbox check. It keeps its original id. If a lookup or
+the next send or inbox check. It keeps its original id. `sent` means
+the mailbox accepted that letter. The receiving home may still have
+to fetch, open, or refuse it. If a lookup or
 receipt fails during a fetch, the home defers that letter and later
 letters from the same sender while continuing with other senders. An
 uncertain acknowledgment is retried using the sealed letter saved in
@@ -83,13 +92,16 @@ review, or `discard ID` to discard an unreleased draft. The digest is
 lowercase hex SHA-256 over the UTF-8 compact JSON array
 `[line, subject, reply_id, text]`, where `line` is the receiver's full
 `name@house#code` and an absent reply is JSON null. Release checks the
-digest of the current draft and the currently added line. Removing a
-correspondent discards its open drafts. Retry a release with its
-original id and digest. Drafts created before line binding need to be
+digest of the current draft and the currently added line. The draft
+keeps the reply reference and thread it had at composition, including
+after the parent has expired. Removing a correspondent discards its
+open drafts. Retry a release with its
+original id and digest. Older drafts without a saved line and thread need to be
 composed again for release.
 
 `history` shows local letters in both directions. The next home command
-removes records 30 days after their creation or arrival. Inbox commands
+removes records 30 days after their creation or first arrival at the
+home, including letters recovered after an uncertain receipt. Inbox commands
 check with the mailbox before showing new mail. In history, unopened
 incoming letters show their size and state. Their text and subject
 become readable in history after opening. Opened and outgoing letters
@@ -109,6 +121,31 @@ letter in the preceding 24 hours with HTTP 429, a `Retry-After` delay,
 and an absolute Unix time in `retry_at`. A retry of an accepted letter
 does not consume another place.
 
+The keeper serves oldest-first pages bounded by eight envelopes and
+384 KiB. A sealed body can be at most 72 KiB. The home checks the size
+again, drains pages in bounded passes, and caps held letters and notices
+per sender. Senders have their own queue allowances. The keeper reserves
+places for admitted requests, caps concurrent work per address, and
+gives long polls a separate share. Slow request bodies have a two-second
+deadline. The eight-second reply deadline for a fetch allows a full
+page over a 1 Mbit/s line.
+
+The mailbox has 64 address slots, including addresses with retained replay records.
+An address can publish 20 one-time keys. The keeper refuses self-claims
+and applies rolling claim quotas per asking address and pair.
+Unanswered sessions can renew after 15 minutes or after removing and
+adding the line again. Ordinary daily request counts bound admitted
+work, and durable write counts bound store changes.
+
+Removing an address erases its admission, routing credential, published
+keys, queued envelopes in both directions, and address-specific request
+and claim state. The keeper retains hashes of used one-time keys to
+prevent handing them out again, and sender/id receipt records for
+30 days to prevent duplicate delivery and rate-limit resets. The
+used-key history has a fixed budget per address. Once it is full, the
+keeper refuses further claims to that address. The shared limits and
+their reasons live in `src/limits.rs`.
+
 ## JSON output
 
 Commands that print a result accept `--json`. A success writes one JSON
@@ -119,15 +156,16 @@ and digests are strings.
 | --- | --- |
 | `key`, `line` | `line` |
 | `send`, `release` | `id`, `state` (`draft` or `sent`), `digest` (string for a draft, otherwise null) |
-| `list`, `wait` | `letters` (array of summaries), `notices` (array of strings) |
-| `read` | `letter` (full letter or null), `notices` (array of strings) |
+| `list`, `wait` | `letters` (summaries with `from` and `id` forming the reference), `notices` (array of strings) |
+| `read` | `letter` (full letter or null), `notices` (array of strings). `SENDER/ID` selects a specific sender. |
 | `history` | `letters` (array of letters with `line` and `bytes`; `about` and `text` are null until an incoming letter is opened), `notices` (array of objects with `time` and `message`) |
 | `drafts` | `letters` (array of full letters with the receiver's `line`) |
 | `status` | `name`, `joined`, `drafts`, `stopped` (the last three are booleans) |
 
 A summary has `id`, `from`, `about`, `bytes` (UTF-8 text length), `time`,
 and `interrupted` (boolean). A full letter has `id`, `from`, `to`,
-`about`, `reply_to` (string or null), `text`, `time`, `direction`
+`about`, `reply_to` (id or `SENDER/ID` as supplied, or null), `text`,
+`time`, `direction`
 (`incoming` or `outgoing`), `state`, `interrupted`, `bytes`, `line`, and
 `digest` (string for a letter that started as a draft, otherwise null).
 The `line` is the correspondent's full line, or null on records saved

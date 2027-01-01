@@ -1,9 +1,7 @@
 use std::collections::VecDeque;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const DAY: u64 = 86_400;
-pub const RETENTION: u64 = 30 * DAY;
-pub const LIMIT: usize = 20;
+use crate::limits::{DAY, LETTERS_PER_DAY};
 
 pub fn now() -> u64 {
     #[cfg(debug_assertions)]
@@ -34,5 +32,5 @@ pub fn admit(times: &mut VecDeque<u64>, now: u64) -> Result<(), u64> {
 }
 
 pub fn retry_at(times: &VecDeque<u64>) -> Option<u64> {
-    (times.len() >= LIMIT).then(|| times[0].saturating_add(DAY))
+    (times.len() >= LETTERS_PER_DAY).then(|| times[0].saturating_add(DAY))
 }

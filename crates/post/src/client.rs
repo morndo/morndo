@@ -14,7 +14,7 @@ use crate::seal::{self, Inner, Outcome};
 use crate::text::clean;
 use crate::wire::*;
 
-const POLL_MS: u64 = 500;
+use crate::limits::*;
 
 /// Debug builds only. A crash leaves the same durable state as a killed process.
 fn crash_point(_name: &str) {
@@ -63,12 +63,7 @@ pub fn key(name: &str, drafts: bool, json: bool) -> Result<()> {
         None => {
             let mut account = Account::new();
             account.generate_one_time_keys(ONE_TIME_KEYS);
-            let state = State::new(
-                name,
-                drafts,
-                seal::random_hex(32)?,
-                home.keep_account(&account),
-            );
+            let state = State::new(name, drafts, home.keep_account(&account));
             home.save(&state)?;
             crash_point("keyed");
             state
@@ -101,6 +96,12 @@ pub fn add(line: &str) -> Result<()> {
     {
         state.peers.remove(name);
     }
+    if !state.allowed.contains_key(name) && state.allowed.len() >= MAX_ADDRESSES {
+        return Err(Fail::new(
+            75,
+            "the home has no room for another correspondent",
+        ));
+    }
     state.allowed.insert(name.into(), code.into());
     home.save(&state)
 }
@@ -113,6 +114,11 @@ pub fn remove(name: &str) -> Result<()> {
     let mut state = home.state()?;
     state.allowed.remove(name);
     state.pending.remove(name);
+    if let Some(peer) = state.peers.get_mut(name) {
+        peer.sessions
+            .retain(|pickle| home.session(pickle).is_ok_and(|s| s.has_received_message()));
+        peer.unanswered = None;
+    }
     state.outbox.retain(|e| e.to != name);
     for letter in &mut state.letters {
         let unopened = letter.direction == Direction::Incoming
@@ -147,7 +153,21 @@ pub fn join(url: &str) -> Result<()> {
             "this home is already bound to another mailbox",
         ));
     }
+    let id: MailboxId = call(url, "/identity", &json!({ "name": state.name }))?;
+    if !valid_id(&id.mailbox) || (!state.mailbox.is_empty() && state.mailbox != id.mailbox) {
+        return Err(Fail::refused(
+            "the mailbox identity differs from the saved identity",
+        ));
+    }
     let mut account = home.account(&state.account)?;
+    let _control = Home::control()?;
+    Home::running()?;
+    if !state.registered && state.joining.is_none() {
+        state.token = seal::random_hex(32)?;
+        state.mailbox = id.mailbox.clone();
+        state.joining = Some(url.into());
+        home.save(&state)?;
+    }
     let mut request = Join {
         name: state.name.clone(),
         curve: account.curve25519_key().to_base64(),
@@ -155,37 +175,34 @@ pub fn join(url: &str) -> Result<()> {
         token: state.token.clone(),
         keys: seal::unpublished(&account),
         proof: String::new(),
+        mailbox: id.mailbox,
+        origin: url.to_owned(),
     };
     request.proof = account.sign(request.signing_bytes()).to_base64();
-    let joined = {
-        let _control = Home::control()?;
-        Home::running()?;
-        let already_pending = state.joining.is_some();
-        if !state.registered && !already_pending {
-            // Reserve retries to this URL until the request's outcome is known.
-            state.joining = Some(url.into());
-            home.save(&state)?;
-        }
-        let joined = match net::call::<Joined>(url, "/join", &request) {
-            Ok(joined) => joined,
-            Err(e) => {
-                if !state.registered && !already_pending && matches!(e.code, 67 | 70) {
-                    state.joining = None;
-                    home.save(&state)?;
-                }
-                return Err(e);
+    let joined = match net::call::<Joined>(url, "/join", &request) {
+        Ok(joined) => joined,
+        Err(e) => {
+            if !state.registered && matches!(e.code, 67 | 70) {
+                state.joining = None;
+                state.mailbox.clear();
+                state.token.clear();
+                home.save(&state)?;
             }
-        };
-        crash_point("registered");
-        account.mark_keys_as_published();
-        state.account = home.keep_account(&account);
-        state.url = url.into();
-        state.joining = None;
-        state.registered = true;
-        home.save(&state)?;
-        joined
+            return Err(e);
+        }
     };
-    top_up(&home, &mut state, joined.left)?;
+    crash_point("registered");
+    account.mark_keys_as_published();
+    state.account = home.keep_account(&account);
+    state.url = url.into();
+    state.mailbox = request.mailbox;
+    state.joining = None;
+    state.registered = true;
+    home.save(&state)?;
+    drop(_control);
+    if let Err(e) = top_up(&home, &mut state, joined.left) {
+        eprintln!("note: one-time key replenishment is waiting: {e}");
+    }
     out(&format!("joined {}", state.name))
 }
 
@@ -203,6 +220,7 @@ fn ask(state: &State, wait_ms: u64) -> Fetch {
         name: state.name.clone(),
         token: state.token.clone(),
         wait_ms,
+        after: state.fetch_after,
     }
 }
 
@@ -234,8 +252,13 @@ fn verified_peer(state: &State, name: &str, line: &str) -> Result<Option<Peer>> 
 /// Hand saved envelopes to the mailbox in order, independently for each receiver.
 fn flush(home: &Home, state: &mut State) -> Result<BTreeMap<String, Fail>> {
     let mut kept = BTreeMap::new();
+    let mut blocked: BTreeMap<String, u8> = BTreeMap::new();
     for envelope in state.outbox.clone() {
-        if kept.contains_key(&envelope.to) {
+        if let Some(code) = blocked.get(&envelope.to) {
+            kept.insert(
+                envelope.id,
+                Fail::new(*code, "an earlier letter to this receiver is still waiting"),
+            );
             continue;
         }
         let request = Send {
@@ -245,19 +268,22 @@ fn flush(home: &Home, state: &mut State) -> Result<BTreeMap<String, Fail>> {
         match call::<Value>(&state.url, "/send", &request) {
             Ok(_) => {
                 crash_point("sent");
-                state.outbox.retain(|e| e.id != envelope.id);
-                if let Some(letter) = state
-                    .letters
-                    .iter_mut()
-                    .find(|l| l.direction == Direction::Outgoing && l.id == envelope.id)
-                {
+                state
+                    .outbox
+                    .retain(|e| e.from != envelope.from || e.id != envelope.id);
+                if let Some(letter) = state.letters.iter_mut().find(|l| {
+                    l.direction == Direction::Outgoing
+                        && l.from == envelope.from
+                        && l.id == envelope.id
+                }) {
                     letter.state = Shown::Sent;
                 }
                 home.save(state)?;
             }
             Err(e) if e.code == 70 => return Err(e),
             Err(e) => {
-                kept.insert(envelope.to.clone(), e);
+                blocked.insert(envelope.to, e.code);
+                kept.insert(envelope.id, e);
             }
         }
     }
@@ -270,13 +296,21 @@ fn prepare(home: &Home, state: &mut State, mut letter: Letter, at: Option<usize>
         .line
         .as_deref()
         .ok_or_else(|| Fail::refused("the letter has no verified receiver line"))?;
-    let thread = match letter.content.reply_to.as_ref() {
-        Some(r) => state.reply_thread(r, line)?,
-        None => letter.id.clone(),
-    };
+    let thread = letter
+        .thread
+        .as_ref()
+        .ok_or_else(|| Fail::missing("the draft has no saved thread"))?;
     let mut peer = verified_peer(state, to, line)?.ok_or_else(|| {
         Fail::refused("REFUSED: the mailbox gave a key that differs from the added line")
     })?;
+    if peer
+        .unanswered
+        .is_some_and(|since| since.saturating_add(UNANSWERED) <= state.now)
+    {
+        peer.sessions
+            .retain(|pickle| home.session(pickle).is_ok_and(|s| s.has_received_message()));
+        peer.unanswered = None;
+    }
     if peer.sessions.is_empty() {
         let claim = Claim {
             from: state.name.clone(),
@@ -286,6 +320,7 @@ fn prepare(home: &Home, state: &mut State, mut letter: Letter, at: Option<usize>
         let key: SignedKey = call(&state.url, "/claim", &claim)?;
         let session = seal::open_to(&home.account(&state.account)?, &peer, &key)?;
         peer.sessions.push(home.keep_session(&session));
+        peer.unanswered = Some(state.now);
     }
     peer.sent += 1;
     let inner = Inner {
@@ -301,7 +336,6 @@ fn prepare(home: &Home, state: &mut State, mut letter: Letter, at: Option<usize>
     let (kind, body) = seal::seal(home, &mut peer, &inner)?;
     Home::running()?;
     state.peers.insert(to.clone(), peer);
-    state.threads.insert(letter.id.clone(), thread);
     state.outbox.push(Envelope {
         n: 0,
         id: letter.id.clone(),
@@ -344,8 +378,16 @@ fn text_input(text: Option<String>) -> Result<String> {
     Ok(text)
 }
 
-fn sent(home: &Home, state: &mut State, id: &str, to: &str, json: bool) -> Result<()> {
-    if let Some(error) = flush(home, state)?.remove(to) {
+fn sent(home: &Home, state: &mut State, id: &str, json: bool) -> Result<()> {
+    let result = flush(home, state);
+    if state
+        .letters
+        .iter()
+        .any(|l| l.from == state.name && l.id == id && l.state == Shown::Sent)
+    {
+        return receipt(id, None, json);
+    }
+    if let Some(error) = result?.remove(id) {
         return Err(Fail::new(
             error.code,
             format!("{}. The sealed letter is kept for retry", error.why),
@@ -391,16 +433,18 @@ pub fn send(
             "the receiver's line changed while preparing the letter",
         ));
     }
-    if let Some(id) = &reply {
-        state.reply_thread(id, &line)?;
-    }
+
     let content = Content {
         to: to.into(),
         about: about.into(),
         reply_to: reply,
         text,
     };
-    let id = seal::random_hex(8)?;
+    let id = seal::random_hex(HEX_ID / 2)?;
+    let thread = match content.reply_to.as_ref() {
+        Some(reference) => state.reply_thread(reference, &line)?,
+        None => format!("{}/{id}", state.name),
+    };
     let digest = state.drafts.then(|| content.digest(&line));
     let letter = Letter {
         id: id.clone(),
@@ -412,6 +456,7 @@ pub fn send(
         interrupted: false,
         digest: digest.clone(),
         line: Some(line),
+        thread: Some(thread),
     };
     if state.drafts {
         state.letters.push(letter);
@@ -420,14 +465,19 @@ pub fn send(
     }
     state.joined()?;
     prepare(&home, &mut state, letter, None)?;
-    sent(&home, &mut state, &id, to, json)
+    sent(&home, &mut state, &id, json)
 }
 
 fn draft_at(state: &State, id: &str) -> Result<usize> {
     state
         .letters
         .iter()
-        .position(|l| l.id == id && l.direction == Direction::Outgoing && l.digest.is_some())
+        .position(|l| {
+            l.id == id
+                && l.from == state.name
+                && l.direction == Direction::Outgoing
+                && l.digest.is_some()
+        })
         .ok_or_else(|| Fail::missing("no draft with that id"))
 }
 
@@ -457,7 +507,7 @@ pub fn release(id: &str, digest: &str, json: bool) -> Result<()> {
         Shown::Sent => return receipt(id, None, json),
         _ => return Err(Fail::missing("that draft was discarded")),
     }
-    sent(&home, &mut state, id, &to, json)
+    sent(&home, &mut state, id, json)
 }
 
 pub fn discard(id: &str) -> Result<()> {
@@ -497,58 +547,155 @@ fn open_envelope(
     Ok((outcome, Some(peer)))
 }
 
-/// Stage sealed mail before acknowledgment. An uncertain receipt can be retried
-/// after a crash even if the mailbox already removed that envelope.
+fn fetch_page(url: &str, ask: Fetch) -> Result<Fetched> {
+    Home::running()?;
+    let url = url.to_owned();
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let _ = send.send(net::call(&url, "/fetch", &ask));
+    });
+    loop {
+        Home::running()?;
+        match receive.recv_timeout(STORE_CHECK) {
+            Ok(reply) => return reply,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(Fail::new(76, "the mailbox reply ended early"));
+            }
+        }
+    }
+}
+
+fn acknowledge(state: &State, ns: Vec<u64>) -> Result<()> {
+    let ack = Ack {
+        name: state.name.clone(),
+        token: state.token.clone(),
+        ns,
+    };
+    call::<Value>(&state.url, "/ack", &ack)?;
+    Ok(())
+}
+
+fn refused_note(state: &mut State, from: &str, why: &str, notes: &mut usize) {
+    if *notes < NOTICES_PER_PASS {
+        state.note(from, format!("REFUSED a letter: {why}"));
+        *notes += 1;
+    }
+}
+
+/// Stage sealed mail before acknowledgment, with bounded work per inbox check.
 fn receive(home: &Home, state: &mut State) -> Result<bool> {
     state.joined()?;
-    let fetched: Fetched = call(&state.url, "/fetch", &ask(state, 0))?;
-    Home::running()?;
-    state.promote();
-    home.save(state)?;
-    let mut pending: Vec<_> = state.pending.values().cloned().collect();
-    pending.sort_by_key(|e| e.n);
-    let queued = fetched.messages.into_iter().filter(|e| {
-        !state
-            .pending
-            .get(&e.from)
-            .is_some_and(|p| p.n == e.n && p.id == e.id)
-    });
-    pending.extend(queued);
-    if !pending.is_empty() {
-        crash_point("fetched");
-    }
     let mut blocked = BTreeSet::new();
-    for envelope in pending {
+    let mut notes = 0;
+    let mut left = ONE_TIME_KEYS;
+    let mut more = false;
+    let mut processed = 0;
+    for page_index in 0..PAGES_PER_PASS {
+        let fetched = fetch_page(&state.url, ask(state, 0))?;
         Home::running()?;
-        if blocked.contains(&envelope.from) {
-            continue;
+        if page_index == 0 {
+            state.promote();
         }
-        let id = if valid_id(&envelope.id) {
-            envelope.id.clone()
-        } else {
-            String::new()
-        };
-        let mut incoming = None;
-        if state.unacked.get(&envelope.n) != Some(&id) {
-            match open_envelope(home, state, &envelope, &id) {
-                Ok((Outcome::Taken(letter), verified)) => {
-                    if let Some(peer) = verified {
-                        state.peers.insert(envelope.from.clone(), peer);
+        let mut envelopes = Vec::new();
+        if page_index == 0 {
+            envelopes.extend(state.pending.values().take(MAX_ADDRESSES).cloned());
+            envelopes.sort_by_key(|e| e.n);
+        }
+        let mut after = state.fetch_after;
+        for mut envelope in fetched.messages.into_iter().take(PAGE_ROWS) {
+            after = after.max(envelope.n);
+            if !state
+                .pending
+                .get(&envelope.from)
+                .is_some_and(|p| p.n == envelope.n && p.id == envelope.id)
+            {
+                envelope.time = state.now;
+                envelopes.push(envelope);
+            }
+        }
+        left = fetched.left;
+        more = fetched.more && after > state.fetch_after;
+        if !envelopes.is_empty() {
+            crash_point("fetched");
+        }
+        let mut rejected = Vec::new();
+        for envelope in envelopes {
+            Home::running()?;
+            if processed >= ENVELOPES_PER_PASS {
+                more = true;
+                break;
+            }
+            processed += 1;
+            if blocked.contains(&envelope.from) {
+                continue;
+            }
+            let receipt = format!("{}/{}", envelope.from, envelope.id);
+            let held_full = state
+                .rates
+                .get(&envelope.from)
+                .and_then(crate::clock::retry_at)
+                .is_some()
+                && state
+                    .letters
+                    .iter()
+                    .filter(|l| {
+                        l.direction == Direction::Incoming
+                            && l.from == envelope.from
+                            && l.state == Shown::Held
+                    })
+                    .count()
+                    >= HELD_PER_SENDER;
+            let mut incoming = None;
+            if state.unacked.get(&envelope.n) != Some(&receipt) {
+                if envelope.body.len() > MAX_SEALED {
+                    refused_note(
+                        state,
+                        &envelope.from,
+                        "the sealed envelope is too large",
+                        &mut notes,
+                    );
+                    rejected.push((envelope.n, envelope.from));
+                    continue;
+                }
+                if held_full {
+                    refused_note(state, &envelope.from, "the held quota is full", &mut notes);
+                    rejected.push((envelope.n, envelope.from));
+                    continue;
+                }
+                let id = if valid_id(&envelope.id) {
+                    envelope.id.as_str()
+                } else {
+                    ""
+                };
+                match open_envelope(home, state, &envelope, id) {
+                    Ok((Outcome::Taken(letter), verified)) => {
+                        if let Some(peer) = verified {
+                            state.peers.insert(envelope.from.clone(), peer);
+                        }
+                        state
+                            .pending
+                            .entry(envelope.from.clone())
+                            .or_insert_with(|| envelope.clone());
+                        incoming = Some(letter);
                     }
-                    state
-                        .pending
-                        .entry(envelope.from.clone())
-                        .or_insert_with(|| Envelope {
-                            // This time is local. The mailbox's clock has no bearing on retention.
-                            time: state.now,
-                            ..envelope.clone()
-                        });
-                    incoming = Some(letter);
+                    Ok((Outcome::Refused(why), _)) => {
+                        refused_note(state, &envelope.from, &why, &mut notes);
+                        rejected.push((envelope.n, envelope.from));
+                        continue;
+                    }
+                    Err(e) if e.code == 70 => return Err(e),
+                    Err(e) => {
+                        eprintln!("note: a letter is still waiting: {e}");
+                        blocked.insert(envelope.from);
+                        continue;
+                    }
                 }
-                Ok((Outcome::Refused(why), _)) => {
-                    state.note(format!("REFUSED a letter: {why}"));
-                    state.unacked.insert(envelope.n, id);
-                }
+                home.save(state)?;
+            }
+            crash_point("saved");
+            match acknowledge(state, vec![envelope.n]) {
+                Ok(()) => {}
                 Err(e) if e.code == 70 => return Err(e),
                 Err(e) => {
                     eprintln!("note: a letter is still waiting: {e}");
@@ -556,35 +703,38 @@ fn receive(home: &Home, state: &mut State) -> Result<bool> {
                     continue;
                 }
             }
+            crash_point("acknowledged");
+            if let Some(letter) = incoming {
+                letter.apply(state, &mut notes);
+            }
+            state.pending.remove(&envelope.from);
+            state.unacked.remove(&envelope.n);
             home.save(state)?;
+            crash_point("acked");
         }
-        crash_point("saved");
-        let ack = Ack {
-            name: state.name.clone(),
-            token: state.token.clone(),
-            ns: vec![envelope.n],
-        };
-        match call::<Value>(&state.url, "/ack", &ack) {
-            Ok(_) => {}
-            Err(e) if e.code == 70 => return Err(e),
-            Err(e) => {
-                eprintln!("note: a letter is still waiting: {e}");
-                blocked.insert(envelope.from);
-                continue;
+        for chunk in rejected.chunks(PAGE_ROWS) {
+            let numbers = chunk
+                .iter()
+                .filter(|(_, from)| !blocked.contains(from))
+                .map(|(n, _)| *n)
+                .collect::<Vec<_>>();
+            if !numbers.is_empty() {
+                home.save(state)?;
+                if let Err(e) = acknowledge(state, numbers) {
+                    if e.code == 70 {
+                        return Err(e);
+                    }
+                    blocked.extend(chunk.iter().map(|(_, from)| from.clone()));
+                }
             }
         }
-        crash_point("acknowledged");
-        if let Some(letter) = incoming {
-            letter.apply(state);
-        }
-        state.pending.remove(&envelope.from);
-        state.unacked.remove(&envelope.n);
+        state.fetch_after = if more { after } else { 0 };
         home.save(state)?;
-        crash_point("acked");
+        if !more {
+            break;
+        }
     }
-    // Key replenishment follows receipt processing. Its outgoing key batch stays
-    // unpublished locally until the mailbox confirms it.
-    if let Err(e) = top_up(home, state, fetched.left) {
+    if let Err(e) = top_up(home, state, left) {
         if matches!(e.code, 70 | 74) {
             return Err(e);
         }
@@ -594,7 +744,7 @@ fn receive(home: &Home, state: &mut State) -> Result<bool> {
         eprintln!("note: a sealed letter is still waiting: {error}");
     }
     Home::running()?;
-    Ok(blocked.is_empty())
+    Ok(blocked.is_empty() && !more)
 }
 
 /// Mark keys published only once the mailbox has received them.
@@ -623,14 +773,17 @@ fn top_up(home: &Home, state: &mut State, left: usize) -> Result<()> {
 
 fn notices(home: &Home, state: &mut State, json: bool) -> Result<Vec<String>> {
     let mut messages = Vec::new();
-    for notice in &mut state.notices {
-        if !notice.reported {
-            if !json {
-                eprintln!("note: {}", notice.message);
-            }
-            messages.push(notice.message.clone());
-            notice.reported = true;
+    for notice in state
+        .notices
+        .iter_mut()
+        .filter(|n| !n.reported)
+        .take(NOTICES_PER_PASS)
+    {
+        if !json {
+            eprintln!("note: {}", notice.message);
         }
+        messages.push(notice.message.clone());
+        notice.reported = true;
     }
     if !messages.is_empty() {
         home.save(state)?;
@@ -662,7 +815,7 @@ fn waiting_output(state: &State, messages: Vec<String>, json: bool) -> Result<()
             clean(&l.content.about, false)
         };
         out(&format!(
-            "{}\t{}\t{about}\t{}B{note}",
+            "{}\t{}\t> {about}\t{}B{note}",
             l.id,
             l.from,
             l.content.text.len()
@@ -686,6 +839,10 @@ fn unopened(l: &Letter) -> bool {
 
 fn show_letter(l: &Letter) -> Value {
     let mut value = serde_json::to_value(l).expect("a letter serializes to JSON");
+    value
+        .as_object_mut()
+        .expect("letter object")
+        .remove("thread");
     value["bytes"] = json!(l.content.text.len());
     if unopened(l) {
         value["about"] = Value::Null;
@@ -704,17 +861,16 @@ pub fn read(id: Option<&str>, json: bool) -> Result<()> {
     receive(&home, &mut state)?;
     let messages = notices(&home, &mut state, json)?;
     let found = match id {
-        Some(id) => Some(
-            state
-                .letters
-                .iter()
-                .position(|l| {
-                    l.id == id
-                        && l.direction == Direction::Incoming
-                        && matches!(l.state, Shown::New | Shown::Opening | Shown::Read)
-                })
-                .ok_or_else(|| Fail::missing("no readable letter with that id"))?,
-        ),
+        Some(id) => {
+            let at = state.find_letter(id, |l| l.direction == Direction::Incoming)?;
+            if !matches!(
+                state.letters[at].state,
+                Shown::New | Shown::Opening | Shown::Read
+            ) {
+                return Err(Fail::missing("no readable letter with that id"));
+            }
+            Some(at)
+        }
         None => state
             .letters
             .iter()
@@ -751,12 +907,8 @@ pub fn read(id: Option<&str>, json: bool) -> Result<()> {
 }
 
 fn print_letter(letter: &Letter) -> Result<()> {
-    out(&format!(
-        "id: {}\nfrom: {}\nabout: {}",
-        letter.id,
-        letter.from,
-        clean(&letter.content.about, false)
-    ))?;
+    out(&format!("id: {}\nfrom: {}\nabout:", letter.id, letter.from))?;
+    print_words(&letter.content.about)?;
     if let Some(reply) = &letter.content.reply_to {
         out(&format!("reply-to: {reply}"))?;
     }
@@ -764,7 +916,14 @@ fn print_letter(letter: &Letter) -> Result<()> {
         out("note: may have been shown already")?;
     }
     out("")?;
-    out(&clean(&letter.content.text, true))
+    print_words(&letter.content.text)
+}
+
+fn print_words(words: &str) -> Result<()> {
+    for line in clean(words, true).split('\n') {
+        out(&format!("> {line}"))?;
+    }
+    Ok(())
 }
 
 pub fn wait(seconds: Option<u64>, json: bool) -> Result<()> {
@@ -786,21 +945,21 @@ pub fn wait(seconds: Option<u64>, json: bool) -> Result<()> {
             if !json {
                 notices(&home, &mut state, false)?;
             }
-            (state.url.clone(), ask(&state, POLL_MS), all)
+            (state.url.clone(), ask(&state, HOME_POLL_MS), all)
         };
-        let left = deadline.map_or(POLL_MS, |d| {
+        let left = deadline.map_or(HOME_POLL_MS, |d| {
             d.saturating_duration_since(Instant::now()).as_millis() as u64
         });
         if left == 0 {
             return Err(Fail::new(78, "no mail yet"));
         }
-        let delay = left.min(POLL_MS);
+        let delay = left.min(HOME_POLL_MS);
         if all {
             let request = Fetch {
                 wait_ms: delay,
                 ..ask
             };
-            let result = call::<Fetched>(&url, "/fetch", &request);
+            let result = fetch_page(&url, request);
             Home::running()?;
             result?;
         } else {

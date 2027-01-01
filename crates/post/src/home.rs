@@ -10,9 +10,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use vodozemac::olm::{Account, AccountPickle, Session, SessionPickle};
 
-use crate::clock::{self, RETENTION};
+use crate::clock;
 use crate::fail::{Fail, Result};
 use crate::fsutil;
+use crate::limits::{DAY, MAX_ADDRESSES, NOTICES_PER_SENDER, RETENTION};
 use crate::wire::Envelope;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -21,6 +22,8 @@ pub struct Peer {
     pub ed: String,
     /// Sealed pickles, the one last used to receive first.
     pub sessions: Vec<String>,
+    #[serde(default)]
+    pub unanswered: Option<u64>,
     pub sent: u64,
     pub received: u64,
 }
@@ -75,6 +78,8 @@ pub struct Letter {
     pub digest: Option<String>,
     #[serde(default)]
     pub line: Option<String>,
+    #[serde(default)]
+    pub thread: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -82,6 +87,8 @@ pub struct Notice {
     pub time: u64,
     pub message: String,
     pub reported: bool,
+    #[serde(default)]
+    pub sender: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -91,6 +98,8 @@ pub struct State {
     #[serde(default)]
     pub joining: Option<String>,
     pub token: String,
+    #[serde(default)]
+    pub mailbox: String,
     pub registered: bool,
     pub account: String,
     pub drafts: bool,
@@ -107,15 +116,18 @@ pub struct State {
     pub threads: BTreeMap<String, String>,
     pub notices: Vec<Notice>,
     pub now: u64,
+    #[serde(default)]
+    pub fetch_after: u64,
 }
 
 impl State {
-    pub fn new(name: &str, drafts: bool, token: String, account: String) -> State {
+    pub fn new(name: &str, drafts: bool, account: String) -> State {
         State {
             name: name.into(),
             url: String::new(),
             joining: None,
-            token,
+            token: String::new(),
+            mailbox: String::new(),
             registered: false,
             account,
             drafts,
@@ -129,6 +141,7 @@ impl State {
             threads: BTreeMap::new(),
             notices: Vec::new(),
             now: clock::now(),
+            fetch_after: 0,
         }
     }
 
@@ -139,18 +152,33 @@ impl State {
         self.notices.retain(|notice| keep(notice.time));
         self.threads
             .retain(|id, _| self.letters.iter().any(|letter| &letter.id == id));
-        self.outbox.retain(|e| self.threads.contains_key(&e.id));
+        self.outbox.retain(|e| {
+            self.letters
+                .iter()
+                .any(|l| l.from == e.from && l.id == e.id)
+        });
         self.rates.retain(|_, times| {
-            times.retain(|time| time.saturating_add(clock::DAY) > self.now);
+            times.retain(|time| time.saturating_add(DAY) > self.now);
             !times.is_empty()
         });
     }
 
-    pub fn note(&mut self, message: impl Into<String>) {
+    pub fn note(&mut self, sender: &str, message: impl Into<String>) {
+        let sender = if self.allowed.contains_key(sender) {
+            sender
+        } else {
+            ""
+        };
+        if self.notices.len() >= (MAX_ADDRESSES + 1) * NOTICES_PER_SENDER
+            || self.notices.iter().filter(|n| n.sender == sender).count() >= NOTICES_PER_SENDER
+        {
+            return;
+        }
         self.notices.push(Notice {
             time: self.now,
             message: message.into(),
             reported: false,
+            sender: sender.into(),
         });
     }
 
@@ -171,16 +199,40 @@ impl State {
         self.allowed.get(name).map(|code| format!("{name}#{code}"))
     }
 
+    pub fn find_letter(&self, reference: &str, accept: impl Fn(&Letter) -> bool) -> Result<usize> {
+        if !crate::wire::valid_ref(reference) {
+            return Err(Fail::input("use ID or SENDER/ID"));
+        }
+        let (sender, id) = reference
+            .split_once('/')
+            .map_or((None, reference), |(sender, id)| (Some(sender), id));
+        let mut matches = self.letters.iter().enumerate().filter(|(_, l)| {
+            accept(l) && l.id == id && sender.is_none_or(|sender| l.from == sender)
+        });
+        let (at, _) = matches
+            .next()
+            .ok_or_else(|| Fail::missing("no letter with that reference"))?;
+        if matches.next().is_some() {
+            return Err(Fail::input(
+                "that id has more than one sender; use SENDER/ID",
+            ));
+        }
+        Ok(at)
+    }
+
     pub fn reply_thread(&self, id: &str, line: &str) -> Result<String> {
-        self.threads
-            .get(id)
-            .filter(|_| {
-                self.letters
-                    .iter()
-                    .any(|l| l.id == id && l.line.as_deref() == Some(line))
+        let l = &self.letters[self.find_letter(id, |_| true)?];
+        if l.line.as_deref() != Some(line) {
+            return Err(Fail::missing("no letter with that reply id for this line"));
+        }
+        l.thread
+            .clone()
+            .or_else(|| {
+                (self.letters.iter().filter(|other| other.id == l.id).count() == 1)
+                    .then(|| self.threads.get(&l.id).cloned())
+                    .flatten()
             })
-            .cloned()
-            .ok_or_else(|| Fail::missing("no letter with that reply id for this line"))
+            .ok_or_else(|| Fail::missing("no saved thread for that letter"))
     }
 
     pub fn joined(&self) -> Result<()> {

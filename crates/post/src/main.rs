@@ -5,6 +5,7 @@ mod clock;
 mod fail;
 mod fsutil;
 mod home;
+mod limits;
 mod net;
 mod seal;
 mod server;
@@ -119,6 +120,9 @@ enum Mailbox {
         listen: String,
         #[arg(long)]
         store: PathBuf,
+        /// The HTTP origin used through an external private transport.
+        #[arg(long)]
+        origin: Option<String>,
     },
     Allow {
         line: String,
@@ -165,7 +169,11 @@ fn run(command: Command) -> Result<()> {
         Command::Start => client::stop(false),
         Command::Status { json } => client::status(json),
         Command::Mailbox { command } => match command {
-            Mailbox::Serve { listen, store } => server::serve(&listen, store),
+            Mailbox::Serve {
+                listen,
+                store,
+                origin,
+            } => server::serve(&listen, store, origin.as_deref()),
             Mailbox::Allow { line, store } => server::allow(&store, &line),
             Mailbox::Remove { name, store } => server::remove(&store, &name),
             Mailbox::Stop { store } => server::stop(&store, true),

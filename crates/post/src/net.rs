@@ -1,10 +1,9 @@
 //! Calls to the mailbox. Errors describe the operation using local wording.
 
-use std::time::Duration;
-
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::fail::{Fail, Result};
+use crate::limits::{CALL_TIMEOUT, FETCH_TIMEOUT, MAX_REPLY};
 
 pub fn valid_url(url: &str) -> bool {
     let Ok(uri) = url.parse::<ureq::http::Uri>() else {
@@ -23,24 +22,32 @@ pub fn call<T: DeserializeOwned>(url: &str, path: &str, body: &impl Serialize) -
             "the mailbox could not be reached or gave an invalid reply",
         )
     };
+    let body = serde_json::to_value(body).map_err(|_| down())?;
+    let timeout = if path == "/fetch" {
+        FETCH_TIMEOUT
+    } else {
+        CALL_TIMEOUT
+    };
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .proxy(None)
         .max_redirects(0)
-        .timeout_global(Some(Duration::from_millis(1_500)))
+        .timeout_global(Some(timeout))
         .build()
         .into();
-    let bytes = serde_json::to_vec(body).map_err(|_| down())?;
-    let mut reply = agent
+    let bytes = serde_json::to_vec(&body).map_err(|_| down())?;
+    let mut request = agent
         .post(format!("{}{path}", url.trim_end_matches('/')))
-        .header("Content-Type", "application/json")
-        .send(&bytes[..])
-        .map_err(|_| down())?;
+        .header("Content-Type", "application/json");
+    if let Some(token) = body["token"].as_str() {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    let mut reply = request.send(&bytes[..]).map_err(|_| down())?;
     let status = reply.status().as_u16();
     let bytes = reply
         .body_mut()
         .with_config()
-        .limit(24 * 1024 * 1024)
+        .limit(MAX_REPLY as u64)
         .read_to_vec()
         .map_err(|_| down())?;
     match status {
@@ -51,6 +58,7 @@ pub fn call<T: DeserializeOwned>(url: &str, path: &str, body: &impl Serialize) -
         404 => Err(Fail::refused(
             "the mailbox does not know that correspondent",
         )),
+        413 => Err(Fail::input("the sealed envelope is too large")),
         410 => Err(Fail::refused(
             "no one-time keys are available for that correspondent",
         )),

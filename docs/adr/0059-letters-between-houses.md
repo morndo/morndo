@@ -10,8 +10,11 @@ in the letter. A letter carries information and cannot change a setting
 or start work.
 
 The mailbox listens on loopback. Any connection between houses is set
-up separately. It routes sealed envelopes and distributes signed
-one-time keys. The homes use vodozemac's Olm sessions. The mailbox and
+up separately. A join signs the keeper's configured HTTP origin and
+mailbox identity, and each home uses a routing token scoped to that
+mailbox. The keeper routes bounded pages of sealed envelopes and
+distributes signed one-time keys under per-address and per-pair
+limits. It reserves request capacity for admitted homes. The homes use vodozemac's Olm sessions. The mailbox and
 recipient each apply a rolling limit of 20 letters per sender in 24
 hours. A failed receipt defers later letters from that sender until
 the preceding letter can be taken in. Other senders can continue. A
@@ -19,8 +22,11 @@ home or the keeper can stop delivery from another process.
 
 A home set up for drafts keeps each letter until release with the
 digest of the receiver's full line, subject, reply id and text. Removing
-a line discards its open drafts. Homes keep 30 days of history. Incoming
-subjects and text become visible in history after opening. Access to the
+a line discards its open drafts. A reply draft keeps its original
+thread. A receipt belongs to one sender and id, and `sent` means the
+mailbox accepted it. Homes keep 30 days of history from creation or
+first arrival. Incoming subjects and text become visible in history
+after opening. Access to the
 home directory gives access to its letters and keys.
 
 The relay in ADR 0055 serves signed documents and owner-approved

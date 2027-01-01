@@ -3,11 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const MAX_TEXT: usize = 8 * 1024;
-pub const MAX_ABOUT: usize = 200;
-pub const ONE_TIME_KEYS: usize = 20;
-pub const MAX_WAITING: usize = 200;
-pub const MAX_REQUEST: usize = 128 * 1024;
+use crate::limits::{HEX_ID, MAX_ADDRESS, MAX_SEALED};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SignedKey {
@@ -37,13 +33,17 @@ pub struct Join {
     pub token: String,
     #[serde(default)]
     pub proof: String,
+    pub origin: String,
+    pub mailbox: String,
     pub keys: Vec<SignedKey>,
 }
 
 impl Join {
     pub fn signing_bytes(&self) -> Vec<u8> {
         serde_json::to_vec(&(
-            "morndo-post join v1",
+            "morndo-post join v2",
+            &self.origin,
+            &self.mailbox,
             &self.name,
             &self.curve,
             &self.ed,
@@ -51,6 +51,11 @@ impl Join {
         ))
         .expect("strings serialize to JSON")
     }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct MailboxId {
+    pub mailbox: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -97,11 +102,15 @@ pub struct Fetch {
     pub name: String,
     pub token: String,
     pub wait_ms: u64,
+    #[serde(default)]
+    pub after: u64,
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct Fetched {
     pub messages: Vec<Envelope>,
+    #[serde(default)]
+    pub more: bool,
     /// One-time keys the mailbox still holds for this address.
     pub left: usize,
 }
@@ -120,11 +129,11 @@ pub fn valid_address(a: &str) -> bool {
             && p.bytes()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c))
     };
-    a.len() <= 64 && a.split_once('@').is_some_and(|(n, h)| part(n) && part(h))
+    a.len() <= MAX_ADDRESS && a.split_once('@').is_some_and(|(n, h)| part(n) && part(h))
 }
 
 pub fn valid_id(id: &str) -> bool {
-    id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit())
+    id.len() == HEX_ID && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 pub fn parse_line(line: &str) -> Option<(&str, &str)> {
@@ -141,5 +150,25 @@ pub fn parse_line(line: &str) -> Option<(&str, &str)> {
         Some((name, code))
     } else {
         None
+    }
+}
+
+pub fn valid_ref(value: &str) -> bool {
+    value.split_once('/').map_or_else(
+        || valid_id(value),
+        |(name, id)| valid_address(name) && valid_id(id),
+    )
+}
+
+impl Envelope {
+    pub fn shape_ok(&self) -> bool {
+        valid_address(&self.from)
+            && valid_address(&self.to)
+            && valid_id(&self.id)
+            && self.body.len() <= MAX_SEALED
+            && self
+                .body
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
     }
 }

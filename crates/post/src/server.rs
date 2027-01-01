@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::{HttpBody, to_bytes};
@@ -18,15 +18,39 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, Semaphore};
 
-use crate::clock::{self, RETENTION};
+use crate::clock;
 use crate::fail::{Fail, Result};
+use crate::limits::*;
 use crate::wire::*;
 use crate::{fsutil, seal};
 
-const MAX_STORED_KEYS: usize = 100;
-const LONGEST_POLL_MS: u64 = 30_000;
-const BODY_TIMEOUT: Duration = Duration::from_secs(2);
-const STORE_CHECK: Duration = Duration::from_millis(100);
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Access {
+    mailbox: String,
+    allowed: BTreeMap<String, String>,
+    tokens: BTreeMap<String, String>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Daily {
+    day: u64,
+    count: usize,
+}
+
+impl Daily {
+    fn take(&mut self, now: u64, limit: usize) -> bool {
+        let day = (now / DAY).max(self.day);
+        if day != self.day {
+            self.day = day;
+            self.count = 0;
+        }
+        if self.count >= limit {
+            return false;
+        }
+        self.count += 1;
+        true
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 struct Account {
@@ -34,20 +58,25 @@ struct Account {
     ed: String,
     token_sha: String,
     keys: Vec<SignedKey>,
-    /// A one-time key is handed out at most once.
+    #[serde(default)]
+    writes: Daily,
+    #[serde(default)]
+    claims: BTreeMap<String, VecDeque<u64>>,
+    #[serde(default, skip_serializing)]
     handed: BTreeSet<String>,
     queue: Vec<Envelope>,
 }
 
 impl Account {
-    fn add_keys(&mut self, keys: Vec<SignedKey>) {
-        for k in keys {
+    fn add_keys(&mut self, keys: Vec<SignedKey>, used: Option<&BTreeSet<String>>) {
+        for k in keys.into_iter().take(ONE_TIME_KEYS) {
             if k.key.len() != 43 || k.sig.len() != 86 {
                 continue;
             }
-            let known =
-                self.handed.contains(&k.key) || self.keys.iter().any(|have| have.key == k.key);
-            if !known && self.keys.len() < MAX_STORED_KEYS {
+            let known = used.is_some_and(|keys| keys.contains(&sha(&k.key)))
+                || self.handed.contains(&k.key)
+                || self.keys.iter().any(|have| have.key == k.key);
+            if !known && self.keys.len() < ONE_TIME_KEYS {
                 self.keys.push(k);
             }
         }
@@ -59,8 +88,12 @@ struct Data {
     next_n: u64,
     allowed: BTreeMap<String, String>,
     accounts: BTreeMap<String, Account>,
+    #[serde(default, skip_serializing)]
     retired_keys: BTreeMap<String, BTreeSet<String>>,
-    rates: BTreeMap<String, VecDeque<u64>>,
+    #[serde(default)]
+    used_keys: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default)]
+    mailbox: String,
     seen: BTreeMap<String, BTreeMap<String, u64>>,
     stopped: bool,
     revision: u64,
@@ -103,20 +136,46 @@ impl Data {
         if stop { Err(stopped()) } else { Ok(account) }
     }
 
-    fn revoke(&mut self, name: &str) {
-        if let Some(account) = self.accounts.remove(name) {
-            self.retired_keys
-                .entry(account.ed)
-                .or_default()
-                .extend(account.handed);
+    fn access(&self) -> Access {
+        Access {
+            mailbox: self.mailbox.clone(),
+            allowed: self.allowed.clone(),
+            tokens: self
+                .accounts
+                .iter()
+                .map(|(name, a)| (a.token_sha.clone(), name.clone()))
+                .collect(),
         }
+    }
+
+    fn migrate_keys(&mut self) {
+        for (name, account) in &mut self.accounts {
+            let retired = self.retired_keys.remove(&account.ed).unwrap_or_default();
+            if !retired.is_empty() || !account.handed.is_empty() {
+                self.used_keys.entry(name.clone()).or_default().extend(
+                    std::mem::take(&mut account.handed)
+                        .into_iter()
+                        .chain(retired)
+                        .map(|key| sha(&key)),
+                );
+            }
+        }
+        self.retired_keys.clear();
+    }
+
+    fn revoke(&mut self, name: &str) {
+        self.accounts.remove(name);
         for account in self.accounts.values_mut() {
             account.queue.retain(|e| e.from != name);
+            account.claims.remove(name);
         }
     }
 
     fn join(&mut self, r: Join) -> Reply {
         let code = seal::line_code(&r.curve, &r.ed).ok();
+        if r.mailbox != self.mailbox {
+            return denied();
+        }
         if code.is_none()
             || self.allowed.get(&r.name) != code.as_ref()
             || r.token.len() != 64
@@ -136,15 +195,23 @@ impl Data {
         if self.stopped {
             return stopped();
         }
-        let account = self.accounts.entry(r.name).or_insert_with(|| Account {
-            curve: r.curve.clone(),
-            ed: r.ed.clone(),
-            token_sha,
-            keys: Vec::new(),
-            handed: self.retired_keys.remove(&r.ed).unwrap_or_default(),
-            queue: Vec::new(),
-        });
-        account.add_keys(r.keys);
+        let account = self
+            .accounts
+            .entry(r.name.clone())
+            .or_insert_with(|| Account {
+                curve: r.curve.clone(),
+                ed: r.ed.clone(),
+                token_sha,
+                keys: Vec::new(),
+                writes: Daily::default(),
+                claims: BTreeMap::new(),
+                handed: BTreeSet::new(),
+                queue: Vec::new(),
+            });
+        if !account.writes.take(self.now, WRITES_PER_DAY) {
+            return write_limited(self.now);
+        }
+        account.add_keys(r.keys, self.used_keys.get(&r.name));
         (
             StatusCode::OK,
             json!(Joined {
@@ -173,22 +240,64 @@ impl Data {
         if let Err(e) = self.active(&r.from, &r.token) {
             return e;
         }
-        let Some(account) = self.accounts.get_mut(&r.name) else {
+        if r.from == r.name {
+            return denied();
+        }
+        let Some(target) = self.accounts.get(&r.name) else {
             return denied();
         };
-        if account.keys.is_empty() {
+        if target.keys.is_empty()
+            || self
+                .used_keys
+                .get(&r.name)
+                .is_some_and(|keys| keys.len() >= USED_KEYS)
+        {
             return refuse(StatusCode::GONE, "no one-time keys available");
         }
-        let key = account.keys.remove(0);
-        account.handed.insert(key.key.clone());
+        let now = self.now;
+        let asker = self
+            .accounts
+            .get_mut(&r.from)
+            .expect("authenticated address");
+        let all: usize = asker.claims.values().map(VecDeque::len).sum();
+        let pair = asker.claims.entry(r.name.clone()).or_default();
+        if all >= CLAIMS_PER_ADDRESS || pair.len() >= CLAIMS_PER_PAIR {
+            let first = if pair.len() >= CLAIMS_PER_PAIR {
+                pair.front().copied()
+            } else {
+                asker
+                    .claims
+                    .values()
+                    .filter_map(|times| times.front().copied())
+                    .min()
+            };
+            return limited(now, first.unwrap_or(now).saturating_add(DAY));
+        }
+        if !asker.writes.take(now, WRITES_PER_DAY) {
+            return write_limited(now);
+        }
+        pair.push_back(now);
+        let target = self.accounts.get_mut(&r.name).expect("checked target");
+        let key = target.keys.remove(0);
+        self.used_keys
+            .entry(r.name)
+            .or_default()
+            .insert(sha(&key.key));
         (StatusCode::OK, json!(key))
     }
 
     fn keys(&mut self, r: Publish) -> Reply {
-        match self.active(&r.name, &r.token) {
-            Ok(account) => account.add_keys(r.keys),
-            Err(e) => return e,
+        if let Err(e) = self.active(&r.name, &r.token) {
+            return e;
         }
+        let account = self
+            .accounts
+            .get_mut(&r.name)
+            .expect("authenticated address");
+        if !account.writes.take(self.now, WRITES_PER_DAY) {
+            return write_limited(self.now);
+        }
+        account.add_keys(r.keys, self.used_keys.get(&r.name));
         accepted()
     }
 
@@ -197,8 +306,21 @@ impl Data {
         if let Err(e) = self.active(&envelope.from, &r.token) {
             return e;
         }
-        if !valid_id(&envelope.id) || seal::message(&envelope).is_none() {
+        if envelope.body.len() > MAX_SEALED {
+            return refuse(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "sealed envelope is too large",
+            );
+        }
+        if !envelope.shape_ok() || seal::message(&envelope).is_none() {
             return refuse(StatusCode::BAD_REQUEST, "invalid envelope");
+        }
+        let sender = self
+            .accounts
+            .get_mut(&envelope.from)
+            .expect("authenticated address");
+        if !sender.writes.take(self.now, WRITES_PER_DAY) {
+            return write_limited(self.now);
         }
         if self
             .seen
@@ -207,25 +329,33 @@ impl Data {
         {
             return accepted();
         }
+        let queued = self
+            .accounts
+            .values()
+            .flat_map(|a| &a.queue)
+            .filter(|e| e.from == envelope.from)
+            .count();
         let Some(account) = self.accounts.get_mut(&envelope.to) else {
             return denied();
         };
-        let times = self.rates.entry(envelope.from.clone()).or_default();
-        if let Some(retry_at) = clock::retry_at(times) {
-            return (
-                StatusCode::TOO_MANY_REQUESTS,
-                json!({
-                    "error": "daily limit reached", "retry_at": retry_at, "retry_after": retry_at.saturating_sub(self.now)
-                }),
-            );
+        let mut recent: Vec<_> = self
+            .seen
+            .get(&envelope.from)
+            .into_iter()
+            .flat_map(|ids| ids.values())
+            .filter(|time| time.saturating_add(DAY) > self.now)
+            .copied()
+            .collect();
+        if recent.len() >= LETTERS_PER_DAY {
+            recent.sort_unstable();
+            return limited(self.now, recent[0].saturating_add(DAY));
         }
-        if account.queue.len() >= MAX_WAITING {
+        if queued >= QUEUED_PER_SENDER {
             return refuse(
                 StatusCode::INSUFFICIENT_STORAGE,
-                "the receiver's mailbox is full",
+                "the sender's queue is full",
             );
         }
-        times.push_back(self.now);
         self.seen
             .entry(envelope.from.clone())
             .or_default()
@@ -238,8 +368,17 @@ impl Data {
     }
 
     fn ack(&mut self, r: Ack) -> Reply {
+        let now = self.now;
         match self.active(&r.name, &r.token) {
-            Ok(account) => account.queue.retain(|e| !r.ns.contains(&e.n)),
+            Ok(account) => {
+                if r.ns.len() > PAGE_ROWS {
+                    return refuse(StatusCode::BAD_REQUEST, "too many receipts");
+                }
+                if !account.writes.take(now, WRITES_PER_DAY) {
+                    return write_limited(now);
+                }
+                account.queue.retain(|e| !r.ns.contains(&e.n));
+            }
             Err(e) => return e,
         }
         accepted()
@@ -258,13 +397,26 @@ impl Data {
         });
         for account in self.accounts.values_mut() {
             account.queue.retain(|e| keep(e.time));
+            account.claims.retain(|_, times| {
+                times.retain(|time| time.saturating_add(DAY) > now);
+                !times.is_empty()
+            });
         }
-        self.rates.retain(|_, times| {
-            times.retain(|time| time.saturating_add(clock::DAY) > now);
-            !times.is_empty()
-        });
         true
     }
+}
+
+fn limited(now: u64, retry_at: u64) -> Reply {
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        json!({
+            "error": "daily limit reached", "retry_at": retry_at, "retry_after": retry_at.saturating_sub(now)
+        }),
+    )
+}
+
+fn write_limited(now: u64) -> Reply {
+    limited(now, (now / DAY + 1).saturating_mul(DAY))
 }
 
 fn store_error(_: std::io::Error) -> Fail {
@@ -281,8 +433,26 @@ fn transaction<T>(store: &Path, work: impl FnOnce(&mut Data) -> (T, bool)) -> Re
         .map_err(store_error)?
         .unwrap_or_default();
     let advanced = data.advance();
+    let access_file = store.join("access.json");
+    let before = fsutil::load::<Access>(&access_file)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     let (result, changed) = work(&mut data);
-    if advanced || changed {
+    let after = data.access();
+    if before != after {
+        // Revoke cheap admission before the durable store changes. Publish grants after it.
+        let mut restricted = before;
+        restricted
+            .tokens
+            .retain(|hash, _| after.tokens.contains_key(hash));
+        restricted
+            .allowed
+            .retain(|name, code| after.allowed.get(name) == Some(code));
+        fsutil::save(&access_file, &restricted).map_err(store_error)?;
+        fsutil::save(&path, &data).map_err(store_error)?;
+        fsutil::save(&access_file, &after).map_err(store_error)?;
+    } else if advanced || changed {
         fsutil::save(&path, &data).map_err(store_error)?;
     }
     Ok(result)
@@ -300,12 +470,32 @@ fn administer(store: &Path, update: impl FnOnce(&mut Data)) -> Result<()> {
 pub fn allow(store: &Path, line: &str) -> Result<()> {
     let (name, code) =
         parse_line(line).ok_or_else(|| Fail::input("a complete name@house line is required"))?;
+    let mut full = false;
     administer(store, |data| {
+        if !data.allowed.contains_key(name)
+            && !data.used_keys.contains_key(name)
+            && data
+                .allowed
+                .keys()
+                .chain(data.used_keys.keys())
+                .chain(data.seen.keys())
+                .collect::<BTreeSet<_>>()
+                .len()
+                >= MAX_ADDRESSES
+        {
+            full = true;
+            return;
+        }
         if data.allowed.get(name).is_some_and(|old| old != code) {
             data.revoke(name);
         }
         data.allowed.insert(name.into(), code.into());
-    })
+    })?;
+    if full {
+        Err(Fail::new(75, "the mailbox has no room for another address"))
+    } else {
+        Ok(())
+    }
 }
 
 pub fn remove(store: &Path, name: &str) -> Result<()> {
@@ -324,8 +514,52 @@ pub fn stop(store: &Path, stopped: bool) -> Result<()> {
 
 struct Mailbox {
     store: PathBuf,
+    loopback: String,
+    origin: Option<String>,
     slots: Semaphore,
+    strangers: Semaphore,
+    waiters: Semaphore,
+    addresses: Mutex<BTreeMap<String, usize>>,
+    waiting: Mutex<BTreeMap<String, usize>>,
+    daily: Mutex<BTreeMap<String, Daily>>,
     arrived: Notify,
+}
+
+struct AddressSlot<'a> {
+    counts: &'a Mutex<BTreeMap<String, usize>>,
+    name: &'a str,
+}
+
+impl<'a> AddressSlot<'a> {
+    fn take(
+        counts: &'a Mutex<BTreeMap<String, usize>>,
+        name: &'a str,
+        limit: usize,
+    ) -> Option<Self> {
+        let mut locked = counts.lock().expect("address slots");
+        let count = locked.entry(name.into()).or_default();
+        if *count >= limit {
+            return None;
+        }
+        *count += 1;
+        Some(Self { counts, name })
+    }
+}
+
+impl Drop for AddressSlot<'_> {
+    fn drop(&mut self) {
+        let mut locked = self.counts.lock().expect("address slots");
+        if let Some(count) = locked.get_mut(self.name) {
+            *count -= 1;
+            if *count == 0 {
+                locked.remove(self.name);
+            }
+        }
+    }
+}
+
+fn busy() -> Response {
+    response(refuse(StatusCode::SERVICE_UNAVAILABLE, "too many requests"))
 }
 
 fn parse<T: DeserializeOwned>(body: &[u8]) -> std::result::Result<T, Reply> {
@@ -351,6 +585,28 @@ fn failed() -> Reply {
     )
 }
 
+fn page(account: &Account, after: u64, changed: bool) -> Fetched {
+    let mut messages = Vec::new();
+    let mut bytes = 0;
+    let mut more = false;
+    if !changed {
+        for envelope in account.queue.iter().filter(|e| e.n > after && e.shape_ok()) {
+            let size = serde_json::to_vec(envelope).expect("envelope JSON").len() + 1;
+            if messages.len() == PAGE_ROWS || bytes + size > PAGE_BYTES {
+                more = true;
+                break;
+            }
+            bytes += size;
+            messages.push(envelope.clone());
+        }
+    }
+    Fetched {
+        messages,
+        left: account.keys.len(),
+        more,
+    }
+}
+
 async fn fetch(mailbox: &Arc<Mailbox>, r: Fetch) -> Reply {
     let deadline = Instant::now() + Duration::from_millis(r.wait_ms.min(LONGEST_POLL_MS));
     let r = Arc::new(r);
@@ -368,15 +624,12 @@ async fn fetch(mailbox: &Arc<Mailbox>, r: Fetch) -> Reply {
                 let changed = revision.is_some_and(|before| before != current);
                 let reply = match data.active(&r.name, &r.token) {
                     Err(e) => Some(e),
-                    Ok(a) if changed || expired || !a.queue.is_empty() => {
-                        let messages = if changed { Vec::new() } else { a.queue.clone() };
-                        Some((
-                            StatusCode::OK,
-                            json!(Fetched {
-                                messages,
-                                left: a.keys.len()
-                            }),
-                        ))
+                    Ok(a)
+                        if changed
+                            || expired
+                            || a.queue.iter().any(|e| e.n > r.after && e.shape_ok()) =>
+                    {
+                        Some((StatusCode::OK, json!(page(a, r.after, changed))))
                     }
                     Ok(_) => None,
                 };
@@ -396,7 +649,32 @@ async fn fetch(mailbox: &Arc<Mailbox>, r: Fetch) -> Reply {
 
 async fn handle(State(mailbox): State<Arc<Mailbox>>, request: Request) -> Response {
     let Ok(_slot) = mailbox.slots.try_acquire() else {
-        return response(refuse(StatusCode::SERVICE_UNAVAILABLE, "too many requests"));
+        return busy();
+    };
+    let access = match fsutil::load::<Access>(&mailbox.store.join("access.json")) {
+        Ok(Some(access)) => access,
+        _ => return response(failed()),
+    };
+    let header_token = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .filter(|v| v.len() == 64)
+        .map(str::to_owned);
+    let owner = header_token
+        .as_deref()
+        .and_then(|token| access.tokens.get(&sha(token)));
+    let (_stranger, _known) = if let Some(name) = owner {
+        let Some(known) = AddressSlot::take(&mailbox.addresses, name, PER_ADDRESS) else {
+            return busy();
+        };
+        (None, Some(known))
+    } else {
+        let Ok(stranger) = mailbox.strangers.try_acquire() else {
+            return busy();
+        };
+        (Some(stranger), None)
     };
     if request.method() != Method::POST {
         return response(refuse(StatusCode::METHOD_NOT_ALLOWED, "use POST"));
@@ -413,6 +691,11 @@ async fn handle(State(mailbox): State<Arc<Mailbox>>, request: Request) -> Respon
         ));
     }
     let path = request.uri().path().to_owned();
+    let origin = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .map(|authority| format!("http://{authority}"));
     let body = match tokio::time::timeout(BODY_TIMEOUT, to_bytes(request.into_body(), MAX_REQUEST))
         .await
     {
@@ -430,11 +713,70 @@ async fn handle(State(mailbox): State<Arc<Mailbox>>, request: Request) -> Respon
             ));
         }
     };
+    if path == "/identity" {
+        return response((
+            StatusCode::OK,
+            json!(MailboxId {
+                mailbox: access.mailbox
+            }),
+        ));
+    }
+    if path == "/join" {
+        let r: Join = match parse(&body) {
+            Ok(r) => r,
+            Err(e) => return response(e),
+        };
+        if r.mailbox != access.mailbox
+            || Some(&r.origin) != origin.as_ref()
+            || (r.origin != mailbox.loopback && Some(&r.origin) != mailbox.origin.as_ref())
+            || !access.allowed.contains_key(&r.name)
+            || seal::line_code(&r.curve, &r.ed).ok().as_ref() != access.allowed.get(&r.name)
+            || !seal::verify_join(&r)
+        {
+            return response(denied());
+        }
+    } else {
+        let Some(name) = owner else {
+            return response(denied());
+        };
+        let request: Value = match parse(&body) {
+            Ok(value) => value,
+            Err(e) => return response(e),
+        };
+        if request["token"].as_str() != header_token.as_deref()
+            || request.get("from").unwrap_or(&request["name"]).as_str() != Some(name)
+        {
+            return response(denied());
+        }
+        let now = clock::now();
+        let mut daily = mailbox.daily.lock().expect("request counts");
+        daily.retain(|address, _| access.tokens.values().any(|known| known == address));
+        if !daily
+            .entry(name.clone())
+            .or_default()
+            .take(now, READS_PER_DAY)
+        {
+            return response(write_limited(now));
+        }
+    }
     if path == "/fetch" {
-        return response(match parse(&body) {
-            Ok(r) => fetch(&mailbox, r).await,
-            Err(e) => e,
-        });
+        let r: Fetch = match parse(&body) {
+            Ok(r) => r,
+            Err(e) => return response(e),
+        };
+        return if r.wait_ms != 0 {
+            let Ok(_waiter) = mailbox.waiters.try_acquire() else {
+                return busy();
+            };
+            let name = r.name.clone();
+            let Some(_address) = AddressSlot::take(&mailbox.waiting, &name, WAITERS_PER_ADDRESS)
+            else {
+                return busy();
+            };
+            response(fetch(&mailbox, r).await)
+        } else {
+            response(fetch(&mailbox, r).await)
+        };
     }
     let store = mailbox.store.clone();
     let is_send = path == "/send";
@@ -469,7 +811,11 @@ async fn handle(State(mailbox): State<Arc<Mailbox>>, request: Request) -> Respon
     response(reply)
 }
 
-pub fn serve(listen: &str, store: PathBuf) -> Result<()> {
+pub fn serve(listen: &str, store: PathBuf, origin: Option<&str>) -> Result<()> {
+    if origin.is_some_and(|o| !crate::net::valid_url(o)) {
+        return Err(Fail::input("--origin wants an HTTP origin"));
+    }
+    let origin = origin.map(|o| o.trim_end_matches('/').to_owned());
     let addr: SocketAddr = listen
         .parse()
         .map_err(|_| Fail::input("--listen wants an address like 127.0.0.1:PORT"))?;
@@ -481,7 +827,19 @@ pub fn serve(listen: &str, store: PathBuf) -> Result<()> {
     server
         .try_lock()
         .map_err(|_| Fail::new(69, "a mailbox already serves this store"))?;
-    transaction(&store, |_| ((), false))?;
+    let access_path = store.join("access.json");
+    let id = seal::random_hex(HEX_ID / 2)?;
+    transaction(&store, |data| {
+        if data.mailbox.is_empty() {
+            data.mailbox = id;
+        }
+        data.migrate_keys();
+        ((), true)
+    })?;
+    transaction(&store, |data| {
+        (fsutil::save(&access_path, &data.access()), false)
+    })?
+    .map_err(store_error)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .max_blocking_threads(4)
@@ -497,7 +855,14 @@ pub fn serve(listen: &str, store: PathBuf) -> Result<()> {
             .map_err(|_| Fail::disk("cannot get the listening address"))?;
         let mailbox = Arc::new(Mailbox {
             store,
-            slots: Semaphore::new(64),
+            loopback: format!("http://{bound}"),
+            origin,
+            slots: Semaphore::new(REQUESTS),
+            strangers: Semaphore::new(UNADMITTED),
+            waiters: Semaphore::new(WAITERS),
+            addresses: Mutex::default(),
+            waiting: Mutex::default(),
+            daily: Mutex::default(),
             arrived: Notify::new(),
         });
         let app = Router::new().fallback(handle).with_state(mailbox);
