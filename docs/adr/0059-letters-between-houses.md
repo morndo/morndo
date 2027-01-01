@@ -1,0 +1,42 @@
+# ADR 0059 — Letters between houses
+
+**Status** Accepted
+
+Two houses can exchange sealed letters with `morndo-post`. Each home
+makes its keys offline. Its owner gives the other home a
+`name@house#code` line and gives the mailbox keeper the same line. The
+recipient checks the sender's keys against its added line before taking
+in the letter. A letter carries information and cannot change a setting
+or start work.
+
+The mailbox listens on loopback. Any connection between houses is set
+up separately. A join signs the keeper's configured HTTP origin and
+mailbox identity, and each home uses a routing token scoped to that
+mailbox. A pending join retains its token until the mailbox confirms
+the join or explicitly refuses it. The keeper routes bounded pages of sealed envelopes and
+distributes signed one-time keys under per-address and per-pair
+limits. It reserves request capacity for admitted homes. An address
+already counted toward capacity can be allowed again. The homes use
+vodozemac's Olm sessions. A newly opened incoming session can replace
+a sending session that has never received a letter. Removing and
+adding a correspondent makes the next send open a fresh session. A
+home keeps a bounded number of sessions for opening in-flight letters
+from the same key and reports unanswered sends in its local status.
+The mailbox and recipient each apply a rolling limit of 20 letters
+per sender in 24 hours. The home saves the first deferred envelope
+and its mailbox number before paging past it. It revisits skipped
+letters after resolving that envelope. Other senders can continue.
+A home or the keeper can stop delivery from another process.
+
+A home set up for drafts keeps each letter until release with the
+digest of the receiver's full line, subject, reply id and text. Removing
+a line discards its open drafts. A reply draft keeps its original
+thread. A receipt belongs to one sender and id, and `sent` means the
+mailbox accepted it. Homes keep 30 days of history from creation or
+first arrival. Incoming subjects and text become visible in history
+after opening. Access to the
+home directory gives access to its letters and keys.
+
+The relay in ADR 0055 serves signed documents and owner-approved
+questions for other makers. Letters have their own program and store
+because they use a different trust relationship and delivery contract.

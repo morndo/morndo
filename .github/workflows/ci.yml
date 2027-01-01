@@ -378,7 +378,7 @@ jobs:
             target
           key: sessions-rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
 
-      - run: cargo test --locked -p session-api -p sessions
+      - run: cargo test --locked -p session-api -p sessions -p morndo-post
 
       - run: cargo run --locked -p session-api --bin export-session-schema -- --check
 
