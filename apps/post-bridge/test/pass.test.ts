@@ -701,3 +701,11 @@ it("reports an external send after an approved attempt leaves the draft unsealed
   await good();
   expect(await messages()).toContainEqual(expect.objectContaining({ text: "An outgoing letter was sent without a bridge release." }));
 });
+
+it("discards a draft with an invisible character in its saved receiver", async () => {
+  save({ letters: [{ ...letter(garden, "The shed is ready."), to: "larch\u200b@fern" }] });
+  await good();
+  expect(await requests()).toEqual([]);
+  expect(load().letters[0]?.state).toBe("discarded");
+  expect(await messages()).toEqual([expect.objectContaining({ text: "An outgoing letter was discarded by the literal display rule." })]);
+});

@@ -25,14 +25,23 @@ const validReference = (value: unknown) => {
   return extra === undefined && (id === undefined ? validId(from) : address(from) && validId(id));
 };
 
+const hiddenAddress = (value: unknown) =>
+  typeof value === "string" && value.length <= 128 && Array.from(value).some(hiddenCharacter);
+
 function validLetter(l: Letter): boolean {
   const hidden = l.direction === "incoming" && l.state !== "read";
   const peer = l.direction === "incoming" ? l.from : l.to;
-  return validId(l.id) && address(l.from) && address(l.to) &&
+  // Preserve a damaged outgoing receiver long enough to discard its draft by
+  // id and report the display rule. Never pass that receiver to a command.
+  const unreadableReceiver = l.direction === "outgoing" && hiddenAddress(l.to);
+  const unreadableLine = l.direction === "outgoing" && hiddenAddress(l.line);
+  const validLine = l.line === null || (typeof l.line === "string" &&
+    ((l.line.startsWith(peer + "#") && /^[0-9abcdefghjkmnpqrstvwxyz]{26}$/.test(l.line.slice(peer.length + 1))) ||
+      unreadableLine || (unreadableReceiver && l.line.length <= 128)));
+  return validId(l.id) && address(l.from) && (address(l.to) || unreadableReceiver) &&
     (hidden ? l.about === null && l.text === null : typeof l.about === "string" && typeof l.text === "string") &&
     Number.isSafeInteger(l.bytes) && l.bytes >= 1 && l.bytes <= 8192 &&
-    (l.text === null || Buffer.byteLength(l.text) === l.bytes) &&
-    (l.line === null || typeof l.line === "string" && l.line.startsWith(peer + "#") && /^[0-9abcdefghjkmnpqrstvwxyz]{26}$/.test(l.line.slice(peer.length + 1))) &&
+    (l.text === null || Buffer.byteLength(l.text) === l.bytes) && validLine &&
     (l.reply_to === null || validReference(l.reply_to)) &&
     (l.digest === null || validDigest(l.digest)) &&
     Number.isSafeInteger(l.time) && l.time >= 0 && l.time <= 8.64e12 &&
@@ -109,7 +118,7 @@ export function guard(home: string, credentials: { manager: string; outside: str
   };
   return {
     rule: (l: OpenLetter) => {
-      const fields = [l.line ?? l.to, l.about, l.reply_to ?? "", l.text];
+      const fields = [l.to, l.line ?? "", l.about, l.reply_to ?? "", l.text];
       if (fields.some(value => redact(value) !== value)) return "redaction";
       if (privateHit(fields.join("\n"))) return "private";
       if (fields.some(value => Array.from(value).some(hiddenCharacter))) return "display";
