@@ -13,6 +13,9 @@ import { ApiError } from "../../web/src/lib/api.ts";
 import { postAnswer } from "../../web/src/lib/catchup/answer.ts";
 import { log } from "../src/adapters/log.ts";
 import type { LedgerItem } from "../src/adapters/ledger.ts";
+import { BriefService } from "../src/application/brief-service.ts";
+import { EscalationService } from "../src/application/escalation-service.ts";
+import { ManagerQueue } from "../src/application/manager-queue.ts";
 import { cockpitLaneId } from "../src/application/cockpit-views/common.ts";
 import type { SessionAsk } from "../src/application/session-asks.ts";
 import { signinAsk } from "../src/application/signin-asks.ts";
@@ -1139,4 +1142,39 @@ it("logs a collision with a filed id only once across polls and settlement", asy
     s.started.escalations.poll();
     expect(warn.mock.calls).toEqual([["Buttons use a reserved brief id d-1"]]);
   } finally { warn.mockRestore(); }
+});
+
+it("keeps the owner's brief answer when settlement cancels its Manager delivery", async () => {
+  const { started } = await start({ items: [], firstHistory: [] });
+  const queued = (id: string) => ({
+    id, node: "sample-node", target: { lane: "manager" }, state: "queued" as const, queuedAt: NOW, notAfter: DUE,
+  });
+  const queue = new ManagerQueue({
+    store: started.store, on: true, lane: "manager", now: () => NOW,
+    deliveries: {
+      deliver: async ({ id }) => ({ ok: true, delivery: queued(id) }),
+      cancel: async id => ({ ok: true, delivery: { ...queued(id), state: "given_up", why: "cancelled" } }),
+      get: async () => null, subscribe: () => () => {}, stickyLanes: async () => [], laneNodeOnline: async () => true,
+    },
+  });
+  const escalations: EscalationService = new EscalationService({
+    watch: { workers: () => [{ id: MANAGER, name: "manager" }], history: () => [], openQuestions: () => [], screen: () => undefined },
+    ledger: null, store: started.store, managerName: "manager", queue, now: () => NOW,
+    send: async () => ({ problem: null, typedAt: NOW }), briefs: () => briefs.sightings(),
+  });
+  const briefs: BriefService = new BriefService({ store: started.store, escalations, managerName: "manager", managerWorkerId: () => MANAGER, now: () => NOW });
+  const manager = { kind: "manager" as const, name: "manager", token: "sample-manager" };
+  const filed = briefs.file({ kind: "markdown", text: guideBrief() }, manager, false);
+  if (filed.ok !== "filed") throw new Error("sample brief was refused");
+  const owner = started.access.authenticate(await started.cookie(), false);
+  expect(owner).not.toBeNull();
+  const result = await escalations.answer(owner!, filed.id, { kind: "option", key: "b" }, "sample-queued-tap");
+  expect(result.ok).toBe(true);
+  expect(queue.answersTo(filed.id)[0]?.state).toBe("queued");
+  expect(briefs.settle(manager, filed.id, null).ok).toBe(true);
+  await expect.poll(() => queue.answersTo(filed.id)[0]?.state).toBe("given_up");
+  expect(started.store.decision(filed.id)?.delivery).toBeUndefined();
+  expect(briefs.show(manager, filed.id)).toMatchObject({
+    ok: true, request: { status: "settled", answer: { byOwner: true, version: 1, key: "b", label: "Extend the triage script" } },
+  });
 });

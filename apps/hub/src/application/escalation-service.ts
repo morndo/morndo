@@ -505,6 +505,18 @@ export class EscalationService {
       this.#store.replaceDecisionIf(id, expected.at, { ...expected, delivery: { state: "uncertain", at: null } }, expected.briefVersion);
       log.warn(`answer to ${id} may have reached the manager (typed, never seen taken): it stays answered and is never typed again`);
     } else if (view.state === "given_up") {
+      const brief = expected.briefVersion === undefined ? null : this.#store.brief(id);
+      const saved = brief?.state === "settled" && brief.version === expected.briefVersion
+        ? this.#store.decision(id) : null;
+      if (saved && saved.briefVersion === expected.briefVersion && sameDecision(saved, expected)) {
+        // Settlement can cancel the queue's copy before the Manager sees it.
+        // The authenticated answer to the settled brief remains the owner's.
+        const { delivery: _delivery, ...answer } = saved;
+        this.#store.replaceDecisionIf(id, saved.at, answer, saved.briefVersion);
+        const live = this.#x.get(id)?.decision;
+        if (live && sameDecision(live, expected)) delete live.delivery;
+        return;
+      }
       this.#x.withdraw(id, expected);
       this.#store.dropDecisionIf(id, expected.at, expected.briefVersion);
       log.warn(`answer to ${id} not delivered (${view.why ?? "given up"}): the ask is open again`);
