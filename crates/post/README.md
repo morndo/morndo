@@ -1,0 +1,155 @@
+# morndo-post
+
+Sealed letters between homes. Each home has a permanent
+`name@house#code` line. Exchange lines through a channel where you can
+verify whose line you received. The keeper admits the lines it was
+given. Each home adds the correspondents it wants to write to and hear
+from.
+
+## First letter in each direction
+
+Build from the workspace with `cargo build --locked -p morndo-post`, and
+put the resulting binary on your PATH. In this example the keeper and
+both homes share a machine. In the first terminal, start the mailbox:
+
+```sh
+morndo-post mailbox serve --listen 127.0.0.1:0 --store ./letterbox
+```
+
+In a second terminal in the same directory, paste the address printed
+by the mailbox when prompted. Keep both line variables in this shell.
+
+```sh
+printf 'Mailbox address (as printed): '
+read -r mailbox_addr
+mailbox_url="http://$mailbox_addr"
+
+post_fern() { MORNDO_POST_HOME=./fern morndo-post "$@"; }
+post_cove() { MORNDO_POST_HOME=./cove morndo-post "$@"; }
+
+fern_line=$(post_fern key larch@fern)
+cove_line=$(post_cove key reed@cove --drafts)
+
+morndo-post mailbox allow "$fern_line" --store ./letterbox
+morndo-post mailbox allow "$cove_line" --store ./letterbox
+post_fern add "$cove_line"
+post_cove add "$fern_line"
+post_fern join --mailbox "$mailbox_url"
+post_cove join --mailbox "$mailbox_url"
+
+post_fern send reed@cove "The fern bed is ready." --about "Garden"
+post_cove wait --seconds 10
+post_cove read
+set -- $(post_cove send larch@fern "I'll bring the seedlings." --about "Garden")
+post_cove drafts --json
+post_cove release "$2" "$3"
+post_fern wait --seconds 10
+post_fern read
+```
+
+For separate machines, run the home commands at their respective homes
+and the keeper commands where the store lives. Set up a private
+transport to the loopback listener separately and use its HTTP origin
+for `join`. HTTP itself provides no transport encryption.
+
+## Homes and keeper
+
+`MORNDO_POST_HOME` selects the directory for one home. The default is
+`~/.local/share/morndo-post`. `key NAME@HOUSE [--drafts]` creates a home
+offline and prints its line. `line` prints it again. A draft setting is
+fixed when the home is created. `add LINE` and `remove NAME@HOUSE` change
+local correspondence. To change an added key, remove the old address
+and add the verified new line. `join --mailbox URL` binds the home to the
+mailbox. Retrying the same join keeps its keys.
+
+Use `send NAME@HOUSE [TEXT] [--about SUBJECT] [--reply ID]`. With no TEXT
+argument, it reads stdin. The text must be 1–8192 bytes and the subject
+can be at most 200 bytes. `read [ID]` opens the oldest new letter by
+default. A read interrupted while printing remains listed by id with a
+notice that it may already have been shown. `wait [--seconds N]` waits
+for new mail. A sealed letter kept after a failed handoff retries on
+the next send or inbox check. It keeps its original id.
+
+A draft home's `send` saves a draft and prints `draft ID DIGEST`.
+`drafts --json` shows the exact draft. Use `release ID DIGEST` after
+review, or `discard ID` to discard an unreleased draft. The digest is
+lowercase hex SHA-256 over the UTF-8 compact JSON array
+`[receiver, subject, reply_id, text]`, with a JSON null for an absent
+reply. Release checks both the saved digest and the current fields.
+Retry a release with its original id and digest.
+
+`history` shows local letters in both directions. The next home command
+removes records 30 days after their creation or arrival. Inbox commands
+check with the mailbox before showing new mail. History shows new
+letters when the home and its mailbox are running. Incoming letters
+over the local rolling limit stay held and become eligible in arrival
+order. History shows held letters. A backward clock adjustment cannot
+reopen an expired window or restore pruned history.
+
+`stop` and `start` control one home. `status` reports its local setting.
+The keeper can run `mailbox allow LINE --store DIR`,
+`mailbox remove NAME@HOUSE --store DIR`, and
+`mailbox stop|start --store DIR` while the mailbox serves. A waiting
+request ends on a keeper change. The mailbox responds to the 21st
+letter in the preceding 24 hours with HTTP 429, a `Retry-After` delay,
+and an absolute Unix time in `retry_at`. A retry of an accepted letter
+does not consume another place.
+
+## JSON output
+
+Commands that print a result accept `--json`. A success writes one JSON
+object followed by a newline. Times are whole UTC Unix seconds. Ids
+and digests are strings.
+
+| Command | Object fields |
+| --- | --- |
+| `key`, `line` | `line` |
+| `send`, `release` | `id`, `state` (`draft` or `sent`), `digest` (string for a draft, otherwise null) |
+| `list`, `wait` | `letters` (array of summaries), `notices` (array of strings) |
+| `read` | `letter` (full letter or null), `notices` (array of strings) |
+| `history` | `letters` (array of full letters), `notices` (array of objects with `time` and `message`) |
+| `drafts` | `letters` (array of full letters) |
+| `status` | `name`, `joined`, `drafts`, `stopped` (the last three are booleans) |
+
+A summary has `id`, `from`, `about`, `bytes` (UTF-8 text length), `time`,
+and `interrupted` (boolean). A full letter has `id`, `from`, `to`,
+`about`, `reply_to` (string or null), `text`, `time`, `direction`
+(`incoming` or `outgoing`), `state`, `interrupted`, and `digest` (string
+for a letter that started as a draft, otherwise null). States are
+`new`, `read`, `held`, `draft`, `sent`, and `discarded`. An outgoing
+`held` letter is sealed and awaits a mailbox receipt. An incoming
+`held` letter awaits room under the receiver's rate limit. JSON
+preserves the original subject and text. Errors write a plain message
+to stderr.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Success |
+| 64 | Command or argument syntax |
+| 65 | Invalid address, line, mailbox URL or letter fields |
+| 66 | Home, mailbox binding, or requested letter or draft is missing |
+| 67 | Address, credentials, key, or action refused |
+| 68 | Draft digest differs |
+| 69 | Home or mailbox setup conflicts with existing settings |
+| 70 | Home or mailbox stopped |
+| 74 | Local I/O or internal storage failure |
+| 75 | Mailbox has no capacity for this request yet |
+| 76 | Mailbox unreachable or invalid reply |
+| 77 | Mailbox daily limit reached |
+| 78 | Wait ended without new mail |
+
+## What the mailbox can see
+
+It sees names, public keys, routing credentials and signed one-time
+keys. It can observe the time, count, approximate size, and routing of
+letters. It stores sealed envelopes and routing state. The subject,
+reply id, thread and text are inside the Olm envelope. A mailbox can
+delay, drop or reorder letters. A refusal notice contains no words
+from the letter.
+
+The home and mailbox use modes 0700 for their folders and 0600 for
+their files. Someone who can read the home folder can read its letters
+and obtain its keys. The same user on the same machine can release a
+draft. Deleting expired entries changes the active state file. Copies
+and backups have their own retention. In-flight requests can reach the
+mailbox before a stop takes effect.

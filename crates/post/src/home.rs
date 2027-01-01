@@ -1,0 +1,281 @@
+//! A home's keys and letters, held by one process at a time.
+//!
+//! The pickle key lies beside the state. Filesystem permissions protect both.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fs::File;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use vodozemac::olm::{Account, AccountPickle, Session, SessionPickle};
+
+use crate::clock::{self, RETENTION};
+use crate::fail::{Fail, Result};
+use crate::fsutil;
+use crate::wire::Envelope;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Peer {
+    pub curve: String,
+    pub ed: String,
+    /// Sealed pickles, the one last used to receive first.
+    pub sessions: Vec<String>,
+    pub sent: u64,
+    pub received: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Shown {
+    New,
+    /// Being printed. A later process cannot know if stdout was delivered.
+    Opening,
+    Read,
+    Held,
+    Draft,
+    Sent,
+    Discarded,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    Incoming,
+    Outgoing,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Content {
+    pub to: String,
+    pub about: String,
+    pub reply_to: Option<String>,
+    pub text: String,
+}
+
+impl Content {
+    pub fn digest(&self) -> String {
+        // A JSON array binds field boundaries, with null for an absent reply.
+        let bytes = serde_json::to_vec(&(&self.to, &self.about, &self.reply_to, &self.text))
+            .expect("strings serialize to JSON");
+        crate::seal::hex(&Sha256::digest(bytes))
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Letter {
+    pub id: String,
+    pub from: String,
+    pub time: u64,
+    pub direction: Direction,
+    #[serde(flatten)]
+    pub content: Content,
+    pub state: Shown,
+    pub interrupted: bool,
+    pub digest: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Notice {
+    pub time: u64,
+    pub message: String,
+    pub reported: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct State {
+    pub name: String,
+    pub url: String,
+    pub token: String,
+    pub registered: bool,
+    pub account: String,
+    pub drafts: bool,
+    pub allowed: BTreeMap<String, String>,
+    pub peers: BTreeMap<String, Peer>,
+    // Sealed and saved, waiting for the mailbox's receipt.
+    pub outbox: Vec<Envelope>,
+    pub letters: Vec<Letter>,
+    pub rates: BTreeMap<String, VecDeque<u64>>,
+    pub unacked: BTreeMap<u64, String>,
+    pub threads: BTreeMap<String, String>,
+    pub notices: Vec<Notice>,
+    pub now: u64,
+}
+
+impl State {
+    pub fn new(name: &str, drafts: bool, token: String, account: String) -> State {
+        State {
+            name: name.into(),
+            url: String::new(),
+            token,
+            registered: false,
+            account,
+            drafts,
+            allowed: BTreeMap::new(),
+            peers: BTreeMap::new(),
+            outbox: Vec::new(),
+            letters: Vec::new(),
+            rates: BTreeMap::new(),
+            unacked: BTreeMap::new(),
+            threads: BTreeMap::new(),
+            notices: Vec::new(),
+            now: clock::now(),
+        }
+    }
+
+    pub fn prune(&mut self) {
+        let keep = |time: u64| time.saturating_add(RETENTION) > self.now;
+        self.letters.retain(|letter| keep(letter.time));
+        self.notices.retain(|notice| keep(notice.time));
+        self.threads
+            .retain(|id, _| self.letters.iter().any(|letter| &letter.id == id));
+        self.outbox.retain(|e| self.threads.contains_key(&e.id));
+        self.rates.retain(|_, times| {
+            times.retain(|time| time.saturating_add(clock::DAY) > self.now);
+            !times.is_empty()
+        });
+    }
+
+    pub fn note(&mut self, message: impl Into<String>) {
+        self.notices.push(Notice {
+            time: self.now,
+            message: message.into(),
+            reported: false,
+        });
+    }
+
+    pub fn promote(&mut self) {
+        for letter in &mut self.letters {
+            if letter.direction == Direction::Incoming
+                && letter.state == Shown::Held
+                && self.allowed.contains_key(&letter.from)
+                && clock::admit(self.rates.entry(letter.from.clone()).or_default(), self.now)
+                    .is_ok()
+            {
+                letter.state = Shown::New;
+            }
+        }
+    }
+
+    pub fn joined(&self) -> Result<()> {
+        if self.registered {
+            Ok(())
+        } else {
+            Err(Fail::missing("join a mailbox first"))
+        }
+    }
+}
+
+pub struct Home {
+    dir: PathBuf,
+    key: [u8; 32],
+    _lock: File,
+}
+
+fn io(_: std::io::Error) -> Fail {
+    Fail::disk("cannot use the home's files")
+}
+
+fn dir() -> Result<PathBuf> {
+    match std::env::var_os("MORNDO_POST_HOME") {
+        Some(d) if !d.is_empty() => Ok(d.into()),
+        _ => std::env::var_os("HOME")
+            .map(|h| PathBuf::from(h).join(".local/share/morndo-post"))
+            .ok_or_else(|| Fail::missing("set MORNDO_POST_HOME")),
+    }
+}
+
+impl Home {
+    pub fn lock() -> Result<Home> {
+        let dir = dir()?;
+        fsutil::private_dir(&dir).map_err(io)?;
+        let lock = fsutil::private_file(&dir.join("lock")).map_err(io)?;
+        lock.lock().map_err(io)?;
+        let path = dir.join("key");
+        let key = match std::fs::read(&path) {
+            Ok(k) => k
+                .try_into()
+                .map_err(|_| Fail::disk("the state key is damaged"))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if dir.join("state.json").exists() {
+                    return Err(Fail::disk("the state key is missing"));
+                }
+                let mut k = [0u8; 32];
+                getrandom::fill(&mut k).map_err(|_| Fail::disk("cannot make a state key"))?;
+                fsutil::replace(&path, &k).map_err(io)?;
+                k
+            }
+            Err(e) => return Err(io(e)),
+        };
+        Ok(Home {
+            dir,
+            key,
+            _lock: lock,
+        })
+    }
+
+    pub fn load(&self) -> Result<Option<State>> {
+        let mut state: Option<State> = fsutil::load(&self.dir.join("state.json")).map_err(io)?;
+        if let Some(state) = &mut state {
+            let now = clock::now().max(state.now);
+            if now != state.now {
+                state.now = now;
+                state.prune();
+                self.save(state)?;
+            }
+        }
+        Ok(state)
+    }
+
+    pub fn state(&self) -> Result<State> {
+        self.load()?
+            .ok_or_else(|| Fail::missing("make a key for this home first"))
+    }
+
+    /// The account, sessions, outbox and letters change together.
+    pub fn save(&self, state: &State) -> Result<()> {
+        fsutil::save(&self.dir.join("state.json"), state).map_err(io)
+    }
+
+    pub fn stopped() -> Result<bool> {
+        Ok(fsutil::load(&dir()?.join("stop.json"))
+            .map_err(io)?
+            .unwrap_or(false))
+    }
+
+    pub fn set_stop(stopped: bool) -> Result<()> {
+        let dir = dir()?;
+        fsutil::private_dir(&dir).map_err(io)?;
+        let lock = fsutil::private_file(&dir.join("control.lock")).map_err(io)?;
+        lock.lock().map_err(io)?;
+        fsutil::save(&dir.join("stop.json"), &stopped).map_err(io)
+    }
+
+    pub fn running() -> Result<()> {
+        if Self::stopped()? {
+            Err(Fail::stopped())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn account(&self, sealed: &str) -> Result<Account> {
+        let pickle = AccountPickle::from_encrypted(sealed, &self.key)
+            .map_err(|_| Fail::disk("the account is damaged"))?;
+        Ok(Account::from_pickle(pickle))
+    }
+
+    pub fn keep_account(&self, account: &Account) -> String {
+        account.pickle().encrypt(&self.key)
+    }
+
+    pub fn session(&self, sealed: &str) -> Result<Session> {
+        let pickle = SessionPickle::from_encrypted(sealed, &self.key)
+            .map_err(|_| Fail::disk("a session is damaged"))?;
+        Ok(Session::from_pickle(pickle))
+    }
+
+    pub fn keep_session(&self, session: &Session) -> String {
+        session.pickle().encrypt(&self.key)
+    }
+}

@@ -1,0 +1,270 @@
+//! Sealing with vodozemac's Olm (version 1) through its documented calls, and the
+//! checks on what was sealed.
+
+use base64::{Engine, prelude::BASE64_STANDARD};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use vodozemac::olm::{Account, OlmMessage, Session, SessionConfig};
+use vodozemac::{Curve25519PublicKey, Ed25519PublicKey, Ed25519Signature};
+
+use crate::clock;
+use crate::fail::{Fail, Result};
+use crate::home::{Content, Direction, Home, Letter, Peer, Shown, State};
+use crate::wire::*;
+
+const STEP: usize = 1024;
+const SESSIONS_KEPT: usize = 4;
+
+/// Everything about a message that the mailbox must not see or change.
+#[derive(Serialize, Deserialize)]
+pub struct Inner {
+    pub from: String,
+    pub to: String,
+    pub id: String,
+    pub seq: u64,
+    pub thread: String,
+    pub reply_to: Option<String>,
+    pub about: String,
+    pub text: String,
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn random_hex(bytes: usize) -> Result<String> {
+    let mut b = vec![0u8; bytes];
+    getrandom::fill(&mut b).map_err(|_| Fail::disk("cannot prepare the letter"))?;
+    Ok(hex(&b))
+}
+
+/// 128 bits of SHA-256 over both public keys.
+fn digest(curve: &str, ed: &str) -> Result<[u8; 16]> {
+    let curve = Curve25519PublicKey::from_base64(curve)
+        .map_err(|_| Fail::refused("a public key is invalid"))?;
+    let ed =
+        Ed25519PublicKey::from_base64(ed).map_err(|_| Fail::refused("a public key is invalid"))?;
+    let digest = Sha256::new()
+        .chain_update(ed.as_bytes())
+        .chain_update(curve.as_bytes())
+        .finalize();
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&digest[..16]);
+    Ok(out)
+}
+
+/// The fingerprint in in 26 characters, for the line `name@house#...`. The alphabet
+/// (Crockford's) has no i, l, o or u.
+pub fn line_code(curve: &str, ed: &str) -> Result<String> {
+    const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
+    let value = u128::from_be_bytes(digest(curve, ed)?);
+    // 25 times five bits from the top, then the last three, filled up with zeros.
+    let mut out: String = (0..25)
+        .map(|i| ALPHABET[(value >> (123 - 5 * i)) as usize & 31] as char)
+        .collect();
+    out.push(ALPHABET[((value & 7) << 2) as usize] as char);
+    Ok(out)
+}
+
+/// The join is tied to the name and routing token by the holder of the signing key.
+pub fn verify_join(join: &Join) -> bool {
+    let (Ok(key), Ok(proof)) = (
+        Ed25519PublicKey::from_base64(&join.ed),
+        Ed25519Signature::from_base64(&join.proof),
+    ) else {
+        return false;
+    };
+    key.verify(&join.signing_bytes(), &proof).is_ok()
+}
+
+pub fn message(envelope: &Envelope) -> Option<OlmMessage> {
+    let bytes = BASE64_STANDARD.decode(&envelope.body).ok()?;
+    OlmMessage::from_parts(envelope.kind, &bytes).ok()
+}
+
+/// The one-time keys not yet known to be at the mailbox, each signed.
+pub fn unpublished(account: &Account) -> Vec<SignedKey> {
+    account
+        .one_time_keys()
+        .values()
+        .map(|k| SignedKey {
+            key: k.to_base64(),
+            sig: account.sign(k.as_bytes()).to_base64(),
+        })
+        .collect()
+}
+
+/// A new session towards `peer`, only with a one-time key that peer has signed.
+pub fn open_to(account: &Account, peer: &Peer, key: &SignedKey) -> Result<Session> {
+    let bad = "REFUSED: the one-time key from the mailbox does not carry the receiver's signature; nothing was sent";
+    let ed = Ed25519PublicKey::from_base64(&peer.ed).map_err(|_| Fail::refused(bad))?;
+    let curve = Curve25519PublicKey::from_base64(&peer.curve).map_err(|_| Fail::refused(bad))?;
+    let otk = Curve25519PublicKey::from_base64(&key.key).map_err(|_| Fail::refused(bad))?;
+    let sig = Ed25519Signature::from_base64(&key.sig).map_err(|_| Fail::refused(bad))?;
+    ed.verify(otk.as_bytes(), &sig)
+        .map_err(|_| Fail::refused(bad))?;
+    account
+        .create_outbound_session(SessionConfig::version_1(), curve, otk)
+        .map_err(|_| Fail::refused("cannot open a session with that key"))
+}
+
+/// Length, JSON, then zeros up to the next step, so that the size says little.
+fn pad(inner: &Inner) -> Result<Vec<u8>> {
+    let json = serde_json::to_vec(inner).map_err(|_| Fail::disk("cannot prepare the letter"))?;
+    let mut out = (json.len() as u32).to_le_bytes().to_vec();
+    out.extend(json);
+    out.resize(out.len().div_ceil(STEP) * STEP, 0);
+    Ok(out)
+}
+
+fn unpad(plain: &[u8]) -> Option<Inner> {
+    let len = u32::from_le_bytes(plain.get(..4)?.try_into().ok()?) as usize;
+    serde_json::from_slice(plain.get(4..4usize.checked_add(len)?)?).ok()
+}
+
+/// Seals to the session that last received, else to the newest. Returns kind and body.
+pub fn seal(home: &Home, peer: &mut Peer, inner: &Inner) -> Result<(usize, String)> {
+    let mut chosen = None;
+    for (i, sealed) in peer.sessions.iter().enumerate() {
+        if home.session(sealed)?.has_received_message() {
+            chosen = Some(i);
+            break;
+        }
+    }
+    let at = chosen.unwrap_or(0);
+    let mut session = home.session(
+        peer.sessions
+            .get(at)
+            .ok_or_else(|| Fail::disk("no session for that letter"))?,
+    )?;
+    let (kind, bytes) = session
+        .encrypt(pad(inner)?)
+        .map_err(|_| Fail::disk("cannot seal the letter"))?
+        .to_parts();
+    peer.sessions[at] = home.keep_session(&session);
+    Ok((kind, BASE64_STANDARD.encode(bytes)))
+}
+
+pub enum Outcome {
+    Taken,
+    Refused(String),
+}
+
+/// Opens one envelope. Nothing in `state` changes unless the message is accepted: the
+/// library works on copies taken from the sealed pickles.
+pub fn take_in(home: &Home, state: &mut State, envelope: &Envelope) -> Result<Outcome> {
+    use Outcome::{Refused, Taken};
+    let no = |why: &str| Ok(Refused(why.to_owned()));
+    let from = envelope.from.as_str();
+    if !valid_address(from) {
+        return no("its sender is not an address");
+    }
+    if !valid_id(&envelope.id) {
+        return no("its id is not an id");
+    }
+    if envelope.to != state.name {
+        return no("it is addressed to somebody else");
+    }
+    if state
+        .letters
+        .iter()
+        .any(|l| l.direction == Direction::Incoming && l.from == from && l.id == envelope.id)
+    {
+        return no("a repeat of a letter already received");
+    }
+    let Some(mut peer) = state.peers.get(from).cloned() else {
+        return no("no verified key for that sender");
+    };
+    let Some(message) = message(envelope) else {
+        return no("it cannot be decoded");
+    };
+
+    let mut account = None;
+    let mut opened = None;
+    for (i, sealed) in peer.sessions.iter().enumerate() {
+        let mut session = home.session(sealed)?;
+        if let OlmMessage::PreKey(m) = &message
+            && m.session_id() != session.session_id()
+        {
+            continue;
+        }
+        if let Ok(plain) = session.decrypt(&message) {
+            opened = Some((Some(i), session, plain));
+            break;
+        }
+    }
+    if opened.is_none()
+        && let OlmMessage::PreKey(m) = &message
+    {
+        let Ok(curve) = Curve25519PublicKey::from_base64(&peer.curve) else {
+            return no("the sender's key is not valid");
+        };
+        let mut copy = home.account(&state.account)?;
+        if let Ok(made) = copy.create_inbound_session(SessionConfig::version_1(), curve, m) {
+            opened = Some((None, made.session, made.plaintext));
+            account = Some(copy);
+        }
+    }
+    let Some((at, session, plain)) = opened else {
+        return no(
+            "it does not open with that sender's key (changed on the way, repeated, or not from them)",
+        );
+    };
+    let Some(inner) = unpad(&plain) else {
+        return no("what was sealed is not a message");
+    };
+    if inner.from != from {
+        return no("the sender sealed inside it is another one");
+    }
+    if inner.to != state.name {
+        return no("it was sealed for another address");
+    }
+    if inner.id != envelope.id {
+        return no("it was moved to another message's place");
+    }
+    if !valid_id(&inner.thread)
+        || inner.reply_to.as_deref().is_some_and(|id| !valid_id(id))
+        || inner.text.is_empty()
+        || inner.text.len() > MAX_TEXT
+        || inner.about.len() > MAX_ABOUT
+    {
+        return no("the sealed letter has invalid fields");
+    }
+    if inner.seq <= peer.received {
+        return no("it is older than what that sender already delivered");
+    }
+    let missing = inner.seq - peer.received - 1;
+    if missing > 0 {
+        state.note(format!("{missing} letter(s) from {from} are missing"));
+    }
+
+    // Accepted: from here on the state changes.
+    if let Some(account) = account {
+        state.account = home.keep_account(&account);
+    }
+    if let Some(i) = at {
+        peer.sessions.remove(i);
+    }
+    peer.sessions.insert(0, home.keep_session(&session));
+    peer.sessions.truncate(SESSIONS_KEPT);
+    peer.received = inner.seq;
+    state.peers.insert(from.to_owned(), peer);
+    state.threads.insert(envelope.id.clone(), inner.thread);
+    let admitted = clock::admit(state.rates.entry(from.to_owned()).or_default(), state.now).is_ok();
+    state.letters.push(Letter {
+        id: envelope.id.clone(),
+        from: from.to_owned(),
+        time: state.now,
+        direction: Direction::Incoming,
+        content: Content {
+            to: inner.to,
+            about: inner.about,
+            text: inner.text,
+            reply_to: inner.reply_to,
+        },
+        state: if admitted { Shown::New } else { Shown::Held },
+        interrupted: false,
+        digest: None,
+    });
+    Ok(Taken)
+}
