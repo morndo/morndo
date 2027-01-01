@@ -108,7 +108,8 @@ void test("opening passes the HTTPS address as an app argument", (t) => {
   const bundle = "com.morndo.Morndo.ios";
   const result = f.run(["open", address], { MORNDO_DEVICE: device });
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(result.calls, [...launch, "--", bundle, "-morndo.hubURL", address]);
+  // A running app would keep its old address.
+  assert.deepEqual(result.calls, [...launch, "--terminate-existing", "--", bundle, "-morndo.hubURL", address]);
   assert.ok(!(result.stdout + result.stderr).includes(device));
 
   const plain = f.run(["open"], { MORNDO_DEVICE: device });

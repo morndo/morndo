@@ -346,6 +346,35 @@ final class DecisionJourneyTests: XCTestCase {
         clear(field)
     }
 
+    @MainActor func testTheRosterSharesOneInsetAndTheQuestionStandsAboveTheChat() {
+        let app = launch("MORNDO_IOS_STANDIN", "http://127.0.0.1:44271")
+        let agents = tab("Agents", in: app)
+        XCTAssertTrue(agents.waitForExistence(timeout: 20))
+        agents.tap()
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "agent-row-"))
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 10))
+        let frames = rows.allElementsBoundByIndex.prefix(12).map(\.frame)
+        XCTAssertGreaterThan(frames.count, 4)
+        XCTAssertEqual(Set(frames.map(\.minX)).count, 1, "Every group's rows start at the same place.")
+        XCTAssertEqual(Set(frames.map(\.width)).count, 1)
+        let asking = rows.matching(NSPredicate(format: "label CONTAINS[c] %@", "needs you")).firstMatch
+        XCTAssertTrue(asking.exists)
+        asking.tap()
+        let question = app.buttons["agent-open-decision"]
+        XCTAssertTrue(question.waitForExistence(timeout: 10))
+        let manager = app.buttons["agent-segment-manager"]
+        XCTAssertTrue(manager.waitForExistence(timeout: 10))
+        XCTAssertLessThanOrEqual(question.frame.maxY, manager.frame.minY, "The question stands above the chat.")
+        manager.tap()
+        let field = app.descendants(matching: .any)["manager-draft"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        XCTAssertTrue(app.staticTexts["To Manager"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["writing-done"].exists)
+        app.buttons["writing-done"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+    }
+
     @MainActor func testTheWritingBoxStandsAboveTheButton() {
         let app = launch("MORNDO_IOS_STANDIN", "http://127.0.0.1:44271")
         checkWritingBox(app)
