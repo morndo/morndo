@@ -201,6 +201,39 @@ import UIKit
         #expect(!PhoneSavedClock(voiceOver: false, reduceMotion: true).runs)
     }
 
+    @Test(arguments: [(0, 3.2), (20, 3.2), (21, 3.25), (40, 4.2), (96, 7.0), (97, 7.0), (2_000, 7.0)])
+    func aLongerAnswerStaysLonger(characters: Int, seconds: Double) {
+        let shown = String(repeating: "a", count: characters)
+        #expect(abs(PhoneSavedClock.seconds(showing: shown) - seconds) < 0.001)
+    }
+
+    // MARK: Reading
+
+    @Test func aShortLeadAndSuggestionStandCentred() {
+        #expect(PhoneReadingAlignment.centres(
+            "Half leave at the form. In calls, most say they could not find the price.", width: 386))
+        #expect(PhoneReadingAlignment.centres("Show the price **tonight**.", width: 386))
+    }
+
+    @Test(arguments: [
+        String(repeating: "This sentence is much too long for three lines. ", count: 5),
+        "One paragraph.\n\nAnother paragraph.",
+        "- One\n- Two",
+        "1. First\n2. Second",
+        "## Part\n\nWords.",
+        "| A | B |\n| - | - |\n| 1 | 2 |",
+        "```\ncode\n```",
+    ])
+    func longerTextAndOtherMaterialStaysLeftAligned(words: String) {
+        #expect(!PhoneReadingAlignment.centres(words, width: 386))
+    }
+
+    @Test func theSuggestionFollowsTheLead() {
+        #expect(PhoneReadingAlignment.order([.context, .examples, .numbers, .suggestion, .nextSteps])
+            == [.suggestion, .context, .examples, .numbers, .nextSteps])
+        #expect(PhoneReadingAlignment.order([.context, .filed(0)]) == [.context, .filed(0)])
+    }
+
     // MARK: Choices and own words
 
     @Test func choicesKeepTheHubsOrderWithNothingSelected() async {
