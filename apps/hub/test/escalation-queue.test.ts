@@ -5,11 +5,11 @@
 // restart is no refusal (its sticky name waits); an answer whose ask closed or was asked again is withdrawn. Off, the
 // answer is typed directly under the same key, and what was still queued is cancelled first. Over the fake fleet on a
 // real Unix socket; a synthetic list and conversation.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DECISION_SETTLE_MS, endpointId, sessionId, type Message } from "@morndo/domain";
+import { askVersion, DECISION_SETTLE_MS, endpointId, sessionId, type Message } from "@morndo/domain";
 import { Store } from "../src/adapters/store.ts";
 import { ledgerReader } from "../src/adapters/ledger.ts";
 import { fleetDeliveries } from "../src/adapters/fleet-deliveries.ts";
@@ -826,4 +826,85 @@ The shop gives the slot away.
       later.stop();
     }
   });
+});
+
+const filedActor = { kind: "manager", name: "manager", token: "sample-filer" } as const;
+const queueBrief = (ref?: string) => {
+  const guide = readFileSync(new URL("../../../docs/agents/decision-requests.md", import.meta.url), "utf8");
+  const text = guide.split("## An example")[1]!.split("```markdown\n")[1]!.split("\n```")[0]!;
+  return {
+    kind: "markdown" as const,
+    text: text.replace(/\$[\d,]+/g, "two credits").replace("project: support", ref ? `project: support\nref: ${ref}` : "project: support"),
+  };
+};
+
+it("keeps a queue row written by 0.12.0 across restart and delivery", async () => {
+  const filed: { service?: BriefService } = {};
+  let svc = await start({ filed });
+  expect(filed.service!.file(queueBrief("ny-7"), filedActor, false)).toMatchObject({ ok: "filed", id: "ny-7" });
+  clock++;
+  expect(await svc.answer(auth, "ny-7", { kind: "option", key: "b" }, "sample-legacy-queue")).toMatchObject({ ok: true });
+  const queued = item(svc)!.decision!;
+  const id = rig.fleet.deliveryCalls[0]!.id;
+  // 0.12.0 recorded the then-visible button context in the hash and stored no numeric brief version.
+  const legacyView = { ...item(svc)!, context: "Ready to ship." };
+  const oldVersion = askVersion(legacyView);
+  store.db.prepare("UPDATE manager_deliveries SET choice = json_set(json_remove(choice, '$.briefVersion'), '$.version', ?) WHERE delivery_id = ?").run(oldVersion, id);
+  store.db.exec("UPDATE decisions SET body = json_remove(body, '$.briefVersion')");
+  reopenStore();
+  svc = await start({ filed });
+  expect(item(svc)).toMatchObject({ status: "answered", decision: { at: queued.at, choice: queued.choice, delivery: { state: "queued" } } });
+  expect(rig.fleet.cancels).toEqual([]);
+
+  rig.fleet.moveDelivery(id, { state: "typed", typedAt: ++clock });
+  rig.fleet.moveDelivery(id, { state: "delivered", deliveredAt: ++clock });
+  await until(() => item(svc)?.decision?.delivery?.state === "delivered");
+  expect(answers()).toMatchObject([{ choice: queued.choice }]);
+  expect(rig.fleet.cancels).toEqual([]);
+});
+
+it.each(["pending put", "queued", "typed"] as const)("isolates a %s answer when a filed brief is restated", async state => {
+  const filed: { service?: BriefService } = {};
+  const real = fleetDeliveries(rig.client);
+  let release = (): void => {};
+  const wait = new Promise<void>(r => { release = r; });
+  const deliveries: Deliveries = { ...real, deliver: async d => {
+    const out = await real.deliver(d);
+    if (state === "pending put" && rig.fleet.deliveryCalls.length === 1) await wait;
+    return out;
+  } };
+  const svc = await start({ filed, deliveries });
+  const brief = queueBrief();
+  expect(filed.service!.file(brief, filedActor, false)).toMatchObject({ ok: "filed", id: "d-1" });
+  const before = item(svc, "d-1")!;
+  const pending = svc.answer(auth, "d-1", { kind: "option", key: "b" }, "sample-queued-old", before.version);
+  await until(() => rig.fleet.deliveryCalls.length === 1);
+  const oldDelivery = rig.fleet.deliveryCalls[0]!.id;
+  if (state !== "pending put") expect(await pending).toMatchObject({ ok: true });
+  if (state === "typed") {
+    rig.fleet.moveDelivery(oldDelivery, { state: "typed", typedAt: clock });
+    await until(() => item(svc, "d-1")?.waiting === "typed");
+  }
+  expect(filed.service!.restate("d-1", brief, filedActor, false)).toMatchObject({ ok: "filed", version: 2 });
+  release();
+  if (state === "pending put") expect(await pending).toMatchObject({ ok: false, problem: "changed" });
+  if (state !== "typed") {
+    await until(() => store.managerDelivery(oldDelivery)?.state === "given_up");
+    expect(rig.fleet.cancels).toContain(oldDelivery);
+  } else {
+    // A paste that has already reached the conversation may echo after a restatement.
+    manager.push({ id: "sample-old-echo", at: ++clock, author: { kind: "principal", name: "You" }, kind: "text", text: "[tap d-1] b (Extend the triage script)" });
+    rig.fleet.moveDelivery(oldDelivery, { state: "delivered", deliveredAt: clock });
+    await until(() => store.managerDelivery(oldDelivery)?.state === "delivered");
+    svc.poll();
+  }
+  expect(item(svc, "d-1")).toMatchObject({ status: "open", decision: null });
+  const current = item(svc, "d-1")!;
+  expect(current.version).not.toBe(before.version);
+  expect(await svc.answer(auth, "d-1", { kind: "option", key: "b" }, "sample-queued-new", current.version)).toMatchObject({ ok: true });
+  expect(rig.fleet.deliveryCalls[1]?.id).not.toBe(oldDelivery);
+  expect(store.decisions().find(d => d.id === "d-1")?.decision).toMatchObject({ briefVersion: 2, choice: { key: "b" } });
+  reopenStore();
+  const after = await start({ filed });
+  expect(item(after, "d-1")).toMatchObject({ status: "answered", decision: { briefVersion: 2, choice: { key: "b" } } });
 });

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, copyFileSync, readFileSync, rmSync } from "node:fs";
 import Database from "better-sqlite3";
@@ -8,6 +9,9 @@ import type { BriefView, CommandResult, DecisionQueueView, DecisionView, FeedEve
 import { validate } from "@morndo/cockpit-api";
 import { DecisionItemSchema } from "@morndo/protocol";
 import { STEP_UP_CHOICES, type Message } from "@morndo/domain";
+import { ApiError } from "../../web/src/lib/api.ts";
+import { postAnswer } from "../../web/src/lib/catchup/answer.ts";
+import { log } from "../src/adapters/log.ts";
 import type { LedgerItem } from "../src/adapters/ledger.ts";
 import { cockpitLaneId } from "../src/application/cockpit-views/common.ts";
 import type { SessionAsk } from "../src/application/session-asks.ts";
@@ -53,7 +57,8 @@ afterEach(async () => {
   hub = undefined;
 });
 
-async function start({ items = [pricing, colour], screen = false, signIn = false, prompt = screenAsk, at = NOW, seed, laterTimers, firstHistory }: {
+async function start({ items = [pricing, colour], screen = false, signIn = false, prompt = screenAsk, at = NOW, seed, laterTimers, firstHistory, laneHistory = [], signInId = "signin-sample-claude-print" }: {
+  laneHistory?: Message[]; signInId?: string;
   items?: LedgerItem[]; screen?: boolean; signIn?: boolean; prompt?: SessionAsk; at?: number; seed?: (dir: string) => void; firstHistory?: Message[]; laterTimers?: Pick<typeof globalThis, "setTimeout" | "clearTimeout">;
 } = {}) {
   let now = at;
@@ -63,17 +68,17 @@ async function start({ items = [pricing, colour], screen = false, signIn = false
   }];
   const sent: { lane: string; text: string }[] = [];
   const workers = [{ id: MANAGER, name: "manager" }];
-  if (screen) workers.push({ id: WORKER, name: "Sample print lane" });
+  if (screen || laneHistory.length) workers.push({ id: WORKER, name: "Sample print lane" });
   const started = hub = await startInProcessHub({
     ...(seed && { seed }), ...(laterTimers && { laterTimers }), now: () => now, officeName: "Sample Print Room",
     ...(signIn ? { signInAsks: {
-      asks: () => [signinAsk({ id: "signin-sample-claude-print", target: { node: "sample", runtime: "claude", account: "print" },
+      asks: () => [signinAsk({ id: signInId, target: { node: "sample", runtime: "claude", account: "print" },
         create: false, why: null, askedAt: NOW })],
       settled: () => [],
     } } : {}),
     ledger: () => ({ ok: true, items, at: now }),
     watch: {
-      workers: () => workers, history: id => id === MANAGER ? history : [],
+      workers: () => workers, history: id => id === MANAGER ? history : laneHistory,
       openQuestions: () => [], screen: () => undefined,
     },
     send: async (lane, text) => { sent.push({ lane, text }); return { problem: null, typedAt: now }; },
@@ -653,7 +658,9 @@ describe("shared Later", () => {
         try { db.exec("UPDATE endpoints SET credential_id = 'old-' || credential_id"); }
         finally { db.close(); }
       } });
-      expect(await after.idFor(titled)).not.toBe(id);
+      const restarted = await after.idFor(titled);
+      if (mode === "ref") expect(restarted).toBe(id);
+      else expect(restarted).not.toBe(id);
       expect(after.started.store.db.prepare("SELECT count(*) AS n FROM decision_later").get()).toEqual({ n: 1 });
       if (mode !== "missing") {
         after.history.push(...first.history);
@@ -994,4 +1001,137 @@ The shop gives the slot away.
   expect(s.ask(item.id)?.doneLabel).toBeUndefined();
   const id = await s.idFor(item.shortTitle!);
   expect((await s.detail(id)).doneLabel).toBe("Done");
+});
+
+const filedBy = { kind: "manager", name: "manager", token: "sample-filer" } as const;
+const filedText = (ref?: string) => ({
+  kind: "markdown" as const,
+  text: guideBrief().replace(/\$[\d,]+/g, "two credits").replace("project: support", ref ? `project: support\nref: ${ref}` : "project: support"),
+});
+const buttonMessage = (id: string, at = NOW): Message => ({
+  id: `sample-buttons-${id}-${at}`, at, author: { kind: "agent", name: "sample-agent" }, kind: "text",
+  text: `A different question.\n\n[buttons ${id}] a=Keep the old bins | b=Bring new bins`,
+});
+
+async function restart(first: Awaited<ReturnType<typeof start>>, options: Parameters<typeof start>[0]) {
+  const saved = mkdtempSync(join(tmpdir(), "sample-filed-restart-"));
+  try {
+    await first.started.store.db.backup(join(saved, "morndo.db"));
+    await first.started.close();
+    hub = undefined;
+    return await start({ ...options, seed: dir => {
+      const path = join(dir, "morndo.db");
+      copyFileSync(join(saved, "morndo.db"), path);
+      const db = new Database(path);
+      try { db.exec("UPDATE endpoints SET credential_id = 'old-' || credential_id"); }
+      finally { db.close(); }
+    } });
+  } finally { rmSync(saved, { recursive: true, force: true }); }
+}
+
+it.each(["d-1", pricing.id])("keeps the filed wording and version authoritative for %s", async id => {
+  const ref = id === pricing.id ? id : undefined;
+  const items = [{ ...pricing, id, link: "https://sample.example.test/list" }];
+  const firstHistory = [buttonMessage(id, NOW - 1)];
+  const laneHistory = [buttonMessage(id, NOW - 2)];
+  const options = { items, firstHistory, laneHistory, signInId: id };
+  const s = await start(options);
+  expect(s.started.briefs.file(filedText(ref), filedBy, false)).toMatchObject({ ok: "filed", id });
+  const first = s.ask(id)!;
+  const oldId = await s.idFor("Support inbox triage");
+  const detail = await s.detail(oldId);
+  expect.soft(first).toMatchObject({
+    title: "Approve option B: extend the in-house triage script", context: null, link: null,
+    options: [{ key: "b", label: "Extend the triage script" }, { key: "a", label: "Keep manual triage" }, { key: "c", label: "Buy a hosted add-on" }],
+  });
+  expect.soft(detail.approveLabel).toBe("Extend the triage script");
+  expect.soft(JSON.stringify(detail)).toContain("https://example.com/triage-sample");
+
+  s.advance(1);
+  firstHistory.push(buttonMessage(id, NOW + 1));
+  laneHistory.push(buttonMessage(id, NOW + 2));
+  items[0] = { ...items[0]!, title: "Replacement list title", summary: "Replacement list text", deadline: DUE, link: "https://sample.example.test/new-list" };
+  s.started.escalations.poll();
+  expect.soft(s.ask(id)).toEqual(first);
+  const after = await restart(s, { ...options, signIn: true, at: NOW + 2 });
+  expect(after.ask(id)).toEqual(first);
+  expect(await after.detail(oldId)).toEqual({ ...detail, laterChoices: expect.any(Array) });
+  accepted(await after.post({ type: "decision.choose", decisionId: oldId, option: "b" }, "sample-filed-choice"));
+  expect(after.started.briefs.show(filedBy, id)).toMatchObject({
+    ok: true, request: { answer: { key: "b", label: "Extend the triage script", version: 1 } },
+  });
+  expect(after.started.briefs.settle(filedBy, id, "The sample was handled.").ok).toBe(true);
+  after.advance(4 * 24 * HOUR);
+  expect(after.started.briefs.show(filedBy, id)).toMatchObject({
+    ok: true, request: { answer: { key: "b", label: "Extend the triage script", version: 1 } },
+  });
+});
+
+it("reserves numbered brief ids and keeps ordinary Manager buttons", async () => {
+  const warn = vi.spyOn(log, "warn");
+  try {
+    const ordinary = buttonMessage("sample-bins");
+    ordinary.text = ordinary.text.replace("A different question.", "Which bins should we bring?");
+    const s = await start({ items: [], firstHistory: [buttonMessage("d-7"), ordinary],
+      laneHistory: [buttonMessage("d-7"), buttonMessage("d-8")] });
+    s.started.escalations.poll();
+    s.started.escalations.poll();
+    expect.soft(s.ask("d-7")).toBeUndefined();
+    expect.soft(s.ask("d-8")).toBeUndefined();
+    expect.soft(warn.mock.calls).toEqual([
+      ["Buttons use an unfiled brief id d-7"],
+      ["Buttons use an unfiled brief id d-8"],
+    ]);
+    const id = await s.idFor("Which bins should we bring?");
+    accepted(await s.post({ type: "decision.choose", decisionId: id, option: "b" }, "sample-bins-choice"));
+    expect(s.sent).toMatchObject([{ text: "[tap sample-bins] b (Bring new bins)" }]);
+  } finally { warn.mockRestore(); }
+});
+
+it("refuses an older brief version on the cockpit, web route and phone catch-up", async () => {
+  const s = await start({ items: [], firstHistory: [] });
+  const id = "d-1";
+  expect(s.started.briefs.file(filedText(), filedBy, false)).toMatchObject({ ok: "filed", id });
+  const oldId = await s.idFor("Support inbox triage");
+  const seen = s.ask(id)!.version;
+  const newer = filedText();
+  newer.text = newer.text.replace("C · Buy", "D · Buy").replace("- [c] Buy", "- [d] Buy");
+  expect(s.started.briefs.restate(id, newer, filedBy, false)).toMatchObject({ ok: "filed", version: 2 });
+  const cockpit = await s.post({ type: "decision.choose", decisionId: oldId, option: "c" }, "sample-stale-cockpit");
+  expect(cockpit).toMatchObject({ status: 409, body: { detail: "That question changed. Read it again." } });
+  const answer = (path: string, body: unknown) => readCockpit(s.started, path, s.owner, {
+    method: "POST", headers: { origin: ORIGIN, "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  const web = await answer(`/api/escalations/${id}/answer`, { key: "c", requestId: randomUUID(), seen });
+  expect.soft(web).toMatchObject({ status: 409, body: { error: "changed" } });
+  const phone = await postAnswer(id, { key: "c" }, seen, randomUUID(), async (path, body) => {
+    const r = await answer(path, body);
+    if (r.status >= 400) throw new ApiError(r.status, (r.body as { error: string }).error);
+    return r.body;
+  });
+  expect.soft(phone).toEqual({ ok: false, code: "changed", text: "The question changed while your answer waited: read it again, then answer." });
+  expect(s.sent).toEqual([]);
+  expect(s.ask(id)).toMatchObject({ status: "open", decision: null });
+});
+
+it.each(["answered", "restated", "taken back", "settled"] as const)("reads a 0.12.0 decision after restart (%s)", async state => {
+  const first = await start({ items: [], firstHistory: [] });
+  const id = "d-1";
+  expect(first.started.briefs.file(filedText(), filedBy, false)).toMatchObject({ ok: "filed", id });
+  const viewId = await first.idFor("Support inbox triage");
+  first.advance(1);
+  accepted(await first.post({ type: "decision.choose", decisionId: viewId, option: "b" }, "sample-saved-answer"));
+  first.advance(1);
+  if (state === "restated") expect(first.started.briefs.restate(id, filedText(), filedBy, false)).toMatchObject({ ok: "filed", version: 2 });
+  if (state === "taken back") accepted(await first.post({ type: "decision.undo", decisionId: viewId }, "sample-saved-undo"));
+  if (state === "settled") expect(first.started.briefs.settle(filedBy, id, "The sample was handled.").ok).toBe(true);
+  first.started.store.db.exec("UPDATE decisions SET body = json_remove(body, '$.briefVersion')");
+  const after = await restart(first, { items: [], firstHistory: [], at: NOW + 3 });
+  const expected = state === "answered" || state === "settled"
+    ? { status: state, decision: { choice: { kind: "option", key: "b", label: "Extend the triage script" }, at: NOW + 1 } }
+    : { status: "open", decision: null };
+  expect(after.ask(id)).toMatchObject(expected);
+  const shown = after.started.briefs.show(filedBy, id);
+  expect(shown).toMatchObject({ ok: true, request: { answer: expected.decision?.choice ?? null } });
+  if (state === "taken back") expect(after.ask(id)).toMatchObject({ takeBacks: 1 });
 });
