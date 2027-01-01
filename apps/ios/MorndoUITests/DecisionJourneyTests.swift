@@ -243,6 +243,22 @@ final class DecisionJourneyTests: XCTestCase {
         XCTAssertTrue(app.textViews["Review the yearly offer before sending."].waitForExistence(timeout: 10))
     }
 
+    @MainActor func testAnswerInOwnWordsAndTakeItBack() {
+        let app = launch("MORNDO_IOS_STANDIN", "http://127.0.0.1:44271")
+        openWriting(app)
+        let field = app.descendants(matching: .any)["decision-draft"]
+        clear(field)
+        let answer = "Try the blue page"
+        field.typeText(answer)
+        app.buttons["send-written-answer"].tap()
+
+        let takeBack = app.buttons["take-back"]
+        XCTAssertTrue(takeBack.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts[answer].exists)
+        takeBack.tap()
+        XCTAssertTrue(app.buttons["choose-answer"].waitForExistence(timeout: 10))
+    }
+
     @MainActor func testReadAnswerTakeBackAndReturn() {
         let app = launch("MORNDO_IOS_STANDIN", "http://127.0.0.1:44271")
         let read = app.buttons["read-brief"]
