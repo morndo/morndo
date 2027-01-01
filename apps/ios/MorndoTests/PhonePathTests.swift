@@ -178,7 +178,7 @@ import UIKit
         _ = await app.answer("sample", .option("ship"), shownLabel: "Ship the sample")
         await hub.resolveAnswer(true, note: note)
         await app.refresh()
-        #expect(app.quickAnswerRefusalTitle("sample") == "Answered elsewhere")
+        #expect(app.quickAnswerRefusalTitle("sample") == "Already answered")
         #expect(app.decisionRows.first?.doneNote == note)
         #expect(app.answers.isEmpty)
         #expect(app.saved == nil)

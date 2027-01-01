@@ -244,18 +244,22 @@ struct PhoneDecision: View {
     private func writingPage(_ model: DecisionModel, _ view: Cockpit.DecisionView) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Spacer(minLength: 0).frame(maxHeight: 60)
-            ViewThatFits(in: .vertical) {
-                heading(view)
-                ScrollView { heading(view) }
+            VStack(alignment: .leading, spacing: 0) {
+                ViewThatFits(in: .vertical) {
+                    heading(view)
+                    ScrollView { heading(view) }
+                }
+                // The title keeps its lines; the box gives way, and scrolls its own text.
+                .layoutPriority(1)
+                editor(model, view)
             }
-            // The title keeps its lines; the box gives way, and scrolls its own text.
+            // From the title down, so the painting above it stays a clear strip (still p4).
+            .phoneScrim(ramp: 24)
             .layoutPriority(1)
-            editor(model, view)
         }
         .padding(.horizontal, 22)
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .phoneScrim(ramp: 60)
         .phoneCaptureReady(captureReady)
         .phoneArrives()
     }
@@ -517,7 +521,7 @@ struct PhoneDecision: View {
                 .accessibilityIdentifier("decision-draft")
                 .phoneSans(18)
                 .scrollContentBackground(.hidden)
-                .frame(minHeight: large ? 124 : 72, maxHeight: large ? nil : 124)
+                .frame(minHeight: large ? 124 : 72, maxHeight: large ? nil : 100)
                 .padding(12)
                 .background(PhoneColor.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay(alignment: .topLeading) {

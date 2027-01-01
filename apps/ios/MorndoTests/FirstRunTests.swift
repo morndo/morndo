@@ -308,7 +308,7 @@ import Testing
         let row = try #require(app.decisionRows.first)
         #expect(row.state == state)
         #expect(row.doneNote == message)
-        #expect(app.quickAnswerRefusalTitle(row.id) == (state == .expired ? "Expired" : "Answered elsewhere"))
+        #expect(app.quickAnswerRefusalTitle(row.id) == (state == .expired ? "Expired" : "Already answered"))
         #expect(!row.canDecide)
         #expect(!app.canUndoQuickAnswer(row.id))
         app.leaveBrief()
@@ -409,11 +409,11 @@ import Testing
         _ = await app.answerQuickly("sample", shownLabel: "Ship the sample")
         await hub.showOlderOpenBrief()
         await app.refresh()
-        #expect(app.quickAnswerRefusalTitle("sample") == "Answered elsewhere")
+        #expect(app.quickAnswerRefusalTitle("sample") == "Already answered")
 
         await hub.failDecisionRead(.unreachable("offline"))
         await app.refresh()
-        #expect(app.quickAnswerRefusalTitle("sample") == "Answered elsewhere")
+        #expect(app.quickAnswerRefusalTitle("sample") == "Already answered")
 
         await hub.resolveAnswer(false)
         await app.refresh()

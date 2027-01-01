@@ -627,7 +627,7 @@ final class PhoneWorkspace {
 
     static func closedMessage(_ detail: Cockpit.DecisionView) -> String {
         if detail.state == .expired { return "This question expired." }
-        return detail.doneNote.isEmpty ? "Answered elsewhere." : "Answered elsewhere. \(detail.doneNote)"
+        return detail.doneNote.isEmpty ? "This question already has an answer." : "This question already has an answer. \(detail.doneNote)"
     }
 
     private func settleQuickAnswer(_ answer: QuickAnswer, from model: DecisionModel, detail: Cockpit.DecisionView) {
@@ -658,7 +658,7 @@ final class PhoneWorkspace {
     func quickAnswerRefusalTitle(_ id: Cockpit.DecisionId) -> String? {
         guard let answer = quickAnswers[id], case .refused(let state) = answer.outcome else { return nil }
         switch state {
-        case .answered, .approved, .declined: return "Answered elsewhere"
+        case .answered, .approved, .declined: return "Already answered"
         case .expired: return "Expired"
         default: return "Answer refused"
         }
