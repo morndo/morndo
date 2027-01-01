@@ -90,6 +90,7 @@ fn recovered_receipt_expires_at_its_original_arrival_deadline() {
 fn release_reports_its_own_receipt_with_later_letters_waiting() {
     let _test = isolate();
     let p = drafts();
+    p.a.clock(NOW);
     let clock = p.mail.store.join("clock");
     for i in 0..20 {
         std::fs::write(&clock, (NOW + i).to_string()).unwrap();

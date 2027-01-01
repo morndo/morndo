@@ -207,6 +207,7 @@ fn release_restarts_at_each_send_boundary_without_sending_twice() {
 #[test]
 fn mailbox_enforces_a_sliding_day_and_counts_a_retried_send_once() {
     let p = pair();
+    p.a.clock(NOW);
     let clock = p.mail.store.join("clock");
     fs::write(&clock, NOW.to_string()).unwrap();
     assert_eq!(
@@ -223,6 +224,7 @@ fn mailbox_enforces_a_sliding_day_and_counts_a_retried_send_once() {
     p.b.clock(NOW);
     assert_eq!(p.b.run(&["list"]).ok().lines().len(), 20);
     fs::write(&clock, (NOW - 3600).to_string()).unwrap();
+    p.a.clock(NOW - 3600);
     assert_eq!(p.a.run(&["send", "bob@lab", "still held"]).code, Some(77));
     fs::write(&clock, (NOW + DAY).to_string()).unwrap();
     p.a.clock(NOW + DAY);
