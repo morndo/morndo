@@ -38,9 +38,12 @@ struct PhoneDecision: View {
                     workspace.finishSaved()
                     dismiss()
                 } takenBack: {
+                    Task { await model?.load() }
+                }
+                .onAppear {
+                    // A feed read can reopen the question before Take back returns.
                     step = .reading
                     selected = nil
-                    Task { await model?.load() }
                 }
             } else {
                 questionPage
