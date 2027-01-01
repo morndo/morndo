@@ -107,7 +107,7 @@ fn refuse(status: StatusCode, why: &str) -> Reply {
 }
 
 fn denied() -> Reply {
-    refuse(StatusCode::FORBIDDEN, "address or credentials refused")
+    refuse(StatusCode::FORBIDDEN, DENIED)
 }
 
 fn stopped() -> Reply {

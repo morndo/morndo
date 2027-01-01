@@ -182,7 +182,7 @@ pub fn join(url: &str) -> Result<()> {
     let joined = match net::call::<Joined>(url, "/join", &request) {
         Ok(joined) => joined,
         Err(e) => {
-            if !state.registered && matches!(e.code, 67 | 70) {
+            if !state.registered && e.join_refused {
                 state.joining = None;
                 state.mailbox.clear();
                 state.token.clear();

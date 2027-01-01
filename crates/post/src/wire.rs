@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::limits::{HEX_ID, MAX_ADDRESS, MAX_SEALED};
 
+pub const DENIED: &str = "address or credentials refused";
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SignedKey {
     pub key: String,

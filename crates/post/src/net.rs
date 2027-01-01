@@ -52,9 +52,13 @@ pub fn call<T: DeserializeOwned>(url: &str, path: &str, body: &impl Serialize) -
         .map_err(|_| down())?;
     match status {
         200 => serde_json::from_slice(&bytes).map_err(|_| down()),
-        403 => Err(Fail::refused(
-            "the mailbox refused the address or its credentials",
-        )),
+        403 => {
+            let mut error = Fail::refused("the mailbox refused the address or its credentials");
+            error.join_refused = path == "/join"
+                && serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .is_ok_and(|v| v["error"] == crate::wire::DENIED);
+            Err(error)
+        }
         404 => Err(Fail::refused(
             "the mailbox does not know that correspondent",
         )),

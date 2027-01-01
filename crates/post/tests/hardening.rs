@@ -448,6 +448,52 @@ fn an_unanswered_session_renews_when_its_retry_window_opens() {
 }
 
 #[test]
+fn a_stopped_retry_preserves_an_uncertain_registration() {
+    let _test = isolate();
+    let (mail, proxy) = Proxy::start();
+    let home = Home::new();
+    mail.admin(&["allow", &home.key("larch@heath", false)]).ok();
+    let args = ["join", "--mailbox", &proxy.url];
+    assert_eq!(home.crash("registered", &args).code, None);
+    let registration = home.state();
+    mail.admin(&["stop"]).ok();
+    assert_eq!(home.run(&args).code, Some(70));
+    mail.admin(&["start"]).ok();
+    home.run(&args).ok();
+    assert_eq!(home.state()["token"], registration["token"]);
+}
+
+#[test]
+fn ambiguous_join_replies_keep_the_pending_registration() {
+    let _test = isolate();
+    let (mail, proxy) = Proxy::start();
+    let home = Home::new();
+    mail.admin(&["allow", &home.key("larch@heath", false)]).ok();
+    let args = ["join", "--mailbox", &proxy.url];
+    proxy.on_response(|path, value| {
+        if path == "/join" {
+            *value = json!({});
+        }
+    });
+    assert_eq!(home.run(&args).code, Some(76));
+    let registration = home.state();
+    assert_eq!(registration["joining"], proxy.url);
+    proxy.honest();
+    for (status, exit) in [(503, 75), (500, 76), (404, 67), (410, 67), (403, 67)] {
+        proxy.fail_requests(move |path, _| (path == "/join").then_some(status));
+        assert_eq!(home.run(&args).code, Some(exit));
+        assert_eq!(
+            home.state()["token"],
+            registration["token"],
+            "HTTP {status}"
+        );
+    }
+    proxy.honest();
+    home.run(&args).ok();
+    assert_eq!(home.state()["token"], registration["token"]);
+}
+
+#[test]
 fn a_deferred_sender_keeps_its_place_across_page_passes() {
     let _test = isolate();
     let p = pair();

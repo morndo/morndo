@@ -4,6 +4,7 @@ use std::fmt::{self, Display};
 pub struct Fail {
     pub code: u8,
     pub why: String,
+    pub join_refused: bool,
 }
 
 impl Fail {
@@ -11,6 +12,7 @@ impl Fail {
         Self {
             code,
             why: why.into(),
+            join_refused: false,
         }
     }
 
