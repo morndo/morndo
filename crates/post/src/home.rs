@@ -109,8 +109,7 @@ pub struct State {
     pub outbox: Vec<Envelope>,
     pub letters: Vec<Letter>,
     pub rates: BTreeMap<String, VecDeque<u64>>,
-    pub unacked: BTreeMap<u64, String>,
-    /// A sealed receipt awaiting an idempotent acknowledgment.
+    /// The oldest deferred envelope per sender, including receipts awaiting acknowledgment.
     #[serde(default)]
     pub pending: BTreeMap<String, Envelope>,
     pub threads: BTreeMap<String, String>,
@@ -136,7 +135,6 @@ impl State {
             outbox: Vec::new(),
             letters: Vec::new(),
             rates: BTreeMap::new(),
-            unacked: BTreeMap::new(),
             pending: BTreeMap::new(),
             threads: BTreeMap::new(),
             notices: Vec::new(),
@@ -148,7 +146,13 @@ impl State {
     pub fn prune(&mut self) {
         let keep = |time: u64| time.saturating_add(RETENTION) > self.now;
         self.letters.retain(|letter| keep(letter.time));
-        self.pending.retain(|_, envelope| keep(envelope.time));
+        self.pending.retain(|_, envelope| {
+            let retained = keep(envelope.time);
+            if !retained {
+                self.fetch_after = self.fetch_after.min(envelope.n.saturating_sub(1));
+            }
+            retained
+        });
         self.notices.retain(|notice| keep(notice.time));
         self.threads
             .retain(|id, _| self.letters.iter().any(|letter| &letter.id == id));

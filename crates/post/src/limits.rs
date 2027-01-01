@@ -25,7 +25,6 @@ pub const FETCH_TIMEOUT: Duration = Duration::from_secs(8);
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 // Bound work under the home lock even when a mailbox ignores pagination.
 pub const PAGES_PER_PASS: usize = 4;
-pub const ENVELOPES_PER_PASS: usize = PAGE_ROWS * PAGES_PER_PASS + MAX_ADDRESSES;
 // A sender can queue one day's letters without occupying any other sender's space.
 pub const QUEUED_PER_SENDER: usize = LETTERS_PER_DAY;
 // Keep the keeper's authority index and total admitted workload finite.

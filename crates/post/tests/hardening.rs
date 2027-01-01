@@ -526,19 +526,30 @@ fn a_deferred_sender_keeps_its_place_across_page_passes() {
         other_homes.push(home);
     }
     p.a.send("bob@lab", "first from alder");
+    p.a.send("bob@lab", "second from alder");
     for home in &other_homes {
-        for _ in 0..16 {
+        for _ in 0..15 {
             home.send("bob@lab", "another sender");
         }
     }
-    p.a.send("bob@lab", "second from alder");
+    p.a.send("bob@lab", "third from alder");
+    let queue = fetch(&p.mail, &p.b);
     let mut fail = true;
     p.proxy.fail_requests(move |path, v| {
         (path == "/key" && v["name"] == "alice@lab" && std::mem::take(&mut fail)).then_some(500)
     });
-    p.b.run(&["list"]).ok();
-    p.b.run(&["list"]).ok();
-    p.b.run(&["list"]).ok();
+    let first = p.b.run(&["list"]).ok().lines();
+    assert_eq!(first.len(), 30);
+    assert!(first.iter().all(|l| l[1] != "alice@lab"));
+    let state = p.b.state();
+    assert_eq!(
+        state["pending"]["alice@lab"]["n"],
+        queue["messages"][0]["n"]
+    );
+    assert!(state["fetch_after"].as_u64() >= queue["messages"][1]["n"].as_u64());
+    for _ in 0..3 {
+        p.b.run(&["list"]).ok();
+    }
     let from_alder: Vec<_> = p.b.state()["letters"]
         .as_array()
         .unwrap()
@@ -546,5 +557,88 @@ fn a_deferred_sender_keeps_its_place_across_page_passes() {
         .filter(|letter| letter["from"] == "alice@lab")
         .map(|letter| letter["text"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(from_alder, ["first from alder", "second from alder"]);
+    assert_eq!(
+        from_alder,
+        ["first from alder", "second from alder", "third from alder"]
+    );
+}
+
+#[test]
+fn randomized_receipts_survive_paging_failures_and_restarts_in_sender_order() {
+    fn draw(seed: &mut u64, limit: u64) -> u64 {
+        *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (*seed >> 32) % limit
+    }
+
+    let _test = isolate();
+    for seed in [11, 37, 83] {
+        let p = pair();
+        let mut schedule = seed;
+        let mut senders = Vec::new();
+        let mut expected = std::collections::BTreeMap::new();
+        for n in 0..12 {
+            let home = Home::new();
+            let name = format!("sprig{n}@lab");
+            p.mail.admit(&home, &name, &p.proxy.url, false);
+            home.add(&p.b);
+            p.b.add(&home);
+            expected.insert(name.clone(), Vec::<String>::new());
+            senders.push((name, home, 3 + draw(&mut schedule, 8)));
+        }
+        let total: u64 = senders.iter().map(|(_, _, left)| left).sum();
+        for n in 0..total {
+            let at = draw(&mut schedule, senders.len() as u64) as usize;
+            let (name, home, left) = (0..senders.len())
+                .map(|offset| (at + offset) % senders.len())
+                .find(|&at| senders[at].2 > 0)
+                .map(|at| &mut senders[at])
+                .unwrap();
+            let text = format!("letter {n}");
+            home.send("bob@lab", &text);
+            expected.get_mut(name).unwrap().push(text);
+            *left -= 1;
+        }
+
+        let mut pages = seed;
+        p.proxy.on_response(move |path, value| {
+            if path == "/fetch" {
+                let rows = value["messages"].as_array_mut().unwrap();
+                let room = 1 + draw(&mut pages, 8) as usize;
+                if rows.len() > room {
+                    rows.truncate(room);
+                    value["more"] = json!(true);
+                }
+            }
+        });
+        let mut failures = seed;
+        p.proxy
+            .fail_requests(move |_, _| (draw(&mut failures, 7) == 0).then_some(500));
+        let boundaries = ["fetched", "saved", "acknowledged", "acked"];
+        let mut crashes = 0;
+        for _ in 0..24 {
+            let run = match draw(&mut schedule, 7) {
+                at @ 0..=3 => p.b.crash(boundaries[at as usize], &["list"]),
+                _ => p.b.run(&["list"]),
+            };
+            assert!(matches!(run.code, None | Some(0 | 76)), "{}", run.all());
+            crashes += usize::from(run.code.is_none());
+        }
+        assert!(crashes > 0, "seed {seed}");
+
+        p.proxy.honest();
+        let mut shown = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for _ in 0..total {
+            let result = p.b.json(&["read"]);
+            let letter = &result["letter"];
+            if letter.is_null() {
+                break;
+            }
+            shown
+                .entry(letter["from"].as_str().unwrap().into())
+                .or_default()
+                .push(letter["text"].as_str().unwrap().into());
+        }
+        assert!(p.b.json(&["read"])["letter"].is_null(), "seed {seed}");
+        assert_eq!(shown, expected, "seed {seed}");
+    }
 }

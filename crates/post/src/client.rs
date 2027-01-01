@@ -1,6 +1,6 @@
 //! Commands a home runs. The lock is held for state changes, never for a long poll.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
@@ -113,7 +113,9 @@ pub fn remove(name: &str) -> Result<()> {
     let home = Home::lock()?;
     let mut state = home.state()?;
     state.allowed.remove(name);
-    state.pending.remove(name);
+    if let Some(envelope) = state.pending.remove(name) {
+        state.fetch_after = state.fetch_after.min(envelope.n.saturating_sub(1));
+    }
     if let Some(peer) = state.peers.get_mut(name) {
         peer.sessions
             .retain(|pickle| home.session(pickle).is_ok_and(|s| s.has_received_message()));
@@ -521,30 +523,26 @@ pub fn discard(id: &str) -> Result<()> {
     home.save(&state)
 }
 
-fn open_envelope(
-    home: &Home,
-    state: &State,
-    envelope: &Envelope,
-    id: &str,
-) -> Result<(Outcome, Option<Peer>)> {
-    let no = |why: &str| Ok((Outcome::Refused(why.into()), None));
-    if id.is_empty() || envelope.to != state.name {
+fn open_envelope(home: &Home, state: &mut State, envelope: &Envelope) -> Result<Outcome> {
+    let no = |why: &str| Ok(Outcome::Refused(why.into()));
+    if !valid_id(&envelope.id) || envelope.to != state.name {
         return no("it has an invalid envelope");
     }
     let Some(line) = state.line(&envelope.from) else {
         return no("the sender's line was not added");
     };
     if let Some(peer) = state.peers.get(&envelope.from) {
-        return Ok((
-            seal::take_in(home, state, peer.clone(), envelope, line)?,
-            None,
-        ));
+        return seal::take_in(home, state, peer.clone(), envelope, line);
     }
     let Some(peer) = verified_peer(state, &envelope.from, &line)? else {
         return no("the sender's key differs from the added line");
     };
     let outcome = seal::take_in(home, state, peer.clone(), envelope, line)?;
-    Ok((outcome, Some(peer)))
+    if matches!(outcome, Outcome::Taken(_)) {
+        // A staged receipt must still open even if the lookup stops working.
+        state.peers.insert(envelope.from.clone(), peer);
+    }
+    Ok(outcome)
 }
 
 fn fetch_page(url: &str, ask: Fetch) -> Result<Fetched> {
@@ -583,168 +581,127 @@ fn refused_note(state: &mut State, from: &str, why: &str, notes: &mut usize) {
     }
 }
 
-/// Stage sealed mail before acknowledgment, with bounded work per inbox check.
+/// Keep the oldest envelope durable before advancing the cursor or acknowledging it.
+fn take_envelope(
+    home: &Home,
+    state: &mut State,
+    envelope: &Envelope,
+    notes: &mut usize,
+) -> Result<()> {
+    Home::running()?;
+    let held_full = state
+        .rates
+        .get(&envelope.from)
+        .and_then(crate::clock::retry_at)
+        .is_some()
+        && state
+            .letters
+            .iter()
+            .filter(|l| {
+                l.direction == Direction::Incoming
+                    && l.from == envelope.from
+                    && l.state == Shown::Held
+            })
+            .count()
+            >= HELD_PER_SENDER;
+    let outcome = if envelope.body.len() > MAX_SEALED {
+        Ok(Outcome::Refused("the sealed envelope is too large".into()))
+    } else if held_full {
+        Ok(Outcome::Refused("the held quota is full".into()))
+    } else {
+        open_envelope(home, state, envelope)
+    };
+    let recovering = state.pending.contains_key(&envelope.from);
+    if !recovering {
+        let mut saved = envelope.clone();
+        if !saved.shape_ok() {
+            // Keep a bounded record even when a malformed envelope needs a receipt.
+            saved.id.clear();
+            saved.to.clear();
+            saved.body.clear();
+        }
+        state.pending.insert(envelope.from.clone(), saved);
+    }
+
+    home.save(state)?;
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(e) => return deferred(e),
+    };
+
+    crash_point("saved");
+    if let Err(e) = acknowledge(state, vec![envelope.n]) {
+        return deferred(e);
+    }
+    crash_point("acknowledged");
+    match outcome {
+        Outcome::Taken(letter) => letter.apply(state, notes),
+        Outcome::Refused(why) => refused_note(state, &envelope.from, &why, notes),
+    }
+    state.pending.remove(&envelope.from);
+    if recovering {
+        // Pages may have passed over this sender's letters while the receipt waited.
+        state.fetch_after = state.fetch_after.min(envelope.n);
+    }
+    home.save(state)?;
+    crash_point("acked");
+    Ok(())
+}
+
 fn receive(home: &Home, state: &mut State) -> Result<bool> {
     state.joined()?;
-    let mut blocked = BTreeSet::new();
+    state.promote();
     let mut notes = 0;
     let mut left = ONE_TIME_KEYS;
     let mut more = false;
-    let mut processed = 0;
-    for page_index in 0..PAGES_PER_PASS {
+    let mut rejected_waiting = false;
+    let mut pending: Vec<_> = state
+        .pending
+        .values()
+        .take(MAX_ADDRESSES)
+        .cloned()
+        .collect();
+    pending.sort_by_key(|e| e.n);
+    for envelope in pending {
+        take_envelope(home, state, &envelope, &mut notes)?;
+    }
+
+    for _ in 0..PAGES_PER_PASS {
         let fetched = fetch_page(&state.url, ask(state, 0))?;
         Home::running()?;
-        if page_index == 0 {
-            state.promote();
-        }
-        let mut envelopes = Vec::new();
-        if page_index == 0 {
-            envelopes.extend(state.pending.values().take(MAX_ADDRESSES).cloned());
-            envelopes.sort_by_key(|e| e.n);
-        }
         let mut after = state.fetch_after;
-        for mut envelope in fetched.messages.into_iter().take(PAGE_ROWS) {
-            after = after.max(envelope.n);
-            if !state
-                .pending
-                .get(&envelope.from)
-                .is_some_and(|p| p.n == envelope.n && p.id == envelope.id)
-            {
-                envelope.time = state.now;
-                envelopes.push(envelope);
-            }
-        }
+        let mut rejected = Vec::new();
         left = fetched.left;
-        more = fetched.more && after > state.fetch_after;
-        if !envelopes.is_empty() {
+        if !fetched.messages.is_empty() {
             crash_point("fetched");
         }
-        let mut rejected = Vec::new();
-        for envelope in envelopes {
-            Home::running()?;
-            if processed >= ENVELOPES_PER_PASS {
-                more = true;
-                break;
-            }
-            processed += 1;
-            if blocked.contains(&envelope.from) {
+        for mut envelope in fetched.messages.into_iter().take(PAGE_ROWS) {
+            after = after.max(envelope.n);
+            if state.pending.contains_key(&envelope.from) {
                 continue;
             }
-            let receipt = format!("{}/{}", envelope.from, envelope.id);
-            let held_full = state
-                .rates
-                .get(&envelope.from)
-                .and_then(crate::clock::retry_at)
-                .is_some()
-                && state
-                    .letters
-                    .iter()
-                    .filter(|l| {
-                        l.direction == Direction::Incoming
-                            && l.from == envelope.from
-                            && l.state == Shown::Held
-                    })
-                    .count()
-                    >= HELD_PER_SENDER;
-            let mut incoming = None;
-            if state.unacked.get(&envelope.n) != Some(&receipt) {
-                if envelope.body.len() > MAX_SEALED {
-                    refused_note(
-                        state,
-                        &envelope.from,
-                        "the sealed envelope is too large",
-                        &mut notes,
-                    );
-                    rejected.push((envelope.n, envelope.from));
-                    continue;
-                }
-                if held_full {
-                    refused_note(state, &envelope.from, "the held quota is full", &mut notes);
-                    rejected.push((envelope.n, envelope.from));
-                    continue;
-                }
-                let id = if valid_id(&envelope.id) {
-                    envelope.id.as_str()
-                } else {
-                    ""
-                };
-                match open_envelope(home, state, &envelope, id) {
-                    Ok((Outcome::Taken(letter), verified)) => {
-                        if let Some(peer) = verified {
-                            state.peers.insert(envelope.from.clone(), peer);
-                        }
-                        state
-                            .pending
-                            .entry(envelope.from.clone())
-                            .or_insert_with(|| envelope.clone());
-                        incoming = Some(letter);
-                    }
-                    Ok((Outcome::Refused(why), _)) => {
-                        refused_note(state, &envelope.from, &why, &mut notes);
-                        if !state
-                            .pending
-                            .get(&envelope.from)
-                            .is_some_and(|p| p.n == envelope.n)
-                        {
-                            rejected.push((envelope.n, envelope.from));
-                            continue;
-                        }
-                    }
-                    Err(e) if e.code == 70 => return Err(e),
-                    Err(e) => {
-                        eprintln!("note: a letter is still waiting: {e}");
-                        // A later pass may start at a different page. Keep the
-                        // earlier sealed envelope in front of this sender's queue.
-                        if envelope.shape_ok()
-                            && seal::message(&envelope).is_some()
-                            && !state.pending.contains_key(&envelope.from)
-                        {
-                            state
-                                .pending
-                                .insert(envelope.from.clone(), envelope.clone());
-                            home.save(state)?;
-                        }
-                        blocked.insert(envelope.from);
-                        continue;
-                    }
-                }
-                home.save(state)?;
+            if !state.allowed.contains_key(&envelope.from) {
+                refused_note(
+                    state,
+                    &envelope.from,
+                    "the sender's line was not added",
+                    &mut notes,
+                );
+                rejected.push(envelope.n);
+                continue;
             }
-            crash_point("saved");
-            match acknowledge(state, vec![envelope.n]) {
-                Ok(()) => {}
-                Err(e) if e.code == 70 => return Err(e),
-                Err(e) => {
-                    eprintln!("note: a letter is still waiting: {e}");
-                    blocked.insert(envelope.from);
-                    continue;
-                }
-            }
-            crash_point("acknowledged");
-            if let Some(letter) = incoming {
-                letter.apply(state, &mut notes);
-            }
-            state.pending.remove(&envelope.from);
-            state.unacked.remove(&envelope.n);
-            home.save(state)?;
-            crash_point("acked");
+            envelope.time = state.now;
+            take_envelope(home, state, &envelope, &mut notes)?;
         }
-        for chunk in rejected.chunks(PAGE_ROWS) {
-            let numbers = chunk
-                .iter()
-                .filter(|(_, from)| !blocked.contains(from))
-                .map(|(n, _)| *n)
-                .collect::<Vec<_>>();
-            if !numbers.is_empty() {
-                home.save(state)?;
-                if let Err(e) = acknowledge(state, numbers) {
-                    if e.code == 70 {
-                        return Err(e);
-                    }
-                    blocked.extend(chunk.iter().map(|(_, from)| from.clone()));
-                }
+        if !rejected.is_empty()
+            && let Err(e) = acknowledge(state, rejected)
+        {
+            if e.code == 70 {
+                return Err(e);
             }
+            rejected_waiting = true;
         }
+        more = fetched.more && after > state.fetch_after;
         state.fetch_after = if more { after } else { 0 };
         home.save(state)?;
         if !more {
@@ -761,7 +718,15 @@ fn receive(home: &Home, state: &mut State) -> Result<bool> {
         eprintln!("note: a sealed letter is still waiting: {error}");
     }
     Home::running()?;
-    Ok(blocked.is_empty() && !more)
+    Ok(state.pending.is_empty() && !rejected_waiting && !more)
+}
+
+fn deferred(error: Fail) -> Result<()> {
+    if error.code == 70 {
+        return Err(error);
+    }
+    eprintln!("note: a letter is still waiting: {error}");
+    Ok(())
 }
 
 /// Mark keys published only once the mailbox has received them.
