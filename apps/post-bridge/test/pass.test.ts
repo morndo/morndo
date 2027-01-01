@@ -1,18 +1,21 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { ORIGIN, startInProcessHub, type InProcessHub } from "../../hub/test/inprocess-hub.ts";
 import { readCockpit, signedCookie } from "../../hub/test/helpers/cockpit.ts";
+import type { Message } from "@morndo/domain";
+import { startPostPair } from "./post-home.ts";
 import { decisionIdOf } from "../../hub/src/application/cockpit-views/decisions.ts";
 
 const app = join(import.meta.dirname, "../src/main.ts");
 const board = join(import.meta.dirname, "../../board-cli/src/main.ts");
 const decide = join(import.meta.dirname, "../../board-cli/src/decide-main.ts");
 const fake = join(import.meta.dirname, "fake-post.ts");
+const realBin = process.env.MORNDO_POST_BIN;
 const run = promisify(execFile);
 const day = 86_400_000;
 const now = Date.now();
@@ -20,7 +23,7 @@ const garden = "a".repeat(16);
 const pond = "b".repeat(16);
 type Letter = ReturnType<typeof letter>;
 function letter(id: string, text: string, state = "draft", about = "Seed beds") {
-  const direction = state === "new" ? "incoming" : "outgoing";
+  const direction = ["new", "read"].includes(state) ? "incoming" : "outgoing";
   const from = direction === "incoming" ? "larch@fern" : "reed@cove";
   const to = direction === "incoming" ? "reed@cove" : "larch@fern";
   const reply_to = null;
@@ -33,43 +36,80 @@ let space: string;
 let clock: number;
 let manager: string;
 let ownerCookie: string;
+let transcript: Message[];
+let realPair: Awaited<ReturnType<typeof startPostPair>> | undefined;
 const file = (name: string) => join(space, name);
 function save(data: { letters: Letter[]; stopped?: boolean }) {
-  writeFileSync(file("post.json"), JSON.stringify(data));
+  if (!realPair) {
+    writeFileSync(file("post.json"), JSON.stringify(data));
+    return;
+  }
+  // Seed the real home's letter rows for deterministic ids and failure injection.
+  // Mailbox, credentials, counters, release and read still use the real program.
+  const path = join(realPair.home, "state.json");
+  const home = JSON.parse(readFileSync(path, "utf8"));
+  writeFileSync(path, JSON.stringify({ ...home, letters: data.letters }));
 }
-function load(): { letters: Letter[]; stopped: boolean; calls: string[] } {
-  return JSON.parse(readFileSync(file("post.json"), "utf8"));
+function load(): { letters: Letter[]; stopped: boolean; calls?: string[] } {
+  if (!realPair) return JSON.parse(readFileSync(file("post.json"), "utf8"));
+  const home = JSON.parse(readFileSync(join(realPair.home, "state.json"), "utf8"));
+  const stop = join(realPair.home, "stop.json");
+  const calls = file("post-calls");
+  return {
+    letters: home.letters,
+    stopped: existsSync(stop) && JSON.parse(readFileSync(stop, "utf8")) === true,
+    ...(existsSync(calls) ? { calls: readFileSync(calls, "utf8").trimEnd().split("\n") } : {}),
+  };
 }
 function wrapper(name: string, source: string, before = "") {
   writeFileSync(file(name), `#!${process.execPath}\nimport {writeFileSync} from "node:fs";\n${before}\nawait import(${JSON.stringify(source)});\n`, { mode: 0o700 });
 }
+function postWrapper(before = "") {
+  if (!realBin) {
+    wrapper("post", fake, before);
+    return;
+  }
+  writeFileSync(file("post"), `#!${process.execPath}
+import { appendFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+${before}
+appendFileSync(${JSON.stringify(file("post-calls"))}, process.argv[2] + "\\n");
+const result = spawnSync(${JSON.stringify(realBin)}, process.argv.slice(2), { stdio: "inherit" });
+process.exit(result.status ?? 74);
+`, { mode: 0o700 });
+}
 beforeEach(async () => {
   space = mkdtempSync(join(tmpdir(), "fern-bridge-"));
+  realPair = realBin ? await startPostPair(realBin) : undefined;
   clock = now;
+  transcript = [];
   const lane = "sample.lane.2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d";
   hub = await startInProcessHub({
     now: () => clock, outside: true,
-    watch: { workers: () => [{ id: lane, name: "manager" }], history: () => [], openQuestions: () => [], screen: () => undefined },
+    watch: { workers: () => [{ id: lane, name: "manager" }], history: () => transcript, openQuestions: () => [], screen: () => undefined },
     send: async () => ({ problem: null, typedAt: clock }),
   });
   manager = hub.agents.issue("fern-bridge", "manager").secret;
   const outside = hub.agents.issue("fern-door", "worker", ["outside"]).secret;
   ownerCookie = await signedCookie(hub);
-  wrapper("post", fake);
+  postWrapper();
   wrapper("board", board);
   wrapper("decide", decide);
   for (const [name, value] of [["manager", manager], ["outside", outside], ["words", "moonwort\npale moss\n"]] as const) {
     writeFileSync(file(name), value, { mode: 0o600 });
   }
   writeFileSync(file("settings.json"), JSON.stringify({
-    hub: hub.base, post: file("post"), board: file("board"), decide: file("decide"), home: space,
+    hub: hub.base, post: file("post"), board: file("board"), decide: file("decide"), home: realPair?.home ?? space,
     managerTokenFile: file("manager"), outsideTokenFile: file("outside"), privateWordsFile: file("words"),
   }), { mode: 0o600 });
   save({ letters: [] });
 });
 afterEach(async () => {
-  await hub.close();
-  rmSync(space, { recursive: true, force: true });
+  try { await hub.close(); }
+  finally {
+    await realPair?.close();
+    rmSync(space, { recursive: true, force: true });
+  }
 });
 
 async function pass() {
@@ -79,8 +119,8 @@ async function pass() {
     });
     return { code: 0, log: stdout + stderr };
   } catch (error) {
-    const e = error as { code: number; stdout: string; stderr: string };
-    return { code: e.code, log: e.stdout + e.stderr };
+    const e = error as { code: number | null; signal?: string; stdout: string; stderr: string };
+    return { code: e.code ?? 1, signal: e.signal, log: e.stdout + e.stderr };
   }
 }
 async function good() {
@@ -90,7 +130,7 @@ async function good() {
 async function agent(path: string) {
   const r = await fetch(hub.base + "/api/agent/" + path, { headers: { authorization: `Bearer ${manager}` } });
   expect(r.status).toBe(200);
-  return r.json();
+  return r.json() as Promise<{ messages: unknown[]; requests: { id: string }[]; request: { status: string; answer: unknown; brief: { blocks: { text: string }[] } } }>;
 }
 const messages = async () => (await agent("outside")).messages;
 const requests = async () => (await agent("decisions")).requests;
@@ -106,23 +146,30 @@ async function action(id: string, type: string, given: object = {}) {
 }
 
 it.each([2000, 2001])("delivers %i characters, then marks read, and retries with the same keys", async size => {
-  const content = ("Fern fronds\n" + "m".repeat(1989)).slice(0, size);
+  const firstLine = "Fern fronds ".repeat(20).trimEnd();
+  const secondLine = "m".repeat(2000 - firstLine.length);
+  const content = (firstLine + "\n" + secondLine).slice(0, size);
   save({ letters: [letter(garden, content, "new")] });
-  wrapper("post", fake, 'if (process.argv[2] === "read") process.exit(74);');
-  expect((await pass()).code).toBe(1);
+  postWrapper('if (process.argv[2] === "read") { process.kill(process.ppid, "SIGKILL"); process.exit(74); }');
+  expect(await pass()).toMatchObject({ signal: "SIGKILL" });
   expect(load().letters[0]?.state).toBe("new");
   const delivered = await messages();
   expect(delivered).toHaveLength(size === 2000 ? 1 : 2);
-  expect(delivered.every((m: { from: string; level: string }) => m.from === "larch of fern (letter)" && m.level === "later")).toBe(true);
-  if (size === 2000) expect(delivered[0].text).toBe(content);
+  expect(delivered.every(m => {
+    const { from, level } = m as { from: string; level: string };
+    return from === "larch of fern (letter)" && level === "later";
+  })).toBe(true);
+  if (size === 2000) expect((delivered[0] as { text: string }).text).toBe(content);
   else expect(delivered).toEqual(expect.arrayContaining([
-    expect.objectContaining({ text: "Part 1 of 2\nFern fronds" }),
-    expect.objectContaining({ text: "Part 2 of 2\n" + "m".repeat(1989) }),
+    expect.objectContaining({ text: "Part 1 of 2\n" + firstLine }),
+    expect.objectContaining({ text: "Part 2 of 2\n" + secondLine }),
   ]));
-  wrapper("post", fake);
+  if (size === 2001) clock += 8 * day;
+  postWrapper();
   await good();
   expect(load().letters[0]?.state).toBe("read");
-  expect(await messages()).toEqual(delivered);
+  if (size === 2000) expect(await messages()).toEqual(delivered);
+  else expect(hub.store.db.prepare("SELECT count(*) AS n FROM outside_messages").get()).toEqual({ n: 2 });
 });
 
 it("recovers a decision created before its id reached the bridge", async () => {
@@ -137,6 +184,11 @@ it("recovers a decision created before its id reached the bridge", async () => {
   expect(await requests()).toHaveLength(1);
   wrapper("decide", decide);
   await good();
+  const [original] = await requests();
+  const { brief } = await show(original!.id);
+  const retry = await hub.post("/api/agent/decisions", brief, { authorization: `Bearer ${manager}` });
+  expect(retry.status).toBe(201);
+  expect(await retry.json()).toMatchObject({ id: original!.id });
   expect(await requests()).toHaveLength(1);
 });
 
@@ -145,20 +197,20 @@ it("keeps letter text literal, then recovers after release and before settling",
   save({ letters: [letter(garden, text, "draft", "## <b>Seeds</b>")] });
   await good();
   const [request] = await requests();
-  expect((await show(request.id)).brief).toMatchObject({
+  expect((await show(request!.id)).brief).toMatchObject({
     recommend: "B", options: [{ key: "A", label: "Send it" }, { key: "B", label: "Do not send" }],
     blocks: [{ kind: "example", text: expect.stringContaining("## <b>Seeds</b>") },
       { kind: "example", text: expect.stringContaining(text) }],
   });
-  await action(request.id, "decision.choose", { option: "A" });
-  expect((await show(request.id)).answer).toMatchObject({ kind: "option", key: "A", byOwner: true });
-  wrapper("decide", decide, 'if (process.argv[2] === "settle") process.exit(74);');
-  expect((await pass()).code).toBe(1);
+  await action(request!.id, "decision.choose", { option: "A" });
+  expect((await show(request!.id)).answer).toMatchObject({ kind: "option", key: "A", byOwner: true });
+  wrapper("decide", decide, 'if (process.argv[2] === "settle") { process.kill(process.ppid, "SIGKILL"); process.exit(74); }');
+  expect(await pass()).toMatchObject({ signal: "SIGKILL" });
   expect(load().letters[0]?.state).toBe("sent");
   wrapper("decide", decide);
   await good();
-  expect((await show(request.id)).status).toBe("settled");
-  expect(load().calls.filter(call => call === "release")).toHaveLength(1);
+  expect((await show(request!.id)).status).toBe("settled");
+  expect(load().calls?.filter(call => call === "release")).toHaveLength(1);
 });
 
 it.each(["changed", "restated", "withdrawn", "expired", "words", "B"])("discards a draft after %s", async outcome => {
@@ -166,25 +218,25 @@ it.each(["changed", "restated", "withdrawn", "expired", "words", "B"])("discards
   await good();
   const [request] = await requests();
   if (outcome === "withdrawn") {
-    await run(process.execPath, [decide, "withdraw", request.id, "--why", "Garden closed."], {
+    await run(process.execPath, [decide, "withdraw", request!.id, "--why", "Garden closed."], {
       env: { MORNDO_HUB: hub.base, MORNDO_AGENT_TOKEN: manager },
     });
   } else if (outcome === "expired") {
     clock += 10 * day;
     ownerCookie = await signedCookie(hub);
   } else if (outcome === "words") {
-    await action(request.id, "decision.change", { text: "Leave it here." });
+    await action(request!.id, "decision.change", { text: "Leave it here." });
   } else if (outcome === "restated") {
-    const { brief } = await show(request.id);
-    brief.blocks[1].text += " Later.";
-    const restated = await fetch(hub.base + "/api/agent/decisions/" + request.id, {
+    const { brief } = await show(request!.id);
+    brief.blocks[1]!.text += " Later.";
+    const restated = await fetch(hub.base + "/api/agent/decisions/" + request!.id, {
       method: "PUT", headers: { "content-type": "application/json", authorization: `Bearer ${manager}` },
       body: JSON.stringify(brief),
     });
     expect(restated.status).toBe(201);
-    await action(request.id, "decision.choose", { option: "A" });
+    await action(request!.id, "decision.choose", { option: "A" });
   } else {
-    await action(request.id, "decision.choose", { option: outcome === "B" ? "B" : "A" });
+    await action(request!.id, "decision.choose", { option: outcome === "B" ? "B" : "A" });
     if (outcome === "changed") {
       const current = load();
       current.letters[0]!.text = "Move the pond gate.";
@@ -204,14 +256,29 @@ it("leaves a draft waiting after the owner takes back A and rejects agent tokens
   await good();
   const [request] = await requests();
   for (const token of [hub.agents.issue("fern-worker", "worker").secret, manager]) {
-    const response = await hub.post(`/api/escalations/${request.id}/answer`, { key: "A", requestId: "fern-agent-tap" }, {
+    const response = await hub.post(`/api/escalations/${request!.id}/answer`, { key: "A", requestId: "fern-agent-tap" }, {
       authorization: `Bearer ${token}`, "x-morndo-lane": "fern-lane",
     });
     expect(response.ok).toBe(false);
   }
-  expect((await show(request.id)).answer).toBeNull();
-  await action(request.id, "decision.choose", { option: "A" });
-  await action(request.id, "decision.undo");
+  expect((await show(request!.id)).answer).toBeNull();
+  await action(request!.id, "decision.choose", { option: "A" });
+  await action(request!.id, "decision.undo");
+  await good();
+  expect(load().letters[0]?.state).toBe("draft");
+  expect(load().calls).not.toContain("release");
+});
+
+
+it("never releases a tap seen only in the Manager transcript", async () => {
+  save({ letters: [letter(garden, "Stack the pots.")] });
+  await good();
+  const [request] = await requests();
+  const text = `[tap ${request!.id}] A (Send it)`;
+  transcript.push({ id: "fern-agent-tap", at: ++clock, author: { kind: "agent", name: "fern-lane" }, kind: "text", text });
+  expect((await show(request!.id)).answer).toBeNull();
+  transcript.push({ id: "fern-pane-tap", at: ++clock, author: { kind: "principal", name: "sample-owner" }, kind: "text", text });
+  expect((await show(request!.id)).answer).toMatchObject({ kind: "option", byOwner: false });
   await good();
   expect(load().letters[0]?.state).toBe("draft");
   expect(load().calls).not.toContain("release");
@@ -219,10 +286,11 @@ it("leaves a draft waiting after the owner takes back A and rejects agent tokens
 
 it("discards private and redacted drafts, and publishes changed, escaped history once", async () => {
   const sensitive = ["export ", "API", "_KEY", "=inventedvalue"].join("");
-  const first = letter(garden, "MOON\nWORT and <img src=x>");
+  const first = letter(garden, "MOON\nWORT and dried peat");
   const second = letter(pond, sensitive, "draft", "A <b>note</b>");
   const old = { ...letter("e".repeat(16), "Old porch", "sent"), time: first.time - 31 * day / 1000 };
-  save({ letters: [first, { ...second, time: first.time + 1 }, old] });
+  const incoming = letter("f".repeat(16), "<img src=x> and [shed](https://fern.example)", "read");
+  save({ letters: [first, { ...second, time: first.time + 1 }, incoming, old] });
   await good();
   expect(load().letters.slice(0, 2).map(row => row.state)).toEqual(["discarded", "discarded"]);
   expect(await requests()).toEqual([]);
@@ -236,7 +304,8 @@ it("discards private and redacted drafts, and publishes changed, escaped history
   expect(html).toContain("&lt;img src=x&gt;");
   expect(html).toContain("A &lt;b&gt;note&lt;/b&gt;");
   expect(html).toContain("[redacted]");
-  expect(html).not.toMatch(/<img|inventedvalue|Old porch/);
+  expect(html).toContain("incoming · read");
+  expect(html).not.toMatch(/<img|<a |inventedvalue|Old porch|dried peat/);
   expect(html.indexOf("A &lt;b&gt;note")).toBeLessThan(html.indexOf("&lt;img"));
   clock += 60_000;
   await good();
@@ -246,7 +315,7 @@ it("discards private and redacted drafts, and publishes changed, escaped history
 it("stops an active pass, retains the home stop and refuses a concurrent pass", async () => {
   const marker = file("stop");
   save({ letters: [letter(garden, "Set four pots here.")] });
-  wrapper("post", fake, `if (process.argv[2] === "list") {
+  postWrapper(`if (process.argv[2] === "drafts") {
     writeFileSync(${JSON.stringify(file("entered"))}, "");
     await new Promise(resolve => setTimeout(resolve, 6000));
   }`);
@@ -266,6 +335,12 @@ it("stops an active pass, retains the home stop and refuses a concurrent pass", 
   expect(await requests()).toEqual([]);
 });
 
+it("only calls post stop when the stop file already exists", async () => {
+  writeFileSync(file("stop"), "");
+  await good();
+  expect(load()).toMatchObject({ stopped: true, calls: ["stop"] });
+});
+
 it("refuses a settings file with loose permissions without running commands", async () => {
   chmodSync(file("settings.json"), 0o644);
   expect(await pass()).toMatchObject({ code: 1, log: expect.stringContaining("settings") });
@@ -273,13 +348,30 @@ it("refuses a settings file with loose permissions without running commands", as
 });
 
 it.each(["output", "time"])("bounds child %s and keeps child diagnostics out of the log", async bound => {
-  wrapper("post", fake, `process.stderr.write("Fern porch confidential");
+  postWrapper(`process.stderr.write("Fern porch confidential");
     if (process.argv[2] === "status") {
-      ${bound === "output" ? 'for (;;) process.stderr.write("x".repeat(64 * 1024));'
+      ${bound === "output" ? 'await new Promise(resolve => process.stderr.write("x".repeat(13 * 1024 * 1024), resolve)); process.exit(0);'
         : "await new Promise(resolve => setTimeout(resolve, 60_000));"}
     }`);
   const result = await pass();
   expect(result.code).toBe(1);
   expect(result.log).toContain(bound === "output" ? "output-limit" : "timeout");
   expect(result.log).not.toContain("confidential");
+});
+
+it.skipIf(!realBin)("runs both directions with the real post and mailbox", async () => {
+  const { home, ours, theirs } = realPair!;
+  const config = JSON.parse(readFileSync(file("settings.json"), "utf8"));
+  writeFileSync(file("settings.json"), JSON.stringify({ ...config, home, post: realBin }));
+  expect((await theirs(["send", "reed@cove", "The sample shed is open.", "--json"])).code).toBe(0);
+  expect((await ours(["send", "larch@fern", "The sample pots will come tomorrow.", "--json"])).code).toBe(0);
+  await good();
+  expect(await messages()).toEqual([expect.objectContaining({ text: "The sample shed is open.", level: "later" })]);
+  const [request] = await requests();
+  await action(request!.id, "decision.choose", { option: "A" });
+  await good();
+  expect((await show(request!.id)).status).toBe("settled");
+  expect(JSON.parse((await theirs(["read", "--json"])).stdout).letter).toMatchObject({
+    text: "The sample pots will come tomorrow.", state: "read",
+  });
 });

@@ -1,0 +1,10 @@
+[Unit]
+Description=Morndo letters bridge
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env morndo-post-bridge %h/.config/morndo/post-bridge/settings.json
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=5min

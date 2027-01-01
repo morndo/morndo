@@ -382,7 +382,14 @@ jobs:
 
       - run: cargo run --locked -p session-api --bin export-session-schema -- --check
 
-      - run: cargo build --locked --release -p sessions
+      - run: cargo build --locked --release -p sessions -p morndo-post
+
+      - name: Post bridge against the built post program
+        env:
+          MORNDO_POST_BIN: ${{ github.workspace }}/target/release/morndo-post
+        run: |
+          node apps/post-bridge/test/post-contract.ts "$MORNDO_POST_BIN"
+          npx vitest run --project units apps/post-bridge/test
 
       # The Ubuntu images ship tmux; the macOS image does not, and the lane tests start it.
       - name: Install tmux (macOS)
