@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { lintForFiling } from "@morndo/protocol";
-import { CommandFailure, commands, credentials, Failure, settings, Stop } from "./commands.ts";
+import { CommandFailure, commands, credentials, Failure, privateWords, settings, Stop } from "./commands.ts";
 import {
   brief, DAY, digestOf, guard, hash, historyPage, keyOf, lettersPage, opened, parts,
   reference, SEND_LABEL, sender, topicOf, validDecision, validDigest, type Letter, type OpenLetter,
@@ -324,7 +324,9 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
       AND CAST(value AS INTEGER) <= ?`).run(cutoff);
     state.prepare("DELETE FROM bridge WHERE id LIKE 'deferred/%' AND CAST(value AS INTEGER) <= ?").run(cutoff * 1000);
 
-    const page = lettersPage(filtering.visible);
+    const renderWith = (words: string[]) => lettersPage(guard(config.home, { ...keys, words }).visible);
+    const pageWords = privateWords(config);
+    let page = renderWith(pageWords);
     for await (const batch of history()) {
       for (const letter of batch.letters) {
         if (letter.direction === "outgoing" && letter.state === "draft") {
@@ -351,6 +353,15 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
         }
         if (!conditions.has(condition) && fetched && !incomplete) remove.run(id);
       });
+    }
+    const latestWords = privateWords(config);
+    if (!isDeepStrictEqual(pageWords, latestWords)) {
+      // The list changed while reading history or telling the Manager. Rerender from history with the new list.
+      page = renderWith(latestWords);
+      for await (const batch of history()) {
+        for (const letter of batch.letters) page.add(letter, external(letter));
+      }
+      if (!isDeepStrictEqual(latestWords, privateWords(config))) throw new Failure("private word list changed during page rendering");
     }
     const html = page.html();
     const digest = hash(html);

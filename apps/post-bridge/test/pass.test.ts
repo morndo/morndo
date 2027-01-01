@@ -616,6 +616,30 @@ it("checks private words added after filing before it releases", async () => {
   expect(await messages()).toEqual([expect.objectContaining({ text: "An outgoing letter was discarded by the private word rule." })]);
 });
 
+it.each(["approval", "page scan"])("publishes with private words changed during the %s", async phase => {
+  save({ letters: [
+    letter(garden, "Use the cedar shelf.", "draft", "Cedar shelf"),
+    letter(pond, "The cedar shelf is ready.", "read"),
+  ] });
+  await good();
+  const [request] = await requests();
+  await action(request!.id, "decision.choose", { option: "A" });
+  const update = `writeFileSync(${JSON.stringify(file("words"))}, "cedar shelf\\n");`;
+  if (phase === "approval") wrapper("decide", decide, `if (process.argv[2] === "show") ${update}`);
+  else postWrapper(`if (process.argv[2] === "history") {
+    const { existsSync } = await import("node:fs");
+    const marker = ${JSON.stringify(file("first-history"))};
+    if (existsSync(marker)) { ${update} }
+    else writeFileSync(marker, "");
+  }`);
+  await good();
+  expect(load().letters.find(l => l.id === garden)?.state).toBe(phase === "approval" ? "discarded" : "sent");
+  const { body } = await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie);
+  const { html } = body as { html: string };
+  expect(html).toContain("[redacted]");
+  expect(html).not.toMatch(/cedar shelf/i);
+});
+
 it("normalizes private words and ignores independent wrapping between and within words", async () => {
   writeFileSync(file("words"), "pale moss\nGrüne Straße\n");
   save({ letters: [letter(garden, "PA\nLE\nmoss"), letter(pond, "ＧＲＵ\u0308ＮＥ\tSTRASSE")] });

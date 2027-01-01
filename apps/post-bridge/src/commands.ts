@@ -70,10 +70,14 @@ function token(path: string): string {
   return value;
 }
 
+export function privateWords(config: Settings) {
+  return privateFile(config.privateWordsFile, "private word list", 128 * 1024).split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+}
+
 export function credentials(config: Settings) {
   return {
     manager: token(config.managerTokenFile), outside: token(config.outsideTokenFile),
-    words: privateFile(config.privateWordsFile, "private word list", 128 * 1024).split(/\r?\n/).map(s => s.trim()).filter(Boolean),
+    words: privateWords(config),
   };
 }
 
