@@ -784,3 +784,42 @@ fn a_full_pair_does_not_spend_writes_and_receipts_can_drain_it() {
     p.a.run(&["list"]).ok();
     assert!(p.a.state()["outbox"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn a_wait_checks_the_correspondent_before_consulting_the_store() {
+    let _test = isolate();
+    let p = pair();
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .open(p.mail.store.join("lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let url = p.mail.url.clone();
+    let request = json!({
+        "name": "bob@lab",
+        "from": "alice@lab",
+        "token": p.a.state()["token"],
+        "wait_ms": 100
+    });
+    let (sent, received) = std::sync::mpsc::channel();
+    let call = std::thread::spawn(move || {
+        sent.send(api(&url, "/fetch", request).0).unwrap();
+    });
+    let reply = received.recv_timeout(Duration::from_secs(1));
+    drop(lock);
+    call.join().unwrap();
+    assert_eq!(reply, Ok(403));
+}
+
+#[test]
+fn an_idle_connection_closes_without_delaying_an_admitted_home() {
+    use std::io::Read;
+    let _test = isolate();
+    let p = pair();
+    let mut socket = TcpStream::connect(p.mail.url.trim_start_matches("http://")).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    p.a.run(&["list"]).ok();
+    assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+}

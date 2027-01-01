@@ -1639,6 +1639,8 @@ dependencies = [
  "base64",
  "clap",
  "getrandom 0.4.4",
+ "hyper",
+ "hyper-util",
  "serde",
  "serde_json",
  "sha2",

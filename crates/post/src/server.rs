@@ -12,6 +12,10 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
+use hyper::server::conn::http1;
+use hyper::service::{Service, service_fn};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::service::TowerToHyperService;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -732,9 +736,11 @@ async fn handle(State(mailbox): State<Arc<Mailbox>>, request: Request) -> Respon
             Ok(value) => value,
             Err(e) => return response(e),
         };
-        if request["token"].as_str() != header_token.as_deref()
-            || request.get("from").unwrap_or(&request["name"]).as_str() != Some(name)
-        {
+        let address = match path.as_str() {
+            "/key" | "/claim" | "/send" => &request["from"],
+            _ => &request["name"],
+        };
+        if request["token"].as_str() != header_token.as_deref() || address.as_str() != Some(name) {
             return response(denied());
         }
         let now = clock::now();
@@ -757,8 +763,8 @@ async fn handle(State(mailbox): State<Arc<Mailbox>>, request: Request) -> Respon
             let Ok(_waiter) = mailbox.waiters.try_acquire() else {
                 return busy();
             };
-            let name = r.name.clone();
-            let Some(_address) = AddressSlot::take(&mailbox.waiting, &name, WAITERS_PER_ADDRESS)
+            let name = owner.expect("fetch is authenticated");
+            let Some(_address) = AddressSlot::take(&mailbox.waiting, name, WAITERS_PER_ADDRESS)
             else {
                 return busy();
             };
@@ -864,6 +870,111 @@ pub fn serve(listen: &str, store: PathBuf, origin: Option<&str>) -> Result<()> {
         let app = Router::new().fallback(handle).with_state(mailbox);
         writeln!(std::io::stdout(), "listening on {bound}").map_err(store_error)?;
         std::io::stdout().flush().map_err(store_error)?;
-        axum::serve(listener, app).await.map_err(store_error)
+        serve_connections(listener, app, CONNECTIONS).await;
+        Ok(())
     })
+}
+
+async fn serve_connections(listener: tokio::net::TcpListener, app: Router, limit: usize) {
+    let connections = Arc::new(Semaphore::new(limit));
+    let waiting = Arc::new(Mutex::new(VecDeque::<Arc<Notify>>::new()));
+    // Hyper's HTTP/1 Builder uses the supplied timer for incomplete headers.
+    let mut http = http1::Builder::new();
+    http.timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT)
+        .keep_alive(false);
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            tokio::time::sleep(STORE_CHECK).await;
+            continue;
+        };
+        let permit = match connections.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                let oldest = waiting.lock().expect("waiting headers").pop_front();
+                let Some(cancel) = oldest else {
+                    continue;
+                };
+                // Make room for a new connection without interrupting an active request.
+                cancel.notify_one();
+                connections
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .expect("connection slots")
+            }
+        };
+        let cancel = Arc::new(Notify::new());
+        waiting
+            .lock()
+            .expect("waiting headers")
+            .push_back(cancel.clone());
+        let waiting = waiting.clone();
+        let headers = waiting.clone();
+        let ready = cancel.clone();
+        let service = TowerToHyperService::new(app.clone());
+        let service = service_fn(move |request| {
+            headers
+                .lock()
+                .expect("waiting headers")
+                .retain(|entry| !Arc::ptr_eq(entry, &ready));
+            service.call(request)
+        });
+        let connection = http.serve_connection(TokioIo::new(stream), service);
+        tokio::spawn(async move {
+            let _permit = permit;
+            tokio::select! {
+                biased;
+                _ = cancel.notified() => {},
+                _ = connection => {},
+            }
+            waiting
+                .lock()
+                .expect("waiting headers")
+                .retain(|entry| !Arc::ptr_eq(entry, &cancel));
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::net::TcpStream;
+
+    #[test]
+    fn new_connection_replaces_oldest_incomplete_headers_at_capacity() {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let app = Router::new().fallback(|| async { "ready" });
+                let server = tokio::spawn(serve_connections(listener, app, 2));
+                tokio::task::spawn_blocking(move || {
+                    let mut oldest = TcpStream::connect(addr).unwrap();
+                    let _newer = TcpStream::connect(addr).unwrap();
+                    oldest
+                        .set_read_timeout(Some(Duration::from_secs(1)))
+                        .unwrap();
+                    let mut client = TcpStream::connect(addr).unwrap();
+                    client
+                        .set_read_timeout(Some(Duration::from_secs(1)))
+                        .unwrap();
+                    client
+                        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                        .unwrap();
+                    let mut reply = String::new();
+                    client.read_to_string(&mut reply).unwrap();
+                    assert!(reply.starts_with("HTTP/1.1 200"));
+                    assert_eq!(oldest.read(&mut [0]).unwrap(), 0);
+                })
+                .await
+                .unwrap();
+                server.abort();
+            });
+    }
 }

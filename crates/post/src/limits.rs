@@ -40,6 +40,8 @@ pub const WRITES_PER_DAY: usize = 512;
 pub const READS_PER_DAY: usize = 500_000;
 // Reserve most request slots for authenticated traffic and ordinary calls.
 pub const REQUESTS: usize = 64;
+pub const CONNECTIONS: usize = REQUESTS + 16;
+pub const HEADER_TIMEOUT: Duration = Duration::from_secs(2);
 pub const UNADMITTED: usize = 8;
 pub const WAITERS: usize = 16;
 pub const PER_ADDRESS: usize = 4;
@@ -53,5 +55,5 @@ pub const STORE_CHECK: Duration = Duration::from_millis(100);
 pub const HELD_PER_SENDER: usize = 20;
 pub const NOTICES_PER_SENDER: usize = 16;
 pub const NOTICES_PER_PASS: usize = 16;
-// Retry a fresh session after an unanswered handshake has had time to arrive.
+// Keep earlier same-key sessions for in-flight mail.
 pub const SESSIONS_KEPT: usize = 4;
