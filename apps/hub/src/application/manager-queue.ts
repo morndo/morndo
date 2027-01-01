@@ -171,7 +171,9 @@ export class ManagerQueue {
   }
   row(id: string): ManagerDeliveryRow | null { return this.#store.managerDelivery(id); }
   byRequest(endpointId: string, requestId: string): ManagerDeliveryRow | null { return this.#store.managerDeliveryOfRequest(endpointId, requestId); }
-  answerRow(escalationId: string, queuedAt: number): ManagerDeliveryRow | null { return this.#store.answerDelivery(escalationId, queuedAt); }
+  answerRow(escalationId: string, queuedAt: number, briefVersion?: number): ManagerDeliveryRow | null {
+    return this.#store.answerDelivery(escalationId, queuedAt, briefVersion);
+  }
   // The answers to one ask still in doubt (`prefix`: "hub:answer:<id>:<ask>:").
   sendingOf(prefix: string): ManagerDeliveryRow[] { return this.#store.managerDeliveriesWithPrefix(prefix).filter(r => r.state === "sending"); }
   // The lines that tell of a take-back (E15), the latest attempt of each.

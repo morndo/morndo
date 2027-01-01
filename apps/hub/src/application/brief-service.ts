@@ -37,6 +37,7 @@ export type BriefSighting = {
   brief: FiledBrief;
   version: number;
   at: number;
+  messageId: string | null;
   asker: Asker;
   draftedBy: string | null;
   closed: { state: "withdrawn" | "settled"; resolution: string | null; at: number } | null;
@@ -63,7 +64,11 @@ export type BriefSummary = {
   answer: BriefAnswer; draftedBy: string | null; asker: { kind: "manager" | "worker"; name: string };
   resolution: string | null;
 };
-export type BriefDetail = BriefSummary & { brief: FiledBrief; picturesRemoved?: true };
+export type BriefDetail = Omit<BriefSummary, "answer"> & {
+  answer: (NonNullable<BriefAnswer> & { version?: number }) | null;
+  brief: FiledBrief;
+  picturesRemoved?: true;
+};
 
 const filer = (actor: BoardActor): Filer | null =>
   actor.kind === "principal" ? null : { kind: actor.kind, name: actor.name, token: actor.token };
@@ -132,8 +137,11 @@ export class BriefService {
     // A restatement files a new version with its own opening time.
     const forwarded = this.#forwarded.get(row.id);
     const at = forwarded?.version === row.version ? forwarded.at : row.filedAt;
+    // Keep the 0.12.0 message/time keys, with a distinct key if a standalone brief was restated in the same tick.
+    const messageId = row.ref !== null || (row.version > 1 && this.#store.briefSharesFilingTime(row))
+      ? `brief-v${row.version}` : null;
     return {
-      id: row.id, ref: row.ref, brief: row.brief, version: row.version, at, asker,
+      id: row.id, ref: row.ref, brief: row.brief, version: row.version, at, messageId, asker,
       draftedBy: row.draftedBy, closed,
     };
   }
@@ -237,7 +245,12 @@ export class BriefService {
     const row = this.#store.brief(id);
     if (!row || !this.#canSee(row, who)) return { ok: false, problem: "unknown" };
     const removed = briefPictures(row.brief).length > 0 && !this.#store.hasBriefPictures(row.id, row.version);
-    return { ok: true, request: { ...this.#summary(row, this.#escalations.board()), brief: row.brief,
+    const board = this.#escalations.board();
+    const summary = this.#summary(row, board);
+    const visible = board.items.find(item => item.id === row.id)?.decision;
+    const saved = visible ?? (row.state === "settled" ? this.#store.decision(row.id) : null);
+    const answer = saved?.briefVersion === row.version ? { ...saved.choice, version: row.version } : summary.answer;
+    return { ok: true, request: { ...summary, answer, brief: row.brief,
       ...(removed ? { picturesRemoved: true as const } : {}) } };
   }
 
@@ -395,7 +408,9 @@ export class BriefService {
     const onBoard = board.items.find(i => i.id === row.id);
     let status: BriefSummary["status"] = row.state;
     if (row.state === "open" && onBoard && (onBoard.status === "settled" || onBoard.status === "expired")) status = onBoard.status;
-    const choice = onBoard?.decision?.choice ?? null;
+    const decision = onBoard?.decision;
+    const choice = decision && (decision.briefVersion === undefined || decision.briefVersion === row.version)
+      ? decision.choice : null;
     const answer: BriefAnswer = choice === null ? null : choice.kind === "option" ? { kind: "option", key: choice.key, label: choice.label } : { kind: "words" };
     return {
       id: row.id, version: row.version, topic: row.brief.topic, headline: row.brief.headline, status,

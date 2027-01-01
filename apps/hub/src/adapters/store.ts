@@ -448,12 +448,18 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
     this.db.prepare("INSERT INTO decisions (escalation_id, at, body) VALUES (?, ?, ?) ON CONFLICT(escalation_id) DO UPDATE SET at = excluded.at, body = excluded.body")
       .run(id, Date.now(), JSON.stringify(decision));
   }
-  // Only while the stored Decision is still this one (the time it was taken): a newer answer's row is left alone (B3).
-  replaceDecisionIf(id: string, at: number, decision: unknown) {
-    this.db.prepare("UPDATE decisions SET body = ? WHERE escalation_id = ? AND json_extract(body, '$.at') = ?").run(JSON.stringify(decision), id, at);
+  decision(id: string): Decision | null {
+    const row = this.db.prepare("SELECT body FROM decisions WHERE escalation_id = ?").get(id) as { body: string } | undefined;
+    return row ? JSON.parse(row.body) as Decision : null;
   }
-  dropDecisionIf(id: string, at: number) {
-    this.db.prepare("DELETE FROM decisions WHERE escalation_id = ? AND json_extract(body, '$.at') = ?").run(id, at);
+  // The time and brief version identify the Decision even across a restatement in the same tick.
+  replaceDecisionIf(id: string, at: number, decision: unknown, briefVersion?: number) {
+    this.db.prepare(`UPDATE decisions SET body = ? WHERE escalation_id = ? AND json_extract(body, '$.at') = ?
+      AND json_extract(body, '$.briefVersion') IS ?`).run(JSON.stringify(decision), id, at, briefVersion ?? null);
+  }
+  dropDecisionIf(id: string, at: number, briefVersion?: number) {
+    this.db.prepare(`DELETE FROM decisions WHERE escalation_id = ? AND json_extract(body, '$.at') = ?
+      AND json_extract(body, '$.briefVersion') IS ?`).run(id, at, briefVersion ?? null);
   }
   // The Decisions a hub start restores (E8): every one whatever its age, since an ask can stay open far longer than a
   // week (the manager's list keeps an answered item open while it works on it; issue #20). The domain applies one only
@@ -526,10 +532,11 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
     return r ? managerDeliveryRow(r, this.seals) : null;
   }
   // The delivery of the answer whose Decision was taken at `queuedAt`.
-  answerDelivery(escalationId: string, queuedAt: number): ManagerDeliveryRow | null {
+  answerDelivery(escalationId: string, queuedAt: number, briefVersion?: number): ManagerDeliveryRow | null {
     // The latest attempt: of ids that share a key, the longer suffix is the higher number ("~10" after "~9"; review #12).
-    const r = this.db.prepare("SELECT * FROM manager_deliveries WHERE kind = 'answer' AND escalation_id = ? AND queued_at = ? ORDER BY length(delivery_id) DESC, delivery_id DESC LIMIT 1")
-      .get(escalationId, queuedAt) as ManagerDeliverySql | undefined;
+    const r = this.db.prepare(`SELECT * FROM manager_deliveries WHERE kind = 'answer' AND escalation_id = ? AND queued_at = ?
+      AND json_extract(choice, '$.briefVersion') IS ? ORDER BY length(delivery_id) DESC, delivery_id DESC LIMIT 1`)
+      .get(escalationId, queuedAt, briefVersion ?? null) as ManagerDeliverySql | undefined;
     return r ? managerDeliveryRow(r, this.seals) : null;
   }
   // Every delivery under one key: the key itself, then "<key>~2", "<key>~3" … (manager-queue.ts idFor), oldest first.
@@ -1400,6 +1407,10 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
     const r = this.db.prepare("SELECT * FROM decision_briefs WHERE id = ? ORDER BY version DESC LIMIT 1").get(id) as Row | undefined;
     return r ? briefFrom(r) : null;
   }
+  briefSharesFilingTime(row: BriefRecord): boolean {
+    return this.db.prepare("SELECT 1 FROM decision_briefs WHERE id = ? AND version < ? AND filed_at = ?")
+      .get(row.id, row.version, row.filedAt) !== undefined;
+  }
   currentBriefs(): BriefRecord[] {
     return (this.db.prepare(`SELECT * FROM decision_briefs AS b
       WHERE version = (SELECT MAX(version) FROM decision_briefs WHERE id = b.id) ORDER BY filed_at`).all() as Row[]).map(briefFrom);
@@ -1414,7 +1425,8 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
       )
       SELECT b.*, d.body AS decision FROM candidates c
       JOIN decision_briefs b ON b.id = c.id AND b.version = (SELECT MAX(version) FROM decision_briefs WHERE id = c.id)
-      LEFT JOIN decisions d ON d.escalation_id = b.id AND json_extract(d.body, '$.at') >= b.filed_at
+      LEFT JOIN decisions d ON d.escalation_id = b.id
+        AND COALESCE(json_extract(d.body, '$.briefVersion') = b.version, json_extract(d.body, '$.at') >= b.filed_at)
       WHERE b.state IN ('open', 'settled', 'expired', 'task_open', 'task_settled', 'task_expired')
         OR (b.state IN ('withdrawn', 'task_withdrawn') AND d.escalation_id IS NOT NULL)`).all(since, since) as Row[];
     return rows.map(r => ({ row: briefFrom(r), decision: r.decision === null ? null : JSON.parse(r.decision as string) as Decision }));
