@@ -155,6 +155,8 @@ while other receivers continue. The keeper reserves places for admitted
 requests and checks the caller before assigning a long-poll slot.
 Headers and bodies have two-second deadlines. At the connection cap,
 a new connection can replace the oldest one still waiting for headers.
+Each connection lasts at most 40 seconds, including the 30-second poll
+and time to send a full page over a 1 Mbit/s line.
 See [Hyper's HTTP/1 Builder](https://docs.rs/hyper/latest/hyper/server/conn/http1/struct.Builder.html#method.header_read_timeout)
 and [hyper-util's TowerToHyperService](https://docs.rs/hyper-util/latest/hyper_util/service/struct.TowerToHyperService.html).
 The eight-second reply deadline for a fetch allows a full page over
