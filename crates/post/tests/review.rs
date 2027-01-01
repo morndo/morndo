@@ -400,8 +400,10 @@ fn a_send_waiting_on_stdin_cannot_switch_its_receiver_line() {
     use std::time::{Duration, Instant};
 
     let p = draft_pair();
-    let future = p.a.state()["now"].as_u64().unwrap() + 1;
-    p.a.clock(future);
+    p.a.run(&["send", "reed@cove", "draft to expire"]).ok();
+    // Observe real pruning so the test need not rely on a save after a clock tick.
+    let expires = p.a.state()["letters"][0]["time"].as_u64().unwrap() + 30 * 86_400;
+    p.a.clock(expires);
     let mut sender =
         p.a.cmd(&["send", "reed@cove"])
             .stdin(Stdio::piped())
@@ -410,7 +412,7 @@ fn a_send_waiting_on_stdin_cannot_switch_its_receiver_line() {
             .spawn()
             .unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
-    while p.a.state()["now"] != future {
+    while !p.a.state()["letters"].as_array().unwrap().is_empty() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(10));
     }
