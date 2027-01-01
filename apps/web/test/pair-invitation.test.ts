@@ -151,7 +151,7 @@ describe("the pair page, the member's page and the Devices page", () => {
           .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
         const parts = (colour: string) => (colour.match(/[\d.]+/g) ?? []).map(Number);
         const ratio = (a: string, b: string) => {
-          const [hi, lo] = [light(parts(a)), light(parts(b))].sort((x, y) => y - x);
+          const [hi = 0, lo = 0] = [light(parts(a)), light(parts(b))].sort((x, y) => y - x);
           return (hi + 0.05) / (lo + 0.05);
         };
         let ground: Element | null = button;
