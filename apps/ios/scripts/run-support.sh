@@ -5,6 +5,7 @@ device=
 owns_device=
 server_pid=
 interactive_pid=
+closed_pid=
 boot_requested=
 
 calm() {
@@ -27,7 +28,7 @@ boot_simulator() {
 }
 
 start_standin() {
-    standin_log="$derived/phone-standin${interactive_pid:+-plain}.log"
+    standin_log="$derived/phone-standin${1:-}.log"
     taskpolicy -b nice -n 19 node "$here/standin.mjs" "$@" >"$standin_log" 2>&1 &
     server_pid=$!
     attempts=0
@@ -44,6 +45,7 @@ start_standin() {
 cleanup() {
     if [ -n "$boot_requested" ]; then xcrun simctl shutdown "$device" 2>/dev/null || :; fi
     if [ -n "$owns_device" ]; then xcrun simctl delete "$device" 2>/dev/null || :; fi
+    if [ -n "$closed_pid" ]; then kill "$closed_pid" 2>/dev/null || :; fi
     if [ -n "$interactive_pid" ]; then kill "$interactive_pid" 2>/dev/null || :; fi
     if [ -n "$server_pid" ]; then kill "$server_pid" 2>/dev/null || :; fi
 }

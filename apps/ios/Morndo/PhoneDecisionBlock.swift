@@ -77,10 +77,12 @@ enum PhoneDecisionBlock {
                 passage(block.text, title: nil)
                 if let figure = block.figure { sideDetails(title, figure: figure, showsName: false) }
             case .picture(let item):
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(verbatim: item.caption.isEmpty ? title : item.caption)
+                        .phoneSans(17, weight: 600).phoneWrap()
+                        .accessibilityHidden(item.figure != nil)
                     PhonePicture(item: item, hub: hub, decision: decision, showsCaption: false)
-                    sideDetails(title, caption: item.caption, figure: item.figure)
-                        .padding(.horizontal, 3)
+                    sideDetails(title, caption: item.caption, figure: item.figure, showsCaption: false)
                 }
             case .unknown(let tag, let text):
                 sideName(title)
@@ -88,9 +90,6 @@ enum PhoneDecisionBlock {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .padding(.bottom, 3)
-        .background(PhoneColor.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 
     @MainActor private func sideName(_ text: String) -> some View {
@@ -98,11 +97,12 @@ enum PhoneDecisionBlock {
     }
 
     @MainActor @ViewBuilder private func sideDetails(_ title: String, caption: String? = nil,
-                                                     figure: Cockpit.DecisionFigure?, showsName: Bool = true) -> some View {
+                                                     figure: Cockpit.DecisionFigure?, showsName: Bool = true,
+                                                     showsCaption: Bool = true) -> some View {
         let caption = caption?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let details = VStack(alignment: .leading, spacing: 3) {
-            if showsName { sideName(title) }
-            if !caption.isEmpty {
+            if showsName && showsCaption { sideName(title) }
+            if showsCaption && !caption.isEmpty {
                 Text(verbatim: caption).phoneSans(14).foregroundStyle(PhoneColor.prose).phoneWrap()
             }
             if let figure {
@@ -174,7 +174,7 @@ private struct PhonePicture: View {
                 .aspectRatio(CGFloat(max(1, item.width)) / CGFloat(max(1, item.height)), contentMode: .fit)
                 .frame(maxHeight: 420)
                 .background(PhoneColor.field)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             if showsCaption && !item.caption.isEmpty {
                 Text(item.caption).phoneSans(14).foregroundStyle(PhoneColor.prose).phoneWrap()

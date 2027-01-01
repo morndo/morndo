@@ -5,8 +5,29 @@ struct PhoneDecisionMarkdown: View {
     var size: CGFloat = 16
     var color: Color = PhoneColor.prose
     var serif = false
+    var spacing: CGFloat = 10
 
     var blocks: [LaneMarkdownParser.Block] { LaneMarkdownParser.blocks(source) }
+
+    /// One option of a comparison table, with what the table says about it.
+    struct OptionGroup: Equatable {
+        struct Fact: Equatable {
+            let name: String
+            let value: String
+        }
+
+        let name: String
+        let suggested: Bool
+        let facts: [Fact]
+    }
+
+    /// Empty for every table but the hub's comparison of options.
+    var optionGroups: [OptionGroup] {
+        blocks.flatMap { block -> [OptionGroup] in
+            guard case .table(let rows) = block else { return [] }
+            return PhoneMarkdownTable(rows).optionGroups
+        }
+    }
 
     var plainText: String {
         blocks.map { block in
@@ -23,7 +44,7 @@ struct PhoneDecisionMarkdown: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: spacing) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 content(block)
             }
@@ -56,7 +77,7 @@ struct PhoneDecisionMarkdown: View {
         case .quote(let words):
             inline(words).phoneSans(size).padding(.leading, 14)
                 .overlay(alignment: .leading) {
-                    Capsule().fill(PhoneColor.line).frame(width: 3).accessibilityHidden(true)
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous).fill(PhoneColor.line).frame(width: 3).accessibilityHidden(true)
                 }
         case .code(let language, let words):
             PhoneDecisionCode(words: words, language: language)
@@ -83,7 +104,7 @@ struct PhoneDecisionCode: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PhoneColor.surface, in: RoundedRectangle(cornerRadius: 10))
+        .background(PhoneColor.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 
@@ -117,14 +138,55 @@ private struct PhoneMarkdownTable: View {
         return (headings + values).joined(separator: "\n")
     }
 
+    /// The hub's comparison starts with a `Factor` column and has one column per option.
+    var optionGroups: [PhoneDecisionMarkdown.OptionGroup] {
+        guard columns.first?.name == "Factor", columns.count > 2,
+              rows.allSatisfy({ $0.count == columns.count }) else { return [] }
+        return columns.indices.dropFirst().map { index in
+            .init(name: columns[index].name, suggested: columns[index].suggested,
+                  facts: rows.map { .init(name: $0[0], value: $0[index]) })
+        }
+    }
+
     var body: some View {
-        if max(columns.count, rows.map(\.count).max() ?? 0) <= 2 {
+        if !optionGroups.isEmpty {
+            groups
+        } else if max(columns.count, rows.map(\.count).max() ?? 0) <= 2 {
             ViewThatFits(in: .horizontal) {
                 grid.fixedSize(horizontal: true, vertical: false)
                 cards
             }
         } else {
             cards
+        }
+    }
+
+    private var groups: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(optionGroups.enumerated()), id: \.offset) { _, group in
+                VStack(alignment: .leading, spacing: 8) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            cell(group.name, heading: true)
+                            if group.suggested { PhoneSuggestedLabel() }
+                        }
+                        .fixedSize()
+                        VStack(alignment: .leading, spacing: 2) {
+                            cell(group.name, heading: true)
+                            if group.suggested { PhoneSuggestedLabel() }
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isHeader)
+                    ForEach(Array(group.facts.enumerated()), id: \.offset) { _, fact in
+                        PhoneFact(name: fact.name, value: cell(fact.value))
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(PhoneColor.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
         }
     }
 
@@ -150,7 +212,7 @@ private struct PhoneMarkdownTable: View {
             }
         }
         .padding(12)
-        .background(PhoneColor.surface, in: RoundedRectangle(cornerRadius: 10))
+        .background(PhoneColor.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private var cards: some View {
@@ -174,7 +236,7 @@ private struct PhoneMarkdownTable: View {
                 }
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(PhoneColor.surface, in: RoundedRectangle(cornerRadius: 10))
+                .background(PhoneColor.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
         }
     }
@@ -218,5 +280,23 @@ private struct PhoneMarkdownTable: View {
             .phoneSans(heading ? 16 : 15, weight: heading ? 600 : 400)
             .foregroundStyle(heading ? PhoneColor.text : PhoneColor.prose)
             .phoneWrap()
+    }
+}
+
+/// An attribute beside its value, one above the other at large text sizes.
+private struct PhoneFact<Value: View>: View {
+    let name: String
+    let value: Value
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let stacked = typeSize >= .xxLarge
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+        layout {
+            Text(DecisionLinks.attributed(name)).phoneSans(14).foregroundStyle(PhoneColor.muted).phoneWrap()
+                .frame(width: stacked ? nil : 88, alignment: .leading)
+            value.frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }

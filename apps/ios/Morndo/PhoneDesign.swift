@@ -19,9 +19,11 @@ enum PhoneColor {
     static let sun = color(Ink.sun)
     static let ok = color(Ink.ok)
     static let warn = color(Ink.warn)
+    static let bad = color(Ink.bad)
     static let ink = color(Ink.ink)
     static let inkForeground = color(Ink.inkFg)
     static let artWait = color(Ink.artWait)
+    static let edge = color(Ink.edge)
 
     private static func color(_ rgba: RGBA) -> Color {
         Color(.sRGB, red: rgba.red / 255, green: rgba.green / 255, blue: rgba.blue / 255, opacity: rgba.alpha)
@@ -54,19 +56,6 @@ private struct PhoneType: ViewModifier {
     }
 }
 
-enum PhoneSpacing {
-    static let topLine: CGFloat = 46
-    static let briefSubtitle: CGFloat = 6
-    static let firstDecision: CGFloat = 20
-    static let betweenDecisions: CGFloat = 25
-    static let firstOvernight: CGFloat = 15
-    static let overnightNumber: CGFloat = 62 / 3
-    static let overnightGap: CGFloat = 32 - overnightNumber
-    static let overnightRow: CGFloat = 34
-    static let decisionParts: CGFloat = 31
-    static let answerFade: CGFloat = 44
-}
-
 extension View {
     func phoneWrap() -> some View {
         lineLimit(nil).fixedSize(horizontal: false, vertical: true)
@@ -86,6 +75,24 @@ extension View {
     }
 }
 
+/// The shape of a page that is still being read.
+struct PhoneLoading: View {
+    let label: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach([1, 0.86, 0.6], id: \.self) { share in
+                Rectangle().fill(PhoneColor.fill).frame(height: 14)
+                    .scaleEffect(x: share, anchor: .leading)
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement()
+        .accessibilityLabel(label)
+    }
+}
+
 struct PhonePill: View {
     let title: String
     var emphasized = false
@@ -102,61 +109,14 @@ struct PhonePill: View {
             .frame(minWidth: 44, minHeight: 44)
             .frame(maxWidth: fullWidth ? .infinity : nil)
             .foregroundStyle(emphasized ? PhoneColor.inkForeground : PhoneColor.text)
-            .background(emphasized ? PhoneColor.ink : PhoneColor.fill, in: Capsule())
-            .contentShape(Capsule())
+            .background(emphasized ? PhoneColor.ink : PhoneColor.fill, in: RoundedRectangle(cornerRadius: PhoneRadius.quiet, style: .continuous))
+            .contentShape(Rectangle())
     }
 }
 
 struct PhoneSuggestedLabel: View {
     var body: some View {
         Text("Suggested").phoneSans(13).foregroundStyle(PhoneColor.muted).phoneWrap()
-    }
-}
-
-struct PhoneBreadcrumb: View {
-    let title: String
-    var origin = "Brief"
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text("\(origin) /").foregroundStyle(PhoneColor.muted).phoneWrap()
-            Text(title).foregroundStyle(PhoneColor.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .phoneSans(16)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-struct PhoneTopLine: View {
-    let title: String
-    var back: (() -> Void)? = nil
-    var origin = "Brief"
-
-    var body: some View {
-        HStack(spacing: 0) {
-            if let back {
-                Button(action: back) {
-                    IconView(name: "left", size: 22)
-                        .offset(x: 2)
-                        .foregroundStyle(PhoneColor.text)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Back to \(origin)")
-                .accessibilityIdentifier("decision-back")
-            }
-            PhoneBreadcrumb(title: title, origin: origin)
-                .padding(.leading, back == nil ? 16 : 0)
-                .padding(.trailing, 16)
-                .padding(.vertical, 5)
-        }
-        .frame(maxWidth: .infinity, minHeight: PhoneSpacing.topLine, alignment: .leading)
-        .background(PhoneColor.background.ignoresSafeArea(edges: .top))
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(PhoneColor.line).frame(height: 1).allowsHitTesting(false)
-        }
     }
 }
 
@@ -189,4 +149,11 @@ struct PhoneDue: View {
         guard let minutes, minutes > 0 else { return when }
         return when.isEmpty ? "\(minutes) min" : "\(when) · \(minutes) min"
     }
+}
+
+/// The corners of the approved stills: flatter than a capsule, and continuous.
+enum PhoneRadius {
+    static let primary: CGFloat = 16
+    static let quiet: CGFloat = 13
+    static let bar: CGFloat = 18
 }

@@ -231,6 +231,17 @@ final class PhoneChat {
         row.delivery?.state == "failed" ? "Try again" : nil
     }
 
+    /// Neither on its way, arrived nor refused: only the thread can say.
+    static func isUnconfirmed(_ state: String) -> Bool { !["waiting", "arrived", "failed"].contains(state) }
+
+    static func checkTitle(for row: Cockpit.Message) -> String? {
+        row.delivery.map { isUnconfirmed($0.state) } == true ? "Check status" : nil
+    }
+
+    static func offersPrompts(manager: Bool, loaded: Bool, draft: String, focused: Bool) -> Bool {
+        manager && loaded && draft.isEmpty && !focused
+    }
+
     static func delivery(_ state: String) -> String {
         switch state {
         case "waiting": "Sending"
@@ -241,7 +252,7 @@ final class PhoneChat {
     }
 
     static func reply(_ text: String) -> PhoneDecisionMarkdown {
-        PhoneDecisionMarkdown(source: text)
+        PhoneDecisionMarkdown(source: text, size: 19, color: PhoneColor.text, serif: true, spacing: 18)
     }
 }
 

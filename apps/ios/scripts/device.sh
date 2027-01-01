@@ -93,7 +93,8 @@ case "$action" in
         bundle=com.morndo.Morndo.ios
         if [ "$#" -eq 2 ]; then
             check_address "$2"
-            set -- -- "$bundle" -morndo.hubURL "$2"
+            # A running app keeps its old address unless it is started again.
+            set -- --terminate-existing -- "$bundle" -morndo.hubURL "$2"
         else
             set -- "$bundle"
         fi

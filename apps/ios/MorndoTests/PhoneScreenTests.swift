@@ -119,6 +119,30 @@ private final class PhoneTestBundle: NSObject {}
         #expect(host.sizeThatFits(in: CGSize(width: 350, height: 2000)).width <= 350)
     }
 
+    @Test func anOptionsTableIsGroupedByOptionAndAnotherIsUntouched() {
+        let options = PhoneDecisionMarkdown(source: """
+            | Factor | Keep | Trial · recommended |
+            | --- | --- | --- |
+            | Setup | Cards | Slips |
+            | Stock | Paper | Gloss |
+
+            A note under the table.
+            """)
+        #expect(options.optionGroups == [
+            .init(name: "Keep", suggested: false, facts: [.init(name: "Setup", value: "Cards"),
+                                                          .init(name: "Stock", value: "Paper")]),
+            .init(name: "Trial", suggested: true, facts: [.init(name: "Setup", value: "Slips"),
+                                                          .init(name: "Stock", value: "Gloss")]),
+        ])
+        #expect(options.plainText.contains("A note under the table."))
+        let other = PhoneDecisionMarkdown(source: """
+            | Day | Room |
+            | --- | --- |
+            | Monday | Loft |
+            """)
+        #expect(other.optionGroups.isEmpty)
+    }
+
     @Test func markdownRecognizesNestedListsQuotesAndLiteralCode() {
         let note = PhoneDecisionMarkdown(source: """
             ## Plan
@@ -147,19 +171,37 @@ private final class PhoneTestBundle: NSObject {}
             .quote("Use the quiet room."), .rule, .code(language: "text", text: "| literal | code |"),
         ])
     }
-    @Test func briefRowsKeepTheHubsOrderAndWords() throws {
-        let first = decision("second-id", title: "Send the draft", context: "The draft is ready.")
-        let second = decision("first-id", title: "Keep the old label", context: "The new label is unclear.")
-        let late = overnight("newer", text: "Filed the draft.", time: "2026-12-30T06:05:00+01:00")
-        let early = overnight("older", text: "Sorted the notes.", time: "2026-12-30T01:40:00+01:00")
+    @Test func briefRowsUseDeadlineThenHubOrderAndKeepOvernightOrder() throws {
+        var undated = decision("undated", title: "Send the draft", context: "The draft is ready.")
+        undated.dueAt = "1970-01-01T00:00:00Z"
+        let later = decision("later", title: "File the note", context: "The note is ready.")
+        var early = decision("early", title: "Keep the old label", context: "The new label is unclear.")
+        early.dueAt = "2026-12-30T15:00:00Z"
+        var tied = decision("tied", title: "Count the labels", context: "The count is due.")
+        tied.dueAt = "2026-12-30T16:00:00+01:00"
+        let night = overnight("newer", text: "Filed the draft.", time: "2026-12-30T06:05:00+01:00")
+        let morning = overnight("older", text: "Sorted the notes.", time: "2026-12-30T01:40:00+01:00")
         let zone = try #require(TimeZone(identifier: "Europe/Berlin"))
-        let rows = PhoneBriefRows(decisions: [first, second], overnight: [late, early], zone: zone)
+        let rows = PhoneBriefRows(decisions: [undated, later, early, tied], overnight: [night, morning], zone: zone)
 
-        #expect(rows.decisions.map(\.title) == ["Send the draft", "Keep the old label"])
-        #expect(rows.decisions.map(\.context) == ["The draft is ready.", "The new label is unclear."])
-        #expect(rows.overnight.map(\.number) == ["01", "02"])
+        #expect(rows.decisions.map(\.id) == ["early", "tied", "later", "undated"])
+        #expect(rows.decisions.first?.context == early.context)
         #expect(rows.overnight.map(\.text) == ["Filed the draft.", "Sorted the notes."])
         #expect(rows.overnight.map(\.time) == ["06:05", "01:40"])
+    }
+
+    @Test func phoneTextPairsMeetWCAGContrast() {
+        typealias Ink = Tokens.Color
+        let page = [Ink.bg, Ink.surface]
+        // Every text colour with the grounds the question path draws it on.
+        let pairs: [(RGBA, [RGBA])] = [
+            (Ink.textHi, page + [Ink.raised, Ink.field]), (Ink.text, page + [Ink.raised, Ink.field]),
+            (Ink.text2, page + [Ink.raised, Ink.field]), (Ink.prose, page), (Ink.muted, page + [Ink.raised, Ink.field]),
+            (Ink.sun, page), (Ink.warn, page), (Ink.inkFg, [Ink.sun, Ink.ink]),
+        ]
+        for (foreground, grounds) in pairs {
+            for ground in grounds { #expect(PhoneContrast.ratio(foreground, ground) >= 4.5) }
+        }
     }
 
     @Test func eachKnownBlockSelectsItsPhoneView() {
@@ -209,80 +251,6 @@ private final class PhoneTestBundle: NSObject {}
         let both = height(today: before, after: after)
         #expect(both > height(today: nil, after: after) + 35)
         #expect(both > height(today: before, after: nil) + 35)
-    }
-
-    @Test func aLoneOpenBriefButtonIsCompactUntilTheLargestSizes() {
-        let card = CGSize(width: 330, height: 100)
-        let label = PhoneOpenBriefLabel()
-        let regular = UIHostingController(rootView: label.dynamicTypeSize(.large)).sizeThatFits(in: card)
-        let largest = UIHostingController(rootView: label.dynamicTypeSize(.xxxLarge)).sizeThatFits(in: card)
-
-        #expect(regular.width >= 44 && regular.width < card.width / 2)
-        #expect(regular.height >= 44)
-        #expect(largest.width == card.width)
-    }
-
-    @Test func answerBarChoosesAtTheLargestRequestedTextSize() {
-        #expect(PhoneAnswerLayout.arrangement(width: 350, labels: ["No", "Yes"], size: .xxxLarge) == .row)
-        #expect(PhoneAnswerLayout.arrangement(width: 350, labels: [
-            "Ask the workshop to run another full trial", "Send the version with the revised opening"
-        ], size: .xxxLarge) == .stack)
-    }
-
-    @Test func threeShortAnswersLeaveAtMostTenPointsBelowTheList() {
-        let screen = CGSize(width: 402, height: 874)
-        let panel = answerPanel(["Not now", "Test longer", "Show the price"])
-        let visible = UIHostingController(rootView: panel.dynamicTypeSize(.large))
-            .sizeThatFits(in: CGSize(width: screen.width - 32, height: screen.height))
-        let reserved = UIHostingController(rootView: PhoneAnswerBarViewport(screenHeight: screen.height) {
-            panel
-        }.dynamicTypeSize(.large)).sizeThatFits(in: screen)
-
-        // The list and the bottom-aligned panel share a stack with zero spacing.
-        // The visible panel ends at the safe area, with just the top inset
-        // separating it from the list.
-        let gap = reserved.height - visible.height
-        #expect(abs(gap - 5) < 0.5)
-    }
-
-    @Test func tenLongAnswersFitInAScrollableViewportAtXXXLarge() {
-        let screen = CGSize(width: 402, height: 875)
-        let labels = (1...10).map { "Send proposal \($0) to the workshop after reviewing every change" }
-        let panel = answerPanel(labels)
-        let natural = UIHostingController(rootView: panel.dynamicTypeSize(.xxxLarge))
-            .sizeThatFits(in: CGSize(width: screen.width - 32, height: 2000))
-        let reserved = UIHostingController(rootView: PhoneAnswerBarViewport(screenHeight: screen.height) {
-            panel
-        }.dynamicTypeSize(.xxxLarge)).sizeThatFits(in: screen)
-        let cap = screen.height * 0.6
-
-        #expect(natural.height > cap)
-        #expect(reserved.height >= cap - 1 && reserved.height <= cap)
-    }
-
-    @Test func theBriefJumpLeavesTwelvePointsBelowTheTopLine() {
-        let cardTop: CGFloat = 540
-        for lineHeight: CGFloat in [46, 64] {
-            let lineBottom = 62 + lineHeight
-            let offset = PhoneBriefJump.offset(cardTop: cardTop, lineBottom: lineBottom, viewportTop: 0)
-            #expect(cardTop - offset - lineBottom == 12)
-        }
-        let insetOffset = PhoneBriefJump.offset(cardTop: cardTop, lineBottom: 108, viewportTop: 62)
-        #expect(62 + cardTop - insetOffset - 108 == 12)
-    }
-
-    private func answerPanel(_ labels: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Text("If you do not answer by 18:00, nothing changes.")
-                .phoneSans(14).phoneWrap().padding(.horizontal, 10)
-            PhoneAnswerLayout {
-                ForEach(labels, id: \.self) { label in
-                    PhonePill(title: label, fullWidth: true)
-                }
-            }
-        }
-        .padding(.top, 11)
-        .padding([.horizontal, .bottom], 10)
     }
 
     @Test(arguments: [DynamicTypeSize.large, .xxxLarge])
@@ -353,12 +321,15 @@ private final class PhoneTestBundle: NSObject {}
         #expect(text.runs.compactMap(\.link).map(\.absoluteString) == ["https://workshop.example/notes"])
     }
 
-    @Test func theHeroClipsTheRightAndBottomEdges() {
-        let crop = PhoneArtworkCrop.frame(image: CGSize(width: 960, height: 600),
-                                          viewport: CGSize(width: 402, height: 396))
-        #expect(abs(crop.maxX - 416) < 0.01)
-        #expect(crop.minY == -4)
-        #expect(abs(crop.maxY - 406) < 0.01)
+    @Test func theHeroCropsThreeQuartersDownAndCentersHorizontally() {
+        let wide = PhoneArtworkCrop.frame(image: CGSize(width: 960, height: 600),
+                                          viewport: CGSize(width: 430, height: 306))
+        #expect(wide.midX == 215)
+        #expect(wide.minY == 0)
+        let tall = PhoneArtworkCrop.frame(image: CGSize(width: 600, height: 960),
+                                          viewport: CGSize(width: 430, height: 306))
+        #expect(tall.midX == 215)
+        #expect(tall.minY == (306 - tall.height) * 0.75)
     }
 
     private func decision(_ id: String, title: String, context: String) -> Cockpit.BriefDecision {

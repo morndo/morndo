@@ -253,9 +253,9 @@ import Testing
         let view = try #require(model.view)
         #expect(view.options == [])
         #expect(view.approveLabel.isEmpty)
-        let bar = PhoneAnswerBar(model: model, view: view, refreshBrief: {})
-        #expect(bar.sentence == "This one needs an answer in your own words. Answer it on your Mac.")
-        #expect(bar.offeredLabels.isEmpty)
+        let choices = PhoneChoices(model: model)
+        #expect(choices.writesOnly)
+        #expect(choices.openTitle == "Write an answer")
     }
 
     @Test func decisionMetadataReplacesTheHubsFallbackLead() async throws {
@@ -270,7 +270,7 @@ import Testing
         #expect(PhoneDecisionLead.text(for: view) == "Ready to send.")
     }
 
-    @Test(arguments: ["", "Sent: Ship the sample"])
+    @Test(arguments: ["Queued: Ship the sample", "Sent: Ship the sample"])
     func quickAnswerKeepsItsReceiptAndUsesTheHubsUndoRight(note: String) async {
         let hub = TestHub(holdFirstChoice: false)
         await hub.setReceipt(note)
@@ -281,7 +281,7 @@ import Testing
         await app.refresh()
         #expect(app.brief.view?.decisions.isEmpty == true)
         #expect(app.brief.openCount == 0)
-        #expect(app.decisionRows.first?.doneNote == (note.isEmpty ? "You chose Ship the sample." : note))
+        #expect(app.decisionRows.first?.doneNote == note)
         #expect(app.canUndoQuickAnswer("sample"))
         await hub.setUndoRight(false)
         await app.refresh()
@@ -308,7 +308,7 @@ import Testing
         let row = try #require(app.decisionRows.first)
         #expect(row.state == state)
         #expect(row.doneNote == message)
-        #expect(app.quickAnswerRefusalTitle(row.id) == (state == .expired ? "Expired" : "Answered elsewhere"))
+        #expect(app.quickAnswerRefusalTitle(row.id) == (state == .expired ? "Expired" : "Already answered"))
         #expect(!row.canDecide)
         #expect(!app.canUndoQuickAnswer(row.id))
         app.leaveBrief()
@@ -409,11 +409,11 @@ import Testing
         _ = await app.answerQuickly("sample", shownLabel: "Ship the sample")
         await hub.showOlderOpenBrief()
         await app.refresh()
-        #expect(app.quickAnswerRefusalTitle("sample") == "Answered elsewhere")
+        #expect(app.quickAnswerRefusalTitle("sample") == "Already answered")
 
         await hub.failDecisionRead(.unreachable("offline"))
         await app.refresh()
-        #expect(app.quickAnswerRefusalTitle("sample") == "Answered elsewhere")
+        #expect(app.quickAnswerRefusalTitle("sample") == "Already answered")
 
         await hub.resolveAnswer(false)
         await app.refresh()
@@ -629,7 +629,7 @@ import Testing
         await model.choose(option)
         await hub.releaseCommand()
         await answer.value
-        #expect(model.stateWord == "Answer recorded.")
+        #expect(model.stateWord == "Sent: Ship the sample")
         #expect(model.actions == [.undo])
         #expect(await hub.commands == ["decision.choose"])
         await model.undo()
@@ -644,7 +644,7 @@ import Testing
     }
 }
 
-private actor TestHub: Hub {
+actor TestHub: Hub {
     nonisolated let actionKeys = ActionKeys()
     nonisolated var clockOffset: TimeInterval? { nil }
     private(set) var exchanges = 0
@@ -668,7 +668,8 @@ private actor TestHub: Hub {
     private var undoRight = true
     private var usageAvailable = true
     private var briefAvailable = true
-    private var receipt = "Answer recorded."
+    private var receipt: String?
+    private var offlineAfterSend = false
     private var refusal: Cockpit.DecisionState?
     private var didRefuse = false
     private var dueOverride: String?
@@ -679,7 +680,16 @@ private actor TestHub: Hub {
     private var options = #"[{"key":"ship","label":"Ship the sample","recommended":true}]"#
     private var approveLabel = "Ship the sample"
     private let holdFirstChoice: Bool
+    private var stored = [String: Cockpit.Command]()
+    private var loseReply = false
+    private var reopenBeforeReply = false
+
+    func dropStoredReply() { loseReply = true }
+    func takeBackBeforeReply() { reopenBeforeReply = true }
+
+    private(set) var answerKeys: [String] = []
     private(set) var chosenOption: String?
+    private(set) var writtenText: String?
 
     init(holdFirstChoice: Bool = true) {
         self.holdFirstChoice = holdFirstChoice
@@ -689,11 +699,22 @@ private actor TestHub: Hub {
         approveLabel = label
         options = #"[{"key":"ship","label":"\#(label)","recommended":true}]"#
     }
+    func offer(options: String) { self.options = options }
+    func allowSend() {
+        sendError = nil
+        detailError = nil
+    }
     func setUsageAvailable(_ available: Bool) { usageAvailable = available }
     func setBriefAvailable(_ available: Bool) { briefAvailable = available }
     func setUndoRight(_ allowed: Bool) { undoRight = allowed }
+    func loseNextReceiptRead() { offlineAfterSend = true }
     func setReceipt(_ note: String) { receipt = note }
     func refuseChoice(as state: Cockpit.DecisionState) { refusal = state }
+    private var expired = false
+    func expireDecision() {
+        expired = true
+        didRefuse = true
+    }
     func removeDecision() {
         didRefuse = true
         detailError = refusalError(expired: true)
@@ -725,7 +746,7 @@ private actor TestHub: Hub {
         refusal = nil
         olderOpenBrief = false
         detailError = nil
-        receipt = note
+        receipt = delivered ? note : nil
     }
     func requireWrittenAnswer() {
         approveLabel = ""
@@ -767,12 +788,13 @@ private actor TestHub: Hub {
         // The hub keeps recent answers readable, but does not serve the expired ask.
         if didRefuse && refusal == .expired { throw refusalError(expired: true) }
         let isAnswered = id == "another" ? anotherAnswered == true : answered
-        let state = isAnswered || didRefuse ? "answered" : "open"
+        let state = expired ? "expired" : isAnswered || didRefuse ? "answered" : "open"
+        let note = receipt ?? (writtenText == nil ? "Sent: \(approveLabel)" : "Sent: Written answer")
         return Data("""
             {"id":"\(id)","approveLabel":"\(approveLabel)","canDecide":\(state == "open"),"canUndo":\(isAnswered && undoRight),
             "cardContext":"The sample is ready.","changeRequest":null,"context":"Ready to send.","contextLine":"Samples · No deadline",
-            "doneNote":"\(isAnswered ? receipt : "")","dueAt":"\(due)","goalChange":null,"guardrail":null,
-            "ifNoAnswer":null,"laneId":null,"minutes":0,"nextSteps":[],"numbers":[],"opportunity":null,
+            "doneNote":"\(isAnswered ? note : "")","dueAt":"\(due)","goalChange":null,"guardrail":null,
+            "ifNoAnswer":null,"laneId":"paper-382635c9","minutes":0,"nextSteps":[],"numbers":[],"opportunity":null,
             "options":\(options),"position":{"index":1,"of":1,"open":1},
             "proof":null,"proposer":null,"provenance":null,"release":null,"risk":null,"rule":null,"shortTitle":"Ship",
             "state":"\(state)","suggestion":null,"title":"Ship the sample","topicId":"sample","topicName":"Samples","whyYours":null}
@@ -781,8 +803,14 @@ private actor TestHub: Hub {
 
     func act(_ data: Data, key: String) async throws -> Data {
         let command = try JSONDecoder().decode(Cockpit.Command.self, from: data)
+        if let prior = stored[key] {
+            guard prior == command else { throw refusalError(expired: false) }
+            answerKeys.append(key)
+            return Data("{}".utf8)
+        }
         switch command {
         case .decisionChoose(let choice):
+            answerKeys.append(key)
             chosenOption = choice.option
             commands.append("decision.choose")
             if let sendError {
@@ -812,8 +840,30 @@ private actor TestHub: Hub {
                 if loseDetailOnUndo { detailError = .unreachable("offline") }
                 throw undoError
             }
+        case .decisionChange(let change):
+            answerKeys.append(key)
+            commands.append("decision.change")
+            if let sendError {
+                if loseDetailOnSend { detailError = .unreachable("offline") }
+                throw sendError
+            }
+            writtenText = change.text
+            answered = true
         default:
             Issue.record("Unexpected command")
+        }
+        stored[key] = command
+        if offlineAfterSend {
+            offlineAfterSend = false
+            detailError = .unreachable("Detail offline after acceptance")
+        }
+        if reopenBeforeReply {
+            reopenBeforeReply = false
+            answered = false
+        }
+        if loseReply {
+            loseReply = false
+            throw HubFailure.unreachable("Reply lost after saving")
         }
         return Data("{}".utf8)
     }
@@ -877,7 +927,7 @@ enum PhoneHubFixtures {
         let row = """
             {"id":"sample","topicId":"owner-asks","topicName":"Workshop","title":"Ship the sample",
              "dueAt":"\(dueAt)","whyYours":"","context":"Ready to send.","minutes":0,
-             "doneNote":"","laneId":null,"state":"open","rule":null,"proposer":null,"canDecide":true,
+             "doneNote":"","laneId":"paper-382635c9","state":"open","rule":null,"proposer":null,"canDecide":true,
              "need":"decision","laterUntil":null,"doneLabel":null}
             """
         var rows = openCount == 0 ? [] : [row]

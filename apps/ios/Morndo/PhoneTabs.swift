@@ -32,6 +32,16 @@ struct PhoneTabs {
 
     var selected: Tab = .brief
     var path: [Route] = []
+    private var returnToAgent: Route?
+
+    mutating func showBriefList() {
+        if selected == .agents, let page = path.dropLast().last, page.agent != nil {
+            returnToAgent = page
+        }
+        path.removeAll()
+        select(.brief)
+    }
+
     private(set) var topRequest = 0
     var barVisible: Bool { path.isEmpty }
     var showsManager: Bool { selected == .manager && path.isEmpty }
@@ -39,6 +49,10 @@ struct PhoneTabs {
     mutating func select(_ tab: Tab) {
         if selected == tab { topRequest += 1 }
         selected = tab
+        if tab == .agents, let returnToAgent {
+            path = [returnToAgent]
+            self.returnToAgent = nil
+        }
     }
 }
 
@@ -67,7 +81,8 @@ struct PhoneHome: View {
         NavigationStack(path: $tabs.path) {
             GeometryReader { geometry in
                 ZStack {
-                    PhoneManagerPage(workspace: workspace, tabs: $tabs, capture: session.captureScreen)
+                    PhoneManagerPage(workspace: workspace, tabs: $tabs, capture: session.captureScreen,
+                                     writing: writing, done: { writing = false })
                         .page(.manager, in: tabs)
                     PhoneBrief(workspace: workspace, session: session, tabs: $tabs).page(.brief, in: tabs)
                     PhonePage(workspace: workspace, tabs: $tabs, page: .agents, capture: session.captureScreen)
@@ -84,7 +99,11 @@ struct PhoneHome: View {
                     // Preserve the roster's viewport while its page covers the tab bar.
                     if tabs.barVisible || tabs.selected == .agents {
                         VStack(spacing: 10) {
-                            if workspace.manager.canWrite && (tabs.selected == .brief || tabs.selected == .manager) {
+                            if workspace.manager.canWrite && tabs.selected == .manager {
+                                if PhoneChat.offersPrompts(manager: true, loaded: workspace.manager.chat.thread != nil,
+                                                           draft: workspace.manager.draft, focused: writing) {
+                                    PhonePrompts(conversation: workspace.manager)
+                                }
                                 PhoneComposer(conversation: workspace.manager, focused: $writing, capture: session.captureScreen) {
                                     tabs.selected = .manager
                                 }
@@ -112,16 +131,21 @@ struct PhoneHome: View {
                 switch route {
                 case .decision(let id):
                     PhoneDecision(workspace: workspace, id: id, captureScreen: session.captureScreen,
-                                  origin: tabs.selected.rawValue)
+                                  origin: tabs.selected.rawValue, showList: { tabs.showBriefList() })
                 case .agent(let id):
                     if let agent = workspace.currentAgent, agent.id == id {
                         PhoneAgentPage(workspace: workspace, agent: agent, capture: session.captureScreen) {
+                            workspace.questions.show($0)
                             tabs.path.append(.decision($0))
+                        } askManager: {
+                            tabs.path.removeAll()
+                            tabs.select(.manager)
                         }
                     }
                 }
             }
         }
+        .frame(maxWidth: captureWidth)
         .tint(PhoneColor.white)
         .transaction { transaction in
             if reduceMotion { transaction.animation = nil }
@@ -150,6 +174,17 @@ struct PhoneHome: View {
         }
     }
 
+    /// Screenshots of a narrower phone than any simulator of this system has.
+    private var captureWidth: CGFloat? {
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        return arguments.firstIndex(of: "--capture-width")
+            .flatMap { arguments.dropFirst($0 + 1).first }.flatMap(Double.init).map { CGFloat($0) }
+        #else
+        nil
+        #endif
+    }
+
     private func showChats() {
         workspace.showChats(agent: tabs.path.last?.agent, manager: tabs.showsManager)
     }
@@ -159,14 +194,15 @@ struct PhoneHome: View {
         return Button {
             tabs.select(tab)
         } label: {
-            VStack(spacing: 2) {
-                IconView(name: tab.icon, size: 22)
+            VStack(spacing: 4) {
+                IconView(name: tab.icon, size: 24)
                 PhoneTabWord(word: tab.rawValue, selected: selected)
             }
-            .foregroundStyle(selected ? PhoneColor.white : PhoneColor.secondary)
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .background(.white.opacity(selected ? 0.14 : 0), in: Capsule())
-            .contentShape(Capsule())
+            .foregroundStyle(selected ? PhoneColor.sun : PhoneColor.secondary)
+            .frame(maxWidth: .infinity, minHeight: 54)
+            .background(.white.opacity(selected ? 0.12 : 0),
+                        in: RoundedRectangle(cornerRadius: PhoneRadius.quiet, style: .continuous))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityShowsLargeContentViewer {
@@ -182,12 +218,12 @@ struct PhoneHome: View {
             }
         }
         .padding(5)
-        .background(PhoneColor.field.opacity(0.9), in: Capsule())
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(PhoneColor.rim))
+        .background(PhoneColor.field.opacity(0.9), in: RoundedRectangle(cornerRadius: PhoneRadius.bar, style: .continuous))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: PhoneRadius.bar, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: PhoneRadius.bar, style: .continuous).strokeBorder(PhoneColor.rim))
         .padding(.horizontal, 16)
         // Lower the capsule by eight points while keeping the design's minimum clearance.
-        .padding(.bottom, max(-4, 24 - bottomInset))
+        .padding(.bottom, max(0, 24 - bottomInset))
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
     }
@@ -225,18 +261,19 @@ struct PhonePage: View {
             PhoneOfficeHeader(workspace: workspace)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(page.rawValue).phoneSerif(36).foregroundStyle(PhoneColor.white)
+                    Text(page.rawValue).phoneSerif(38).foregroundStyle(PhoneColor.white)
                         .accessibilityAddTraits(.isHeader)
                     if let failure {
                         Text(failure).phoneSans(15).phoneWrap()
                         Button("Try again") { Task { await workspace.refresh() } }.frame(minHeight: 44)
                     } else if !loaded {
-                        ProgressView().padding()
+                        PhoneLoading(label: "Reading \(page.rawValue.lowercased())").padding(.top, 24)
                     }
                     if page == .agents, let roster = workspace.agentsRoster {
                         TimelineView(.everyMinute) { tick in
                             let now = workspace.brief.hubTime(at: tick.date) ?? tick.date
-                            PhoneAgents(view: roster, decisions: workspace.decisionRows, zone: workspace.officeZone, now: now) {
+                            PhoneAgents(view: roster, decisions: workspace.decisionRows, zone: workspace.officeZone, now: now,
+                                        receipts: workspace.agentReceipts) {
                                 openAgent($0)
                             }
                         }
@@ -245,7 +282,9 @@ struct PhonePage: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
+                .padding(.horizontal, 22)
+                .padding(.top, 18)
+                .padding(.bottom, 28)
                 .phoneCaptureReady(loaded && tabs.selected == page && workspace.office != nil ? capture : nil)
             }
             .scrollPosition($position)
@@ -291,22 +330,38 @@ struct PhoneOfficeHeader: View {
     let workspace: PhoneWorkspace
 
     var body: some View {
-        HStack(spacing: 8) {
-            IconView(name: "mark", size: 20)
-            if let office = workspace.office {
-                Text(office.workspace.name).phoneSans(16, weight: 600).phoneWrap()
-                Text(office.module.name).phoneSans(14).foregroundStyle(PhoneColor.muted).phoneWrap()
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                name.fixedSize()
+                Spacer(minLength: 8)
+                date.fixedSize()
             }
-            Spacer(minLength: 0)
-            TimelineView(.everyMinute) { tick in
-                let date = workspace.brief.hubTime(at: tick.date) ?? tick.date
-                Text(PhonePage.stamp(date, zone: workspace.officeZone))
-                    .phoneSerif(17, weight: 500, italic: true).phoneWrap()
+            VStack(alignment: .leading, spacing: 4) {
+                name
+                date
             }
         }
-        .padding(.horizontal, 16)
-        .frame(minHeight: 46)
-        .overlay(alignment: .bottom) { Rectangle().fill(PhoneColor.line).frame(height: 1) }
+        .padding(.horizontal, 22)
+        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
         .background(PhoneColor.background.ignoresSafeArea(edges: .top))
+    }
+
+    private var name: some View {
+        HStack(alignment: .center, spacing: 10) {
+            IconView(name: "mark", size: 21).foregroundStyle(PhoneColor.sun).accessibilityHidden(true)
+            if let office = workspace.office {
+                Text(office.workspace.name).phoneSans(16, weight: 600).foregroundStyle(PhoneColor.white)
+                Text(office.module.name).phoneSans(14).foregroundStyle(PhoneColor.muted)
+            }
+        }
+    }
+
+    private var date: some View {
+        TimelineView(.everyMinute) { tick in
+            let now = workspace.brief.hubTime(at: tick.date) ?? tick.date
+            var style = Date.FormatStyle(locale: Locale(identifier: "en_GB"), timeZone: workspace.officeZone)
+            style = style.day().month(.abbreviated).year()
+            return Text(now.formatted(style)).phoneSans(14).foregroundStyle(PhoneColor.muted)
+        }
     }
 }
