@@ -148,7 +148,7 @@ export class BriefService {
     const { draft, problems } = body.kind === "markdown" ? parseBriefMarkdown(body.text, hubTimeZone(this.#store).zone) : { draft: body.value, problems: [] as BriefProblem[] };
     const file = () => this.#accept(draft, problems, body.pictures, who, dry, null, again);
     const topic = (draft as { topic?: unknown } | null)?.topic;
-    if (dry || who.kind !== "manager" || typeof topic !== "string" || !/^Letter 1-[\da-f]{16}$/i.test(topic)) return file();
+    if (dry || who.kind !== "manager" || typeof topic !== "string" || !/^Letter 1-(?:[\da-f]{16}|[\da-f]{48})$/i.test(topic)) return file();
     // The post bridge's topic identifies one draft. Match the first version so a
     // lost filing receipt can still be recovered after the decision is restated.
     return this.#store.transaction(() => {
