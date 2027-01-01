@@ -150,6 +150,13 @@ function plainFixture() {
     if (!detail) throw new Error("The hub did not project the plain decision.");
     return [id, { ...detail, id }];
   }));
+  // Keep the roster and its real projected questions. Two extra rows
+  // exercise detail that has closed and a task with no named options.
+  const note = details.get("d1");
+  details.set("d3", { ...note, id: "d3", title: "File the blue card", shortTitle: "Blue card",
+    laneId: filed.laneId, need: "task", doneLabel: "Done" });
+  details.set("d4", { ...note, id: "d4", title: "Fold the sheet", shortTitle: "Fold",
+    state: "expired", canDecide: false });
   projected.stop();
   return {
     seedDecision: view => details.get(view.id) ?? view,
@@ -159,7 +166,9 @@ function plainFixture() {
       return {
         ...brief,
         decisions: open.flatMap(([id, source]) => brief.decisions
-          .filter(row => row.id === decisionIdOf(source)).map(row => ({ ...row, id }))),
+          .filter(row => row.id === decisionIdOf(source)).map(row => ({ ...row, id }))).concat(
+            ["d3", "d4"].map(id => ({ ...brief.decisions.find(row => row.id === decisionIdOf(ask)),
+              id, title: details.get(id).title, need: details.get(id).need }))),
       };
     },
   };

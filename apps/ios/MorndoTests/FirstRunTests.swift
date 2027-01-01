@@ -679,6 +679,13 @@ actor TestHub: Hub {
     private var options = #"[{"key":"ship","label":"Ship the sample","recommended":true}]"#
     private var approveLabel = "Ship the sample"
     private let holdFirstChoice: Bool
+    private var stored = [String: Cockpit.Command]()
+    private var loseReply = false
+    private var reopenBeforeReply = false
+
+    func dropStoredReply() { loseReply = true }
+    func takeBackBeforeReply() { reopenBeforeReply = true }
+
     private(set) var answerKeys: [String] = []
     private(set) var chosenOption: String?
     private(set) var writtenText: String?
@@ -701,6 +708,11 @@ actor TestHub: Hub {
     func setUndoRight(_ allowed: Bool) { undoRight = allowed }
     func setReceipt(_ note: String) { receipt = note }
     func refuseChoice(as state: Cockpit.DecisionState) { refusal = state }
+    private var expired = false
+    func expireDecision() {
+        expired = true
+        didRefuse = true
+    }
     func removeDecision() {
         didRefuse = true
         detailError = refusalError(expired: true)
@@ -774,7 +786,7 @@ actor TestHub: Hub {
         // The hub keeps recent answers readable, but does not serve the expired ask.
         if didRefuse && refusal == .expired { throw refusalError(expired: true) }
         let isAnswered = id == "another" ? anotherAnswered == true : answered
-        let state = isAnswered || didRefuse ? "answered" : "open"
+        let state = expired ? "expired" : isAnswered || didRefuse ? "answered" : "open"
         return Data("""
             {"id":"\(id)","approveLabel":"\(approveLabel)","canDecide":\(state == "open"),"canUndo":\(isAnswered && undoRight),
             "cardContext":"The sample is ready.","changeRequest":null,"context":"Ready to send.","contextLine":"Samples · No deadline",
@@ -788,6 +800,11 @@ actor TestHub: Hub {
 
     func act(_ data: Data, key: String) async throws -> Data {
         let command = try JSONDecoder().decode(Cockpit.Command.self, from: data)
+        if let prior = stored[key] {
+            guard prior == command else { throw refusalError(expired: false) }
+            answerKeys.append(key)
+            return Data("{}".utf8)
+        }
         switch command {
         case .decisionChoose(let choice):
             answerKeys.append(key)
@@ -831,6 +848,15 @@ actor TestHub: Hub {
             answered = true
         default:
             Issue.record("Unexpected command")
+        }
+        stored[key] = command
+        if reopenBeforeReply {
+            reopenBeforeReply = false
+            answered = false
+        }
+        if loseReply {
+            loseReply = false
+            throw HubFailure.unreachable("Reply lost after saving")
         }
         return Data("{}".utf8)
     }

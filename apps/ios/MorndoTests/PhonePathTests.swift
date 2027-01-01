@@ -200,6 +200,91 @@ import UIKit
         #expect(app.answers.isEmpty)
     }
 
+    @Test func aLostReplyAndTakeBackEndTheFirstAttempt() async throws {
+        let hub = TestHub(holdFirstChoice: false)
+        await hub.setReceipt("Sent: Ship the sample")
+        let app = await opened(hub)
+        defer { app.pause() }
+        await hub.dropStoredReply()
+        try #require(await app.answer("sample", .option("ship"), shownLabel: "Ship the sample") == nil)
+        #expect(app.saved != nil)
+        try #require(await app.takeBack("sample") == nil)
+        #expect(app.questions.page == .question("sample"))
+        _ = await app.answer("sample", .option("ship"), shownLabel: "Ship the sample")
+        let keys = await hub.answerKeys
+        try #require(keys.count == 2)
+        #expect(keys.first != keys.last)
+        await app.refresh()
+        #expect(app.brief.view?.openCount == 0)
+        #expect(app.saved != nil)
+    }
+
+    @Test func aStoredSuccessWithAnOpenReadKeepsTheDraft() async {
+        let hub = TestHub(holdFirstChoice: false)
+        let app = await opened(hub)
+        defer { app.pause() }
+        app.write("Use blue", for: "sample")
+        await hub.takeBackBeforeReply()
+        let failure = await app.answer("sample", .words, shownLabel: "")
+        #expect(failure != nil)
+        #expect(app.saved == nil)
+        #expect(app.answers.isEmpty)
+        #expect(app.words(for: "sample") == "Use blue")
+        #expect(app.decisionRows.first?.state == .open)
+    }
+
+    @Test(arguments: [true, false])
+    func aReplacementCannotBeTakenBackUnderTheOldLabel(refreshFirst: Bool) async throws {
+        let hub = TestHub(holdFirstChoice: false)
+        await hub.setReceipt("Sent: Ship the sample")
+        let app = await opened(hub)
+        defer { app.pause() }
+        try #require(await app.answer("sample", .option("ship"), shownLabel: "Ship the sample") == nil)
+        try #require(app.canTakeBack("sample"))
+        await hub.resolveAnswer(false)
+        await hub.resolveAnswer(true, note: "Sent: Hold the sample")
+        if refreshFirst { await app.refresh() }
+        else { _ = await app.takeBack("sample") }
+        #expect(app.answers.isEmpty)
+        #expect(!app.canTakeBack("sample"))
+        #expect(app.decisionRows.first?.doneNote == "Sent: Hold the sample")
+        #expect(await hub.commands == ["decision.choose"])
+        #expect(app.saved == nil)
+    }
+
+    @Test func aTakeBackDuringConfirmationKeepsTheQuestionInFront() async throws {
+        let hub = TestHub(holdFirstChoice: false)
+        await hub.setReceipt("Sent: Ship the sample")
+        await hub.addAnotherDecision()
+        let app = await opened(hub)
+        defer { app.pause() }
+        try #require(await app.answer("sample", .option("ship"), shownLabel: "Ship the sample") == nil)
+        try #require(app.saved != nil)
+        await hub.resolveAnswer(false)
+        await app.refresh()
+        app.finishSaved()
+        #expect(app.questions.page == .question("sample"))
+        #expect(app.saved == nil)
+        #expect(app.answers.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func expiryAndRemovalRetireTheReceipt(gone: Bool) async throws {
+        let hub = TestHub(holdFirstChoice: false)
+        await hub.setReceipt("Sent: Ship the sample")
+        let app = await opened(hub)
+        defer { app.pause() }
+        try #require(await app.answer("sample", .option("ship"), shownLabel: "Ship the sample") == nil)
+        await hub.resolveAnswer(false)
+        if gone { await hub.removeDecision() }
+        else { await hub.expireDecision() }
+        await app.refresh()
+        #expect(app.saved == nil)
+        #expect(app.answers.isEmpty)
+        #expect(!app.canTakeBack("sample"))
+        #expect(app.decisionRows.first?.state == (gone ? nil : .expired))
+    }
+
     @Test func aRemoteTakeBackReturnsFromDoneInOneRead() async {
         let hub = TestHub(holdFirstChoice: false)
         let app = await opened(hub)

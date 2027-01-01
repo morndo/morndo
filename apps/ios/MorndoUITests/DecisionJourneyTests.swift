@@ -282,6 +282,74 @@ final class DecisionJourneyTests: XCTestCase {
         XCTAssertTrue(read.waitForExistence(timeout: 10))
     }
 
+    @MainActor func testCountFromAnAgentReturnsToThatAgent() {
+        let app = launch("MORNDO_IOS_PLAIN", "http://127.0.0.1:44272")
+        let agents = tab("Agents", in: app)
+        XCTAssertTrue(agents.waitForExistence(timeout: 20))
+        agents.tap()
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "agent-row-"))
+            .matching(NSPredicate(format: "label CONTAINS %@", "Labels")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let read = app.buttons["agent-open-decision"]
+        XCTAssertTrue(read.waitForExistence(timeout: 10))
+        read.tap()
+        let count = app.buttons["question-count"]
+        XCTAssertTrue(count.waitForExistence(timeout: 10))
+        count.tap()
+        XCTAssertTrue(app.buttons["one-at-a-time"].waitForExistence(timeout: 5))
+        XCTAssertTrue(tab("Brief", in: app).isSelected)
+        agents.tap()
+        XCTAssertTrue(read.waitForExistence(timeout: 5))
+    }
+
+    @MainActor private func openPlainRow(_ title: String) -> XCUIApplication {
+        let app = launch("MORNDO_IOS_PLAIN", "http://127.0.0.1:44272")
+        let count = app.buttons["question-count"]
+        XCTAssertTrue(count.waitForExistence(timeout: 20))
+        count.tap()
+        let row = app.buttons.matching(identifier: "open-decision")
+            .matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        return app
+    }
+
+    @MainActor func testNextDropsTheExpiredRowFromTheCount() {
+        let app = openPlainRow("Fold the sheet")
+        let next = app.buttons["next-question"]
+        XCTAssertTrue(next.waitForExistence(timeout: 10))
+        next.tap()
+        let count = app.buttons["question-count"]
+        XCTAssertTrue(count.waitForExistence(timeout: 5))
+        XCTAssertTrue(count.label.hasSuffix(" of 3"), count.label)
+    }
+
+    @MainActor func testDoneAndOwnWordsStillNameTheRecipient() {
+        let app = openPlainRow("File the blue card")
+        let choose = app.buttons["choose-answer"]
+        XCTAssertTrue(choose.waitForExistence(timeout: 10))
+        choose.tap()
+        XCTAssertTrue(app.buttons["answer-approve"].exists)
+        app.buttons["answer-words"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        let field = app.descendants(matching: .any)["decision-draft"]
+        XCTAssertTrue(field.label.contains("Labels"), field.label)
+        XCTAssertTrue(app.staticTexts["To Labels"].exists)
+    }
+
+    @MainActor func testLaterLeavesEarlierQuestionsOpenForVoiceOver() {
+        let app = launch("MORNDO_IOS_STANDIN", "http://127.0.0.1:44271")
+        let count = app.buttons["question-count"]
+        XCTAssertTrue(count.waitForExistence(timeout: 20))
+        for _ in 0..<4 { app.buttons["later"].tap() }
+        XCTAssertEqual(count.label, "5 of 5")
+        let progress = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Question 5 of 5,")).firstMatch
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        XCTAssertTrue(progress.label.contains("4 still open"), progress.label)
+    }
+
     @MainActor func testLaterSwipeAndTheListKeepThePlace() {
         let app = launch("MORNDO_IOS_STANDIN", "http://127.0.0.1:44271")
         let count = app.buttons["question-count"]
