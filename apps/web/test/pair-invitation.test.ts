@@ -1,5 +1,6 @@
 // The pair page, the member's landing page and the Devices page, rendered in Chromium against a fake hub (the other web
 // tests' way: the real components built by Vite, the hub faked at fetch). The scenario is the `s` query of the page.
+import { createHmac } from "node:crypto";
 import type {} from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startWeb } from "./harness.ts";
@@ -58,6 +59,8 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"></head><body><scr
       return answer(200, { ok: true });
     }
     if (url === "/api/logout") return answer(200, { ok: true });
+    if (url === "/api/link" && method === "POST") return answer(200, { requestId: "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", secret: "the-secret", code: "424242", expiresAt: Date.now() + 600_000 });
+    if (url.startsWith("/api/link/") && method === "GET") return answer(200, window.__linkAnswer ?? { state: "waiting" });
     return answer(404, {});
   };
   // The console's invitation link carries i=1; a link made for one's own device does not.
@@ -114,6 +117,59 @@ describe("the pair page, the member's page and the Devices page", () => {
       await page.getByRole("button", { name: "Link a new device" }).click();
       expect(await link.isVisible()).toBe(true);
       expect(await page.locator("main").innerText()).toContain("New device?");
+    } finally { await page.close(); }
+  });
+
+  it("closing Link a new device keeps the pending request, which can still be approved", { timeout: 30_000 }, async () => {
+    const { page } = await open("locked");
+    try {
+      const toggle = page.getByRole("button", { name: "Link a new device" });
+      const address = page.getByRole("textbox", { name: "Address to approve this device" });
+      await toggle.click();
+      await page.getByRole("button", { name: "Link with a signed-in device" }).click();
+      await page.getByText("424 242").waitFor();
+      const key = /&k=([\w-]+)$/.exec(await address.inputValue())?.[1] ?? "";
+      await toggle.click();
+      expect(await address.isVisible()).toBe(false);
+      expect(await page.getByRole("button", { name: "Cancel" }).count()).toBe(0);
+      await toggle.click();
+      expect(await page.getByText("424 242").isVisible()).toBe(true);
+      await toggle.click();
+      expect((await calls(page)).filter(c => c === "POST /api/link")).toHaveLength(1);
+      const proof = createHmac("sha256", Buffer.from(key, "base64url")).update("cd".repeat(32)).digest("base64url");
+      await page.evaluate(p => { (globalThis as unknown as { __linkAnswer: unknown }).__linkAnswer = { state: "approved", token: "tok-1", fingerprint: "cd".repeat(32), proof: p }; }, proof);
+      await page.waitForURL(/\/pair#t=tok-1&f=/, { timeout: 10_000 });
+    } finally { await page.close(); }
+  });
+
+  it("the member's confirming Revoke looks like the dangerous one beside Keep, and both keep their edge", async () => {
+    const { page } = await open("member");
+    try {
+      await page.getByRole("button", { name: "Revoke…" }).nth(1).click();
+      const look = (name: string) => page.getByRole("button", { name, exact: true }).evaluate(button => {
+        const light = (rgb: number[]) => rgb.slice(0, 3).map(v => v / 255).map(v => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+          .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+        const parts = (colour: string) => (colour.match(/[\d.]+/g) ?? []).map(Number);
+        const ratio = (a: string, b: string) => {
+          const [hi, lo] = [light(parts(a)), light(parts(b))].sort((x, y) => y - x);
+          return (hi + 0.05) / (lo + 0.05);
+        };
+        let ground: Element | null = button;
+        while (ground && parts(getComputedStyle(ground).backgroundColor)[3] === 0) ground = ground.parentElement;
+        const behind = getComputedStyle(ground ?? document.body).backgroundColor;
+        const css = getComputedStyle(button);
+        return { fill: css.backgroundColor, text: css.color, edge: css.borderTopWidth + " " + css.borderTopStyle,
+          textRatio: ratio(css.color, behind), edgeRatio: ratio(css.borderTopColor, behind) };
+      });
+      const revoke = await look("Revoke");
+      const keep = await look("Keep");
+      for (const button of [revoke, keep]) {
+        expect(button.fill).toBe("rgba(0, 0, 0, 0)");
+        expect(button.edge).toBe("1px solid");
+        expect(button.textRatio).toBeGreaterThanOrEqual(4.5);
+        expect(button.edgeRatio).toBeGreaterThanOrEqual(3);
+      }
+      expect(revoke.text).not.toBe(keep.text);
     } finally { await page.close(); }
   });
 
