@@ -191,7 +191,7 @@ it("recovers a decision created before its id reached the bridge", async () => {
   expect(await requests()).toHaveLength(1);
 });
 
-it("keeps letter text literal, then recovers after release and before settling", async () => {
+it("keeps letter text literal and waits for a Mac signature after an unsigned owner choice", async () => {
   const text = "## Options\nA: Other\n```\n<img src=x> @fern\n[reply note-7]\n<https://fern.example>";
   save({ letters: [letter(garden, text, "draft", "## <b>Seeds</b>")] });
   await good();
@@ -203,13 +203,12 @@ it("keeps letter text literal, then recovers after release and before settling",
   });
   await action(request!.id, "decision.choose", { option: "A" });
   expect((await show(request!.id)).answer).toMatchObject({ kind: "option", key: "A", byOwner: true });
-  wrapper("decide", decide, 'if (process.argv[2] === "settle") { process.kill(process.ppid, "SIGKILL"); process.exit(74); }');
-  expect(await pass()).toMatchObject({ signal: "SIGKILL" });
-  expect(load().letters[0]?.state).toBe("sent");
-  wrapper("decide", decide);
   await good();
-  expect((await show(request!.id)).status).toBe("settled");
-  expect(load().calls?.filter(call => call === "release")).toHaveLength(1);
+  await good();
+  expect(load().letters[0]?.state).toBe("draft");
+  expect(load().calls).not.toContain("release");
+  expect((await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie)).body)
+    .toMatchObject({ html: expect.stringContaining("waits for the signature on the Mac") });
 });
 
 it.each(["changed", "restated", "withdrawn", "expired", "words", "B"])("discards a draft after %s", async outcome => {

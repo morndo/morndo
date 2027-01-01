@@ -46,12 +46,17 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let mail = Mailbox::start();
+        let url = mail.url.clone();
+        Self::at(mail, &url)
+    }
+
+    fn at(mail: Mailbox, url: &str) -> Self {
         fs::write(mail.store.join("clock"), NOW.to_string()).unwrap();
         let (a, b) = (Home::new(), Home::new());
         a.clock(NOW);
         b.clock(NOW);
-        mail.admit(&a, "larch@fen", &mail.url, false);
-        mail.admit(&b, "reed@cove", &mail.url, false);
+        mail.admit(&a, "larch@fen", url, false);
+        mail.admit(&b, "reed@cove", url, false);
         let (signer, receiver) = (Signer::new(), Signer::new());
         set_pin(&a, "", None, Some(&signer.public));
         set_pin(&b, "", None, Some(&receiver.public));
@@ -398,40 +403,230 @@ fn pin_changes_are_refused_and_the_comparison_is_symmetric() {
     );
 }
 
+fn seed_legacy_letter(f: &Fixture, incoming: bool) {
+    let home = if incoming { &f.b } else { &f.a };
+    let mut state = home.state();
+    state.as_object_mut().unwrap().remove("signed_letters");
+    state["letters"] = json!([{
+        "id": ID, "from": "larch@fen", "to": "reed@cove", "time": NOW,
+        "direction": if incoming { "incoming" } else { "outgoing" },
+        "about": "Earlier note", "text": "old garden notes", "reply_to": null,
+        "state": if incoming { "new" } else { "held" }, "interrupted": false, "digest": null,
+        "line": if incoming { f.a.line() } else { f.b.line() },
+        "thread": format!("larch@fen/{ID}"),
+    }]);
+    if !incoming {
+        state["outbox"] =
+            json!([{"id": ID, "from": "larch@fen", "to": "reed@cove", "kind": 0, "body": "YQ=="}]);
+    }
+    fs::write(
+        home.0.join("state.json"),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+}
+
 #[test]
-fn legacy_local_mail_is_hidden_and_unsigned_outbox_is_dropped() {
+fn legacy_incoming_is_readable_only_in_local_history() {
     let f = Fixture::new();
-    let mut sender = f.a.state();
-    let mut receiver = f.b.state();
-    for state in [&mut sender, &mut receiver] {
-        state.as_object_mut().unwrap().remove("signed_letters");
-    }
-    let letter = |incoming| {
-        json!({
-            "id": ID, "from": "larch@fen", "to": "reed@cove", "time": NOW,
-            "direction": if incoming { "incoming" } else { "outgoing" },
-            "about": "Earlier note", "text": "old garden notes", "reply_to": null,
-            "state": if incoming { "new" } else { "held" }, "interrupted": false, "digest": null
-        })
-    };
-    sender["letters"] = json!([letter(false)]);
-    receiver["letters"] = json!([letter(true)]);
-    sender["outbox"] =
-        json!([{"id": ID, "from": "larch@fen", "to": "reed@cove", "kind": 0, "body": "YQ=="}]);
-    for (home, state) in [(&f.a, sender), (&f.b, receiver)] {
-        fs::write(
-            home.0.join("state.json"),
-            serde_json::to_vec(&state).unwrap(),
-        )
-        .unwrap();
-    }
-    let before = fs::read(f.mail.store.join("mailbox.json")).unwrap();
-    assert_eq!(f.b.json(&["history"])["letters"], json!([]));
+    seed_legacy_letter(&f, true);
+    let history = f.b.json(&["history"]);
+    assert_eq!(history["letters"][0]["text"], "old garden notes");
+    assert_eq!(
+        history["letters"][0]["verification"],
+        "from before signatures, not verified"
+    );
+    assert!(
+        f.b.run(&["history"])
+            .ok()
+            .out
+            .contains("from before signatures, not verified")
+    );
+    assert_eq!(
+        f.b.json(&["history", "--verified-only", "--limit", "128"])["letters"],
+        json!([])
+    );
+    assert_eq!(f.b.json(&["list"])["letters"], json!([]));
     assert_eq!(f.b.json(&["read"])["letter"], Value::Null);
+    assert_eq!(f.b.run(&["read", ID]).code, Some(66));
+    assert_eq!(
+        f.b.run(&["send", "larch@fen", "reply", "--reply", ID]).code,
+        Some(66)
+    );
+}
+
+#[test]
+fn legacy_outbox_becomes_a_draft_again() {
+    let f = Fixture::new();
+    seed_legacy_letter(&f, false);
+    let before = fs::read(f.mail.store.join("mailbox.json")).unwrap();
     f.a.run(&["list"]).ok();
     assert_eq!(f.a.state()["outbox"], json!([]));
-    assert_eq!(f.a.json(&["history"])["letters"][0]["state"], "discarded");
+    assert_eq!(
+        f.a.json(&["drafts"])["letters"][0]["text"],
+        "old garden notes"
+    );
     assert_eq!(fs::read(f.mail.store.join("mailbox.json")).unwrap(), before);
+    let proof = f
+        .signer
+        .sign(f.a.json(&["approval", ID]), &nonce(), NOW + 900);
+    f.a.release(ID, &proof).ok();
+    assert_eq!(f.b.json(&["read"])["letter"]["text"], "old garden notes");
+}
+
+#[test]
+fn unsigned_sequence_has_no_effect_even_after_remove_and_add() {
+    let f = Fixture::new();
+    let first = f.fields(ID);
+    let proof = f.signer.sign(first.clone(), &nonce(), NOW + 900);
+    f.send_inner(&f.inner(&first, Some(&proof), u64::MAX));
+    let first = f.b.json(&["read"]);
+    assert_eq!(first["letter"]["text"], BODY);
+    f.b.run(&["remove", "larch@fen"]).ok();
+    f.b.run(&["add", &f.a.line(), "--owner", &f.signer.public])
+        .ok();
+    let second = f.fields(OTHER_ID);
+    let proof = f.signer.sign(second.clone(), &nonce(), NOW + 900);
+    f.send_inner(&f.inner(&second, Some(&proof), 1));
+    let second = f.b.json(&["read"]);
+    assert_eq!(second["letter"]["id"], OTHER_ID, "{second}");
+    assert_eq!(first["notices"], json!([]));
+    assert_eq!(second["notices"], json!([]));
+}
+
+#[test]
+fn upgrade_clears_a_previous_unsigned_gap_notice_and_ignores_the_saved_counter() {
+    let f = Fixture::new();
+    let mut state = f.b.state();
+    state["notices"] = json!([{
+        "time": NOW, "sender": "larch@fen", "reported": false,
+        "missing": u64::MAX - 1, "message": "An unsigned count claims letters are missing",
+    }]);
+    state["peers"]["larch@fen"] = json!({
+        "curve": "", "ed": "", "sessions": [], "sent": 0, "received": u64::MAX,
+    });
+    fs::write(
+        f.b.0.join("state.json"),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(f.b.json(&["history"])["notices"], json!([]));
+    // Keep the poisoned counter on a real cached transport peer.
+    let first = f.fields(ID);
+    let proof = f.signer.sign(first.clone(), &nonce(), NOW + 900);
+    let mut state = f.b.state();
+    state["peers"].as_object_mut().unwrap().remove("larch@fen");
+    fs::write(
+        f.b.0.join("state.json"),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+    f.send_inner(&f.inner(&first, Some(&proof), 1));
+    assert_eq!(f.b.json(&["read"])["letter"]["id"], ID);
+    let mut state = f.b.state();
+    state["peers"]["larch@fen"]["received"] = json!(u64::MAX);
+    fs::write(
+        f.b.0.join("state.json"),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+    let second = f.fields(OTHER_ID);
+    let proof = f.signer.sign(second.clone(), &nonce(), NOW + 900);
+    f.send_inner(&f.inner(&second, Some(&proof), 2));
+    assert_eq!(f.b.json(&["read"])["letter"]["id"], OTHER_ID);
+}
+
+#[test]
+fn delayed_fetch_checks_expiry_when_the_envelope_arrives() {
+    let (mail, proxy) = common::Proxy::start();
+    let f = Fixture::at(mail, &proxy.url);
+    let letter = f.fields(ID);
+    let proof = f.signer.sign(letter.clone(), &nonce(), NOW - 300);
+    f.send_inner(&f.inner(&letter, Some(&proof), 1));
+    let clock = f.b.0.with_extension("clock");
+    proxy.on_response(move |path, value| {
+        if path == "/fetch" && value["messages"].as_array().is_some_and(|v| !v.is_empty()) {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            fs::write(&clock, (NOW + 2).to_string()).unwrap();
+        }
+    });
+    f.refused("approval_expired");
+}
+
+#[test]
+fn status_persists_the_clock_high_water_mark_across_rollback() {
+    let f = Fixture::new();
+    let letter = f.fields(ID);
+    let proof = f.signer.sign(letter.clone(), &nonce(), NOW - 300);
+    f.b.clock(NOW + 1);
+    f.b.run(&["status"]).ok();
+    f.b.clock(NOW);
+    f.send_inner(&f.inner(&letter, Some(&proof), 1));
+    f.refused("approval_expired");
+}
+
+#[test]
+fn a_reply_cannot_reuse_the_previous_owners_identity() {
+    let f = Fixture::new();
+    let letter = f.fields(ID);
+    let proof = f.signer.sign(letter.clone(), &nonce(), NOW + 900);
+    f.send_inner(&f.inner(&letter, Some(&proof), 1));
+    assert_eq!(f.b.json(&["read"])["letter"]["id"], ID);
+    f.b.run(&["send", "larch@fen", "reply", "--reply", ID]).ok();
+    f.b.run(&["remove", "larch@fen"]).ok();
+    f.b.run(&["add", &f.a.line(), "--owner", &f.receiver.public])
+        .ok();
+    let refused = f.b.run(&["send", "larch@fen", "reply", "--reply", ID]);
+    assert_eq!(refused.code, Some(66), "{}", refused.all());
+}
+
+#[test]
+fn a_fresh_proof_cannot_retry_a_letter_sealed_with_an_expired_proof() {
+    let (mail, proxy) = common::Proxy::start();
+    let f = Fixture::at(mail, &proxy.url);
+    let draft = f.a.json(&["send", "reed@cove", BODY]);
+    let id = draft["id"].as_str().unwrap();
+    let fields = f.a.json(&["approval", id]);
+    let original = f.signer.sign(fields.clone(), &nonce(), NOW + 10);
+    proxy.fail_requests(|path, _| (path == "/send").then_some(503));
+    assert_ne!(f.a.release(id, &original).code, Some(0));
+    assert_eq!(f.a.state()["letters"][0]["state"], "held");
+    f.a.clock(NOW + 400);
+    proxy.honest();
+    let fresh = f.signer.sign(fields, &nonce(), NOW + 900);
+    let refused = f.a.release(id, &fresh);
+    assert_eq!(refused.code, Some(67), "{}", refused.all());
+    assert!(
+        refused.err.contains("original approval remains sealed"),
+        "{}",
+        refused.err
+    );
+    assert_eq!(f.a.state()["letters"][0]["state"], "held");
+    assert_eq!(f.b.json(&["list"])["letters"], json!([]));
+}
+
+#[test]
+fn receipt_recovery_keeps_the_first_verification_time_past_expiry() {
+    for point in ["saved", "acknowledged", "acked"] {
+        let (mail, proxy) = common::Proxy::start();
+        let f = Fixture::at(mail, &proxy.url);
+        let letter = f.fields(ID);
+        let proof = f.signer.sign(letter.clone(), &nonce(), NOW + 1 - 300);
+        f.send_inner(&f.inner(&letter, Some(&proof), 1));
+        let clock = f.b.0.with_extension("clock");
+        proxy.on_response(move |path, value| {
+            if path == "/fetch" && value["messages"].as_array().is_some_and(|v| !v.is_empty()) {
+                fs::write(&clock, (NOW + 1).to_string()).unwrap();
+            }
+        });
+        assert_eq!(f.b.crash(point, &["list"]).code, None);
+        let saved = f.b.state();
+        f.b.clock(NOW + 2);
+        assert_eq!(f.b.json(&["read"])["letter"]["id"], ID, "{point}");
+        if point != "acked" {
+            assert_eq!(saved["pending_verified"]["larch@fen"], NOW + 1, "{point}");
+        }
+    }
 }
 
 #[test]
