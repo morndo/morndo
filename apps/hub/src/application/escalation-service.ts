@@ -309,6 +309,17 @@ export class EscalationService {
     return this.#lastLedger?.ok === true && !this.#filed.has(ref);
   }
 
+  lastAnswerAt(id: string): number {
+    const decision = this.#x.get(id)?.decision ?? this.#store.decision(id);
+    let at = Math.max(decision?.at ?? -Infinity, decision?.delivery?.at ?? -Infinity, this.#paneTaps.get(id)?.at ?? -Infinity);
+    const manager = managerOf(this.#watch.workers(), this.#managerName);
+    if (manager === null) return at;
+    for (const m of [...this.#watch.history(manager), ...this.#sessions?.conversation?.(manager) ?? []]) {
+      if (m.author.kind === "principal" && parseTap(m.text)?.id === id) at = Math.max(at, m.at);
+    }
+    return at;
+  }
+
   // The board as kept, with each Decision's own provenance via: what the hub records and stores, for callers that
   // count and log rather than show one client (notifications, the brief service). What a client is shown goes through
   // seenBy.
@@ -663,11 +674,7 @@ export class EscalationService {
       if (m.author.kind !== "agent" || m.kind !== "text") continue;
       const a = parseAnswer(m.text);
       if (!a.buttons) continue;
-      if (isBriefId(a.buttons.id)) {
-        this.#warnReservedButtons(a.buttons.id);
-        continue;
-      }
-      if (this.#briefOf.has(a.buttons.id)) continue;
+      if (isBriefId(a.buttons.id)) this.#warnReservedButtons(a.buttons.id);
       const next = { message: m, body: a.body, options: a.buttons.options };
       const prev = buttons.get(a.buttons.id) ?? this.#buttons.get(a.buttons.id);
       buttons.set(a.buttons.id, this.#pickCard(a.buttons.id, prev, next, now));
@@ -675,6 +682,7 @@ export class EscalationService {
     // ADR-0010 H1 (reconciliation ruling 27): an answer queued for an older ask of the same id, typed before its
     // withdrawal could stop it, answers that ask: its echo is never a tap on the newer one.
     const echoes = this.#echoesOfOlderAsks(messages, buttons);
+    for (const id of buttons.keys()) if (isBriefId(id) || this.#briefOf.has(id)) buttons.delete(id);
     const order = this.#readTakeBacks([pane, session]);
     const tapMessages = new Map<string, string[]>();
     for (const m of messages) {
@@ -845,19 +853,21 @@ export class EscalationService {
     ];
   }
 
-  // The echoes of answers queued for an earlier button message,
+  // The echoes of answers queued for an earlier asking whose id has buttons in view,
   // unless given up: each takes one, the first of its own tap line from its queueing on (ADR-0010 H1: another tap with
   // the same line is a new answer). An answer in words is no tap, so it has no echo to take.
   #echoesOfOlderAsks(messages: readonly Message[], buttons: ReadonlyMap<string, ButtonMessage>): Set<string> {
     const out = new Set<string>();
     if (!this.#queue) return out;
     for (const [id, b] of buttons) {
+      const brief = this.#briefOf.get(id);
+      const ask = brief && this.#askFromBrief(brief);
       for (const row of this.#queue.answersTo(id)) {
-        if (row.ask === b.message.id || row.state === "given_up" || row.choice === null) continue;
+        if (row.state === "given_up" || row.choice === null) continue;
+        const c = JSON.parse(row.choice) as StoredChoice;
+        if (c.kind !== "option" || (ask ? rowAnswers(row, c, ask) : row.ask === b.message.id)) continue;
         const taken = this.#echoed.get(row.deliveryId);
         if (taken !== undefined) { if (messages.some(m => m.id === taken)) out.add(taken); continue; }
-        const c = JSON.parse(row.choice) as StoredChoice;
-        if (c.kind !== "option") continue;
         const line = tapLine(id, { key: c.key, label: c.label });
         const echo = messages.find(m => m.author.kind === "principal" && !out.has(m.id) && m.at >= row.queuedAt - ECHO_SLACK_MS && m.text.trim() === line);
         if (echo) { out.add(echo.id); this.#echoed.set(row.deliveryId, echo.id); }

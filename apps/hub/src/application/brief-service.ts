@@ -202,7 +202,8 @@ export class BriefService {
       const earlier = previous ?? taken;
       const forwarded = this.#forwarded.get(id);
       const previousAt = forwarded && forwarded.version === earlier?.version ? forwarded.at : earlier?.filedAt;
-      const filedAt = previousAt === undefined ? now : Math.max(now, previousAt + 1);
+      const lastAnswerAt = previous?.state === "open" ? this.#escalations.lastAnswerAt(id) : -Infinity;
+      const filedAt = Math.max(now, (previousAt ?? -Infinity) + 1, lastAnswerAt + 1);
       const row: BriefRecord = {
         id, version, ref, askerKind, askerName, tokenId: who.token,
         filedByKind: previous?.filedByKind ?? who.kind, filedByName: previous?.filedByName ?? who.name,

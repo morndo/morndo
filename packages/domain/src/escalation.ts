@@ -204,6 +204,12 @@ export function compareEscalations(a: Escalation, b: Escalation): number {
   return last(b) - last(a);
 }
 
+// A list item without a message has no opening time of its own. A hub-tracked brief does.
+function askedAfter(ask: Ask, at: number, version: number | undefined): boolean {
+  if (ask.briefVersion !== undefined && version !== undefined) return ask.briefVersion > version;
+  return (ask.messageId !== null || ask.tracking === "hub") && ask.askedAt > at;
+}
+
 export class Escalations {
   #items = new Map<EscalationId, Escalation>();
   #restored = new Map<EscalationId, Decision>();
@@ -276,10 +282,9 @@ export class Escalations {
       e = { ...s.ask, status: "open", source: s.source.kind, decision: null, resolution: null, settledAt: null, askedAgain: false };
       const restored = this.#restored.get(s.ask.id);
       if (restored) {
-        // Legacy decisions use the old time rule. A list ask without a message has no opening time of its own.
-        const stillAnswers = restored.briefVersion !== undefined
-          ? restored.briefVersion === s.ask.briefVersion || (s.ask.briefVersion === undefined && s.ask.tracking === "ledger")
-          : (s.ask.tracking !== "hub" && s.ask.messageId === null) || restored.at >= s.ask.askedAt;
+        const stillAnswers = restored.briefVersion !== undefined && s.ask.briefVersion !== undefined
+          ? restored.briefVersion === s.ask.briefVersion
+          : !askedAfter(s.ask, restored.at, restored.briefVersion);
         if (stillAnswers) e.decision = restored;
       }
       const takenBack = this.takeBacks(e.id);
@@ -287,10 +292,8 @@ export class Escalations {
       this.#items.set(e.id, e);
     } else {
       e = known;
-      const newer = s.ask.briefVersion !== undefined
-        ? s.ask.briefVersion > (e.briefVersion ?? 0)
-        : e.briefVersion === undefined && e.decision?.briefVersion === undefined
-          && s.ask.askedAt > e.askedAt && (s.ask.messageId !== null || s.ask.tracking === "hub");
+      const newer = askedAfter(s.ask, e.askedAt, e.briefVersion)
+        && (!e.decision || askedAfter(s.ask, e.decision.at, e.decision.briefVersion));
       // E1: asked again (a newer message for the same id, or a hub-tracked brief restated as the next version, DB9) is
       // the same Escalation with the newest wording and options.
       // An answer given before the new ask doesn't answer it (the asker asked again on purpose).
