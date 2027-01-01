@@ -222,7 +222,7 @@ struct PhoneSegments: View {
         }
         .padding(.horizontal, 26)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Question \(path.position) of \(path.count), \(max(0, path.count - path.position)) after it")
+        .accessibilityLabel("Question \(path.position) of \(path.count), \(path.otherOpen) still open")
     }
 
     private func segment(_ lit: Bool) -> some View {

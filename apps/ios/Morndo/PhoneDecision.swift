@@ -6,6 +6,7 @@ struct PhoneDecision: View {
     let id: Cockpit.DecisionId
     let captureScreen: Int?
     var origin = "Brief"
+    var showList: (() -> Void)?
     @State private var model: DecisionModel?
     @State private var step = Step.reading
     @State private var selected: PhoneAnswer?
@@ -76,7 +77,7 @@ struct PhoneDecision: View {
                     if workspace.questions.contains(id) {
                         PhoneCountButton(path: workspace.questions) {
                             workspace.questions.openList()
-                            dismiss()
+                            if let showList { showList() } else { dismiss() }
                         }
                     }
                 }
@@ -166,9 +167,7 @@ struct PhoneDecision: View {
             }
             Button {
                 if workspace.questions.contains(id) {
-                    workspace.questions.show(id)
-                    workspace.questions.answered(id)
-                    workspace.questions.advance()
+                    workspace.questions.skipClosed(id)
                 }
                 dismiss()
             } label: {
@@ -533,8 +532,7 @@ struct PhoneDecision: View {
                 }
                 .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(PhoneColor.sun))
                 .disabled(sending)
-            // Still p4 names no recipient; a question with no options to choose from says where the words go.
-            if PhoneChoices(model: model).writesOnly {
+            if model.options.isEmpty {
                 Text(workspace.recipient(for: view)).phoneSans(14)
                     .foregroundStyle(PhoneColor.muted).phoneWrap()
             }

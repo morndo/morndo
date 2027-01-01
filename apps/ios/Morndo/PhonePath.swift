@@ -24,6 +24,8 @@ struct PhonePath: Equatable {
     }
 
     var count: Int { order.count }
+    var otherOpen: Int { open.count - (current.map(open.contains) == true ? 1 : 0) }
+    func isOpen(_ id: Cockpit.DecisionId) -> Bool { open.contains(id) }
     var position: Int { current.flatMap(order.firstIndex).map { $0 + 1 } ?? 0 }
     /// Past eight questions the segments would be too short to see.
     var segmented: Bool { count <= 8 }
@@ -80,6 +82,20 @@ struct PhonePath: Equatable {
         current = neighbour(1)
         listed = false
         prune()
+    }
+
+    mutating func retireReceipt(_ id: Cockpit.DecisionId) {
+        answeredHere.remove(id)
+        prune()
+    }
+
+    /// The detail can close before the brief drops its row.
+    mutating func skipClosed(_ id: Cockpit.DecisionId) {
+        guard contains(id) else { return }
+        show(id)
+        open.remove(id)
+        answeredHere.remove(id)
+        advance()
     }
 
     mutating func reopen(_ id: Cockpit.DecisionId) {

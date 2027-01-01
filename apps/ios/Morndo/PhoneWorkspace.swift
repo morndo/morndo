@@ -50,11 +50,11 @@ final class PhoneWorkspace {
 
     // Decision ids include the hub version. Keep only the last unresolved
     // command for each version, including when a lost reply reads back open.
-    private struct Attempt {
+    private struct Attempt: Equatable {
         let command: Cockpit.Command
-        let key: String
+        // A successful POST retires its key even if detail is offline.
+        let key: String?
     }
-    private var attempts: [Cockpit.DecisionId: Attempt] = [:]
 
     private struct QuickAnswerFailure {
         let words: String
@@ -65,10 +65,10 @@ final class PhoneWorkspace {
 
     private struct QuickAnswer {
         enum Outcome: Equatable {
-            case answered
+            case pending(Attempt)
             case confirmed(Cockpit.DecisionState)
-            case uncertain
             case refused(Cockpit.DecisionState?)
+            case missing
             case takenBack
         }
 
@@ -81,21 +81,40 @@ final class PhoneWorkspace {
         var recent = true
         var optionLabel: String?
 
-        func matches(_ detail: Cockpit.DecisionView) -> Bool {
+        var pending: Attempt? {
+            if case .pending(let attempt) = outcome { return attempt }
+            return nil
+        }
+
+        var confirmed: Bool {
+            if case .confirmed = outcome { return true }
+            return false
+        }
+
+        func matchesOption(_ detail: Cockpit.DecisionView) -> Bool {
             guard detail.state == .answered, let optionLabel else { return false }
             // answerNote hides written text, so only a distinct option can match.
             return ["Sent", "Queued", "Delivery uncertain"].contains { detail.doneNote == "\($0): \(optionLabel)" }
         }
 
+        func owns(_ detail: Cockpit.DecisionView) -> Bool {
+            guard confirmed || pending != nil else { return false }
+            if matchesOption(detail) { return true }
+            // Only a direct acknowledgment can establish an opaque receipt.
+            // Keep it while the state and the complete hub note stay the same.
+            if confirmed { return detail.state == display.state && detail.doneNote == note }
+            return pending?.key == nil && (optionLabel == nil || !detail.doneNote.contains(": "))
+        }
+
         var display: Cockpit.BriefDecision {
             var display = row
             switch outcome {
-            case .takenBack, .uncertain: return row
-            case .answered:
-                display.state = .answered
-                display.doneNote = note.isEmpty ? "You chose \(label)." : note
+            case .takenBack, .pending: return row
             case .confirmed(let state):
                 display.state = state
+                display.doneNote = note.isEmpty ? "You chose \(label)." : note
+            case .missing:
+                display.state = .expired
                 display.doneNote = note
             case .refused(let state):
                 display.state = state ?? .open
@@ -113,10 +132,7 @@ final class PhoneWorkspace {
         var receipts: [Cockpit.LaneId: String] = [:]
         for answer in quickAnswers.values {
             guard answer.recent, let lane = answer.row.laneId else { continue }
-            switch answer.outcome {
-            case .answered, .confirmed: break
-            default: continue
-            }
+            guard answer.confirmed else { continue }
             receipts[lane] = "Answered: \(answer.label)"
         }
         return receipts
@@ -136,7 +152,7 @@ final class PhoneWorkspace {
         var rows = brief.view?.decisions ?? []
         for answer in quickAnswers.values.sorted(by: { ($0.index, $0.row.id.rawValue) < ($1.index, $1.row.id.rawValue) }) {
             if let index = rows.firstIndex(where: { $0.id == answer.row.id }) {
-                if answer.outcome != .uncertain { rows[index] = answer.display }
+                if answer.pending == nil { rows[index] = answer.display }
             } else {
                 rows.insert(answer.display, at: min(answer.index, rows.count))
             }
@@ -326,45 +342,24 @@ final class PhoneWorkspace {
         let open = rows.map { Set($0.filter { $0.state == .open }.map(\.id)) }
         if let currentDecision, !currentDecision.acting { await currentDecision.load() }
         for (id, answer) in Array(quickAnswers) {
-            if answer.outcome == .takenBack {
-                if open?.contains(id) == true, quickAnswers[id]?.model === answer.model,
-                   quickAnswers[id]?.outcome == .takenBack {
-                    quickAnswers[id] = nil
-                }
-                continue
-            }
-            if case .refused = answer.outcome, open?.contains(id) != true { continue }
-            guard !answer.model.acting else { continue }
+            guard !answer.model.acting, !sendingAnswers.contains(id) else { continue }
             if answer.model !== currentDecision { await answer.model.load() }
             guard quickAnswers[id]?.model === answer.model, quickAnswers[id]?.outcome == answer.outcome else { continue }
-            if answer.outcome == .uncertain, answer.model.readFailureKind == .refused(status: 404),
-               listed?.contains(id) == false {
-                quickAnswers[id] = nil
-                quickAnswerFailures[id] = nil
-                continue
-            }
-            guard answer.model.readFailureKind == nil, let detail = answer.model.view else { continue }
-            switch answer.outcome {
-            case .uncertain: settleQuickAnswer(answer, from: answer.model, detail: detail)
-            case .refused where detail.state == .open:
-                quickAnswers[id] = nil
-                quickAnswerFailures[id] = nil
-            case .answered, .confirmed:
-                if detail.state == .open, open?.contains(id) == true {
-                    quickAnswers[id] = nil
-                    quickAnswerFailures[id] = nil
-                } else if answer.outcome != .answered || !detail.doneNote.isEmpty {
-                    quickAnswers[id]?.note = detail.doneNote
-                }
-            default:
-                break
-            }
+            // An older brief may still omit a newly reopened question.
+            if answer.model.readFailureKind == nil, answer.model.view?.state == .open,
+               open?.contains(id) != true, answer.confirmed || answer.outcome == .takenBack { continue }
+            if case .refused = answer.outcome, open?.contains(id) != true,
+               answer.model.readFailureKind == .refused(status: 404) { continue }
+            settle(answer, from: answer.model, missing: listed?.contains(id) == false)
         }
         followBrief()
         if let rows {
             quickAnswerFailures = quickAnswerFailures.filter { id, failure in
                 if let answer = quickAnswers[id] {
-                    return answer.outcome == .uncertain || answer.display.state == failure.state
+                    if answer.pending != nil {
+                        return answer.model.readFailureKind != nil || !failure.clearOnSuccessfulRead
+                    }
+                    return answer.display.state == failure.state
                 }
                 guard rows.contains(where: { $0.id == id && $0.state == failure.state }) else { return false }
                 guard let detail = brief.detail(for: id) else { return true }
@@ -485,17 +480,19 @@ final class PhoneWorkspace {
         quickAnswerFailures[id] = nil
         await model.load()
         if let failure = model.failure {
-            if quickAnswers[id]?.outcome != .uncertain, case .refused(let status) = model.readFailureKind {
+            if model.readFailureKind == .refused(status: 404) { forgetAnswer(id) }
+            if quickAnswers[id]?.pending == nil, case .refused(let status) = model.readFailureKind {
                 return refuse(status: status, words: failure)
             }
             showFailure(failure, clearOnSuccessfulRead: true)
             return failure
         }
-        if visit == briefVisit, let prior = quickAnswers[id], prior.outcome == .uncertain, let detail = model.view {
-            settleQuickAnswer(prior, from: model, detail: detail)
+        let retry = quickAnswers[id]?.pending
+        if let prior = quickAnswers[id], let detail = model.view {
+            settle(prior, from: model)
             if detail.state != .open {
-                if case .confirmed = quickAnswers[id]?.outcome, prior.label == shownLabel,
-                   case .decisionChoose(let sent) = attempts[id]?.command, offeredChoice == .option(sent.option) {
+                if let retry, quickAnswers[id]?.confirmed == true, prior.label == shownLabel,
+                   case .decisionChoose(let sent) = retry.command, offeredChoice == .option(sent.option) {
                     return nil
                 }
                 return Self.closedMessage(detail)
@@ -522,40 +519,41 @@ final class PhoneWorkspace {
         case .decline: command = .decisionDecline(.init(decisionId: id))
         case .words: command = .decisionChange(.init(decisionId: id, text: words ?? ""))
         }
-        let key = attempts[id].flatMap { $0.command == command ? $0.key : nil } ?? hub.actionKeys.fresh()
-        attempts[id] = Attempt(command: command, key: key)
-        var refusal: String?
-        var kind: DecisionModel.FailureKind?
+        let key = retry.flatMap { $0.command == command ? $0.key : nil } ?? hub.actionKeys.fresh()
+        var problem: (String, DecisionModel.FailureKind)?
         do {
             try await hub.send(command, key: key)
-            attempts[id] = nil
         } catch {
-            (refusal, kind) = Self.commandFailure(error)
-            if kind != .uncertain { attempts[id] = nil }
+            problem = Self.commandFailure(error)
         }
         await model.load()
-        if let failure = refusal {
-            switch kind {
-            case .refused(let status): return refuse(status: status, words: failure)
-            case .uncertain:
-                let detail = model.readFailureKind == nil ? model.view : nil
-                if detail?.state == .open {
-                    showOpenFailure(failure)
-                    return failure
-                }
-                keep(.uncertain, note: failure)
-                if let detail, visit == briefVisit, let answer = quickAnswers[id] {
-                    settleQuickAnswer(answer, from: model, detail: detail)
-                    if case .confirmed = quickAnswers[id]?.outcome { return nil }
-                    if detail.state != .open { return Self.closedMessage(detail) }
-                }
-            default: break
-            }
-            showFailure(failure)
+        if let (failure, kind) = problem, kind != .uncertain {
+            if case .refused(let status) = kind { return refuse(status: status, words: failure) }
+            showOpenFailure(failure)
             return failure
         }
-        keep(.answered, note: model.view?.doneNote ?? "")
-        return nil
+        // A replayed success may refer to a decision since taken back.
+        // Only a lost reply can still need that key after an open read.
+        let failure = problem?.0 ?? "The answer did not take. Please send it again."
+        let attempt = Attempt(command: command, key: problem == nil ? nil : key)
+        keep(.pending(attempt), note: failure)
+        guard visit == briefVisit, let answer = quickAnswers[id] else {
+            // Inline actions may be opened before the brief has supplied a row.
+            if let detail = model.view, model.readFailureKind == nil {
+                if detail.state == .open { return failure }
+                if detail.state == .expired { return Self.closedMessage(detail) }
+                if problem == nil { return nil }
+            }
+            return model.failure ?? failure
+        }
+        settle(answer, from: model)
+        if quickAnswers[id]?.confirmed == true { return nil }
+        if let detail = model.view, model.readFailureKind == nil, detail.state != .open {
+            return Self.closedMessage(detail)
+        }
+        let message = problem?.0 ?? model.failure ?? failure
+        showFailure(message, clearOnSuccessfulRead: model.readFailureKind != nil)
+        return message
     }
 
     /// The same reading of a failed command as `DecisionModel`'s.
@@ -572,9 +570,10 @@ final class PhoneWorkspace {
     }
 
     func finishSaved() {
-        guard saved != nil else { return }
+        guard let id = saved?.id else { return }
         saved = nil
-        questions.advance()
+        if questions.isOpen(id) { questions.show(id) }
+        else { questions.advance() }
     }
 
     /// What this sitting answered and the hub has not taken back.
@@ -582,7 +581,7 @@ final class PhoneWorkspace {
         answerOrder.compactMap { id in
             guard let answer = quickAnswers[id] else { return nil }
             switch answer.outcome {
-            case .answered, .confirmed:
+            case .confirmed:
                 return PhoneSittingAnswer(id: id, topic: answer.row.topicName, words: answer.label,
                                           canUndo: canUndoQuickAnswer(id))
             default: return nil
@@ -591,22 +590,29 @@ final class PhoneWorkspace {
     }
 
     func canTakeBack(_ id: Cockpit.DecisionId) -> Bool {
-        if hasKeptQuickAnswer(id) { return canUndoQuickAnswer(id) }
+        if quickAnswers[id] != nil { return canUndoQuickAnswer(id) }
         return currentDecision?.id == id && currentDecision?.actions.contains(.undo) == true
     }
 
     /// Reopens the question once the hub has taken the answer back.
     func takeBack(_ id: Cockpit.DecisionId) async -> String? {
-        if canUndoQuickAnswer(id) {
+        if quickAnswers[id] != nil {
             if let failure = await undoQuickAnswer(id) { return failure }
         } else {
+            guard let shown = currentDecision?.view, shown.id == id else { return "Review this question first." }
             let model = DecisionModel(hub: hub, id: id)
             await model.load()
+            if let failure = model.failure { return failure }
+            guard let view = model.view, view.state == shown.state, view.doneNote == shown.doneNote,
+                  model.actions.contains(.undo) else {
+                await refresh()
+                return "This answer changed."
+            }
             await model.undo()
             if let failure = model.failure { return failure }
             await refresh()
         }
-        if saved?.id == id { saved = nil }
+        retireReceipt(id)
         if questions.contains(id) { questions.reopen(id) }
         return nil
     }
@@ -630,27 +636,67 @@ final class PhoneWorkspace {
         return detail.doneNote.isEmpty ? "This question already has an answer." : "This question already has an answer. \(detail.doneNote)"
     }
 
-    private func settleQuickAnswer(_ answer: QuickAnswer, from model: DecisionModel, detail: Cockpit.DecisionView) {
+    private func forgetAnswer(_ id: Cockpit.DecisionId) {
+        quickAnswers[id] = nil
+        quickAnswerFailures[id] = nil
+        retireReceipt(id)
+    }
+
+    private func retireReceipt(_ id: Cockpit.DecisionId) {
+        if saved?.id == id { saved = nil }
+        questions.retireReceipt(id)
+    }
+
+    /// The only transition from an attempt to a receipt. Once a decision
+    /// closes, even a later reopen at the same version starts a new attempt.
+    private func settle(_ answer: QuickAnswer, from model: DecisionModel,
+                        missing: Bool = false) {
         let id = answer.row.id
+        if model.readFailureKind == .refused(status: 404) {
+            // Keep the failure visible while the brief cannot corroborate
+            // the removal, but retire the key even when the roster is stale.
+            forgetAnswer(id)
+            if !missing {
+                var gone = answer
+                gone.outcome = .missing
+                gone.note = "This question is no longer available."
+                if answer.pending != nil {
+                    quickAnswerFailures[id] = QuickAnswerFailure(words: gone.note, label: answer.label, state: .expired)
+                }
+                gone.model = model
+                quickAnswers[id] = gone
+            }
+            return
+        }
+        guard model.readFailureKind == nil, let detail = model.view else { return }
         var settled = answer
         settled.model = model
-        switch detail.state {
-        case .open: quickAnswers[id] = nil
-        case .answered, .approved, .declined:
-            settled.outcome = answer.matches(detail) ? .confirmed(detail.state) : .refused(detail.state)
+        if case .refused = answer.outcome, detail.doneNote.isEmpty {
+            settled.note = answer.note
+        } else {
             settled.note = detail.doneNote
-            quickAnswers[id] = settled
-        case .expired:
-            settled.outcome = .refused(.expired)
-            quickAnswers[id] = settled
+        }
+        switch detail.state {
+        case .open:
+            if answer.pending?.key != nil { return }
+            forgetAnswer(id)
+            return
+        case .answered, .approved, .declined:
+            settled.outcome = answer.owns(detail) ? .confirmed(detail.state) : .refused(detail.state)
+        case .expired: settled.outcome = .refused(.expired)
         default: return
         }
-        quickAnswerFailures[id] = nil
+        quickAnswers[id] = settled
+        if !settled.confirmed { retireReceipt(id) }
+        if answer.outcome != settled.outcome { quickAnswerFailures[id] = nil }
     }
 
     func quickAnswerFailure(_ id: Cockpit.DecisionId) -> String? { quickAnswerFailures[id]?.words }
     func failedQuickAnswerLabel(_ id: Cockpit.DecisionId) -> String? { quickAnswerFailures[id]?.label }
-    func hasKeptQuickAnswer(_ id: Cockpit.DecisionId) -> Bool { quickAnswers[id] != nil }
+    func hasKeptQuickAnswer(_ id: Cockpit.DecisionId) -> Bool {
+        guard let answer = quickAnswers[id] else { return false }
+        return answer.pending == nil || answer.model.readFailureKind != nil
+    }
     func needsQuickAnswerRefresh(_ id: Cockpit.DecisionId) -> Bool {
         hasKeptQuickAnswer(id) || quickAnswerFailures[id]?.clearOnSuccessfulRead == false
     }
@@ -665,21 +711,30 @@ final class PhoneWorkspace {
     }
 
     func canUndoQuickAnswer(_ id: Cockpit.DecisionId) -> Bool {
-        guard let answer = quickAnswers[id] else { return false }
-        switch answer.outcome {
-        case .answered, .confirmed: return answer.model.view?.canUndo ?? answer.model.actions.contains(.undo)
-        default: return false
-        }
+        guard let answer = quickAnswers[id], answer.confirmed else { return false }
+        return answer.model.actions.contains(.undo)
     }
 
     func undoQuickAnswer(_ id: Cockpit.DecisionId) async -> String? {
-        guard let answer = quickAnswers[id], canUndoQuickAnswer(id), !answer.model.acting else { return nil }
+        let changed = "This answer changed. Review it before taking it back."
+        guard let answer = quickAnswers[id], canUndoQuickAnswer(id), !answer.model.acting else { return changed }
+        let fresh = DecisionModel(hub: hub, id: id)
+        await fresh.load()
+        guard quickAnswers[id]?.model === answer.model, quickAnswers[id]?.outcome == answer.outcome else {
+            return changed
+        }
+        settle(answer, from: fresh)
+        guard fresh.readFailureKind == nil, quickAnswers[id]?.confirmed == true,
+              fresh.actions.contains(.undo) else {
+            await refresh()
+            return fresh.failure ?? changed
+        }
         quickAnswerFailures[id] = nil
-        await answer.model.undo()
-        let isCurrent = quickAnswers[id]?.model === answer.model && quickAnswers[id]?.outcome == answer.outcome
-        let reopened = answer.model.commandFailureKind == .uncertain && answer.model.readFailureKind == nil
-            && answer.model.view?.state == .open
-        if let failure = answer.model.actionFailure, !reopened {
+        await fresh.undo()
+        let isCurrent = quickAnswers[id]?.model === fresh && quickAnswers[id]?.outcome == answer.outcome
+        let reopened = fresh.commandFailureKind == .uncertain && fresh.readFailureKind == nil
+            && fresh.view?.state == .open
+        if let failure = fresh.actionFailure, !reopened {
             if isCurrent {
                 quickAnswerFailures[id] = QuickAnswerFailure(words: failure, label: answer.label, state: answer.display.state)
             }
@@ -687,6 +742,7 @@ final class PhoneWorkspace {
         }
         if isCurrent {
             quickAnswers[id]?.outcome = .takenBack
+            retireReceipt(id)
         }
         await refresh()
         return nil
@@ -696,8 +752,8 @@ final class PhoneWorkspace {
         briefVisit += 1
         quickAnswers = quickAnswers.filter { _, answer in
             switch answer.outcome {
-            case .answered, .confirmed, .uncertain: true
-            case .refused, .takenBack: false
+            case .confirmed, .pending: true
+            case .refused, .missing, .takenBack: false
             }
         }
         quickAnswerFailures.removeAll()

@@ -32,6 +32,16 @@ struct PhoneTabs {
 
     var selected: Tab = .brief
     var path: [Route] = []
+    private var returnToAgent: Route?
+
+    mutating func showBriefList() {
+        if selected == .agents, let page = path.dropLast().last, page.agent != nil {
+            returnToAgent = page
+        }
+        path.removeAll()
+        select(.brief)
+    }
+
     private(set) var topRequest = 0
     var barVisible: Bool { path.isEmpty }
     var showsManager: Bool { selected == .manager && path.isEmpty }
@@ -39,6 +49,10 @@ struct PhoneTabs {
     mutating func select(_ tab: Tab) {
         if selected == tab { topRequest += 1 }
         selected = tab
+        if tab == .agents, let returnToAgent {
+            path = [returnToAgent]
+            self.returnToAgent = nil
+        }
     }
 }
 
@@ -117,7 +131,7 @@ struct PhoneHome: View {
                 switch route {
                 case .decision(let id):
                     PhoneDecision(workspace: workspace, id: id, captureScreen: session.captureScreen,
-                                  origin: tabs.selected.rawValue)
+                                  origin: tabs.selected.rawValue, showList: { tabs.showBriefList() })
                 case .agent(let id):
                     if let agent = workspace.currentAgent, agent.id == id {
                         PhoneAgentPage(workspace: workspace, agent: agent, capture: session.captureScreen) {
