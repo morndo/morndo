@@ -1,6 +1,7 @@
 <script lang="ts">
   // Step-up for Morndo. The session that asked already has a flow. This page runs that passkey prompt and
   // opens morndo://step-up itself.
+  import DawnScene from "#lib/DawnScene.svelte";
   import { startAuthentication } from "@simplewebauthn/browser";
   import { api, explain } from "#lib/api.ts";
 
@@ -8,6 +9,7 @@
   const flow = params.get("flow") ?? "";
   const returned = params.get("state") ?? "";
   let busy = $state(false);
+  let signedIn = $state(false);
   let problem = $state("");
 
   function cancel() {
@@ -23,8 +25,10 @@
       );
       const response = await startAuthentication({ optionsJSON: offered.options });
       const done = await api.post<{ callback: string }>("/api/pair/app/step-up/verify", { flow, response });
+      signedIn = true;
       location.assign(done.callback);
     } catch (error) {
+      signedIn = false;
       problem = explain(error);
     } finally {
       busy = false;
@@ -32,10 +36,12 @@
   }
 </script>
 
-<main class="page">
+<DawnScene question state={signedIn ? "in" : busy ? "waiting" : "idle"}>
   <h1>Confirm it's you for Morndo?</h1>
   <p class="muted">Your last press in Morndo needs a fresh passkey check. Face ID, Touch ID or a device PIN.</p>
-  <button class="btn" onclick={confirm} disabled={busy}>{busy ? "Waiting for your passkey…" : "Confirm"}</button>
-  <button class="btn quiet" onclick={cancel} disabled={busy}>Cancel</button>
   {#if problem}<p class="error" role="alert">{problem}</p>{/if}
-</main>
+  <div class="actions">
+    <button class="btn passkey" onclick={confirm} disabled={busy}>{busy ? "Waiting for your passkey…" : "Confirm"}</button>
+    <button class="btn quiet" onclick={cancel} disabled={busy}>Cancel</button>
+  </div>
+</DawnScene>
