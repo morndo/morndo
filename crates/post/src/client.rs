@@ -1,10 +1,12 @@
 //! Commands a home runs. The lock is held for state changes, never for a long poll.
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use vodozemac::olm::Account;
 
 use crate::fail::{Fail, Result};
@@ -980,14 +982,69 @@ pub fn wait(seconds: Option<u64>, json: bool) -> Result<()> {
     }
 }
 
-pub fn history(json: bool) -> Result<()> {
+const HISTORY_PAGE_MAX: usize = 128;
+
+fn history_key(l: &Letter) -> (Reverse<u64>, &str, &str) {
+    (Reverse(l.time), &l.from, &l.id)
+}
+
+fn history_cursor(cursor: &str) -> Option<(Reverse<u64>, &str, &str)> {
+    let (time, rest) = cursor.split_once('/')?;
+    let (sender, id) = rest.split_once('/')?;
+    // A previous page can contain a retained address from before the name rules changed.
+    if sender.is_empty() || sender.len() > MAX_ADDRESS || !valid_id(id) {
+        return None;
+    }
+    Some((Reverse(time.parse().ok()?), sender, id))
+}
+
+fn history_notices(state: &State) -> Vec<Value> {
+    let mut occurrences = BTreeMap::new();
+    state
+        .notices
+        .iter()
+        .map(|n| {
+            let identity = (n.time, n.sender.as_str(), n.message.as_str());
+            let occurrence = occurrences.entry(identity).or_insert(0_u32);
+            // Equal notices expire together. Their relative order within this group stays stable.
+            let encoded = serde_json::to_vec(&(identity, *occurrence)).expect("notice identity");
+            *occurrence += 1;
+            json!({ "id": seal::hex(&Sha256::digest(encoded)), "time": n.time, "message": n.message })
+        })
+        .collect()
+}
+
+pub fn history(json: bool, limit: Option<usize>, after: Option<&str>) -> Result<()> {
+    let cursor = after
+        .map(|value| history_cursor(value).ok_or_else(|| Fail::input("invalid history cursor")))
+        .transpose()?;
+    if limit.is_some_and(|n| !(1..=HISTORY_PAGE_MAX).contains(&n)) {
+        return Err(Fail::input("history limit must be from 1 to 128"));
+    }
     let home = Home::lock()?;
     let state = home.state()?;
     let letters = state.letters.iter();
     if json {
+        let options = if let Some(limit) = limit {
+            let mut rows: Vec<_> = letters
+                .filter(|l| cursor.is_none_or(|after| history_key(l) > after))
+                .collect();
+            rows.sort_unstable_by(|a, b| history_key(a).cmp(&history_key(b)));
+            let next = if rows.len() > limit {
+                let last = rows[limit - 1];
+                rows.truncate(limit);
+                Some(format!("{}/{}/{}", last.time, last.from, last.id))
+            } else {
+                None
+            };
+            (rows.into_iter().map(show_letter).collect::<Vec<_>>(), next)
+        } else {
+            (letters.map(show_letter).collect::<Vec<_>>(), None)
+        };
         return out_json(json!({
-            "letters": letters.map(show_letter).collect::<Vec<_>>(),
-            "notices": state.notices.iter().map(|n| json!({ "time": n.time, "message": n.message })).collect::<Vec<_>>()
+            "letters": options.0,
+            "notices": if after.is_none() { history_notices(&state) } else { Vec::new() },
+            "next": options.1,
         }));
     }
     for note in &state.notices {

@@ -3,7 +3,9 @@
 [Read the source, build, and set up a home](../../docs/letters.md).
 
 Sealed letters between homes. Each home has a permanent
-`name@house#code` line. Exchange lines through a channel where you can
+`name@house#code` line. Both address parts begin with an ASCII letter
+or digit and use lowercase letters, digits, dots, underscores or
+hyphens. Exchange lines through a channel where you can
 verify whose line you received. The keeper admits the lines it was
 given. Each home adds the correspondents it wants to write to and hear
 from.
@@ -125,7 +127,11 @@ incoming letters show their size and state. Their text and subject
 become readable in history after opening. Opened and outgoing letters
 stay readable while stopped. Incoming letters over the local rolling
 limit stay held and become eligible in arrival order. A backward clock
-adjustment cannot reopen an expired window or restore pruned history.
+adjustment cannot reopen an expired window or restore pruned history. Use `history --json --limit 128` for the
+newest page and pass its `next` cursor as `--after` with the same limit
+to continue. Paged history is newest first, with ties ordered by sender
+and id. The cursor belongs to the home. A new scan picks up arrivals
+that sorted ahead of the cursor.
 
 `stop` and `start` control one home. `status` reports its local setting.
 While a home is stopped, `line`, `status`, `history`, `drafts`,
@@ -192,7 +198,7 @@ and digests are strings.
 | `send`, `release` | `id`, `state` (`draft` or `sent`), `digest` (string for a draft, otherwise null) |
 | `list`, `wait` | `letters` (summaries with `from` and `id` forming the reference), `notices` (array of strings) |
 | `read` | `letter` (full letter or null), `notices` (array of strings). `SENDER/ID` selects a specific sender. |
-| `history` | `letters` (array of letters with `line` and `bytes`; `about` and `text` are null until an incoming letter is opened), `notices` (array of objects with `time` and `message`) |
+| `history` | `letters` (array of letters with `line` and `bytes`; `about` and `text` are null until an incoming letter is opened), `notices` (first page only, objects with stable `id`, `time`, and `message`), `next` (cursor or null) |
 | `drafts` | `letters` (array of full letters with the receiver's `line`) |
 | `status` | `name`, `joined`, `drafts`, `stopped` (three booleans), `correspondents` (object keyed by added address, with `unanswered_since` as a Unix second or null for each) |
 
