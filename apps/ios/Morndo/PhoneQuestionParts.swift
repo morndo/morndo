@@ -54,37 +54,46 @@ enum PhoneArtworkCrop {
     }
 }
 
+/// The page colour over a painting, by distance from the top of the screen. The stills set how bright each page is.
+enum PhoneVeil {
+    /// The painting holds the page: only the header and the foot are veiled.
+    case cover
+    /// Reading, choosing and writing: a clear strip under the header (stills p2 to p4).
+    case question
+    /// A large title stands on the painting: "All done" and the list (stills p7 and p8).
+    case title
+
+    var stops: [(y: CGFloat, opacity: Double)] {
+        switch self {
+        case .cover: [(0, PhoneScrim.underWords), (130, PhoneScrim.underWords), (210, 0)]
+        case .question: [(0, 0.8), (94, 0.73), (146, 0)]
+        case .title: [(0, 0.8), (94, 0.73), (146, 0), (202, 0), (256, 0.87), (306, 1)]
+        }
+    }
+}
+
 struct PhoneBackdrop: View {
     let painting: PhonePainting
     let height: CGFloat
-    /// How much of the page colour lies over the whole painting. Reading pages dim it.
-    var dim = 0.0
-    /// The page colour at the very top, under the status bar and the header.
-    var head = PhoneScrim.underWords
-    /// The height of a fade at the bottom under a title that stands on the painting.
-    var titleFade: CGFloat?
-    private var headHeight: CGFloat { titleFade == nil ? 210 : 150 }
+    var veil = PhoneVeil.cover
 
     var body: some View {
         painting
             .frame(height: height)
-            .overlay(PhoneColor.background.opacity(dim))
             .overlay(alignment: .top) {
-                LinearGradient(stops: [
-                    .init(color: PhoneColor.background.opacity(head), location: 0),
-                    .init(color: PhoneColor.background.opacity(PhoneScrim.underWords), location: 0.62),
-                    .init(color: PhoneColor.background.opacity(0), location: 1),
-                ], startPoint: .top, endPoint: .bottom)
-                .frame(height: headHeight)
+                let end = veil.stops.last?.y ?? 1
+                LinearGradient(stops: veil.stops.map {
+                    .init(color: PhoneColor.background.opacity($0.opacity), location: $0.y / end)
+                }, startPoint: .top, endPoint: .bottom)
+                .frame(height: end)
             }
             .overlay(alignment: .bottom) {
-                LinearGradient(stops: [
-                    .init(color: PhoneColor.background.opacity(0), location: 0),
-                    .init(color: PhoneColor.background.opacity(titleFade == nil ? 0.5 : PhoneScrim.underWords),
-                          location: titleFade == nil ? 0.5 : 0.55),
-                    .init(color: PhoneColor.background, location: 1),
-                ], startPoint: .top, endPoint: .bottom)
-                .frame(height: titleFade ?? height * 0.3)
+                // A title page's veil already ends in the page colour.
+                if veil != .title {
+                    LinearGradient(colors: [PhoneColor.background.opacity(0), PhoneColor.background],
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(height: height * 0.3)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .ignoresSafeArea()
@@ -93,18 +102,18 @@ struct PhoneBackdrop: View {
 }
 
 extension View {
-    /// Keeps words readable wherever the layout puts them over a painting.
-    func phoneScrim() -> some View {
+    /// Keeps words readable wherever the layout puts them over a painting. The veil rises over `ramp` points above them.
+    func phoneScrim(ramp: CGFloat = 110) -> some View {
         background {
             VStack(spacing: 0) {
                 LinearGradient(colors: [PhoneColor.background.opacity(0),
                                         PhoneColor.background.opacity(PhoneScrim.underWords)],
                                startPoint: .top, endPoint: .bottom)
-                    .frame(height: 110)
+                    .frame(height: ramp)
                 LinearGradient(colors: [PhoneColor.background.opacity(PhoneScrim.underWords), PhoneColor.background],
                                startPoint: .top, endPoint: .bottom)
             }
-            .padding(.top, -110)
+            .padding(.top, -ramp)
             .padding(.bottom, -600)
             .padding(.horizontal, -24)
             .allowsHitTesting(false)
@@ -230,19 +239,21 @@ struct PhoneActionButton: View {
     var tone = Tone.sun
     var arrow = false
     var wide = true
+    /// The quiet button beside a row.
+    var small = false
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         HStack(spacing: 10) {
-            Text(title).phoneSans(17, weight: 600).multilineTextAlignment(.center)
+            Text(title).phoneSans(small ? 15 : 17, weight: small ? 500 : 600).multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             if arrow && isEnabled { IconView(name: "arrow-right", size: 18).accessibilityHidden(true) }
         }
         .foregroundStyle(foreground)
         .padding(.horizontal, 18)
         .padding(.vertical, 8)
-        .frame(maxWidth: wide ? .infinity : nil, minHeight: wide ? 56 : 48)
-        .background(background, in: RoundedRectangle(cornerRadius: wide ? 26 : 18, style: .continuous))
+        .frame(maxWidth: wide ? .infinity : nil, minHeight: wide ? 56 : small ? 44 : 48)
+        .background(background, in: RoundedRectangle(cornerRadius: wide ? PhoneRadius.primary : PhoneRadius.quiet, style: .continuous))
         .contentShape(Rectangle())
     }
 

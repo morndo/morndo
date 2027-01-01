@@ -254,7 +254,7 @@ private struct PhoneCover: View {
                                    now: workspace.brief.hubTime(at: tick.date) ?? tick.date,
                                    zone: workspace.officeZone)
                 }
-                PhoneCoverTitle(title: row.title)
+                PhoneCoverTitle(title: row.title, size: 42.5)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("cover-title")
                 if !stillOpen {
@@ -272,7 +272,7 @@ private struct PhoneCover: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 24)
-        .padding(.bottom, 12)
+        .padding(.bottom, 22)
     }
 
     private var actions: some View {
@@ -333,7 +333,7 @@ private struct PhoneDayHead: View {
             .frame(minHeight: 52)
             Spacer(minLength: typeSize.isAccessibilitySize ? 24 : 150)
             title
-                .phoneSerif(46, weight: 500, relativeTo: .largeTitle)
+                .phoneSerif(45.5, relativeTo: .largeTitle)
                 .foregroundStyle(PhoneColor.white)
                 .tracking(-1.3)
                 .phoneWrap()
@@ -346,8 +346,8 @@ private struct PhoneDayHead: View {
         .padding(.horizontal, 22)
         .background {
             PhoneBackdrop(painting: PhonePainting(index: PhonePainting.seaport, artwork: nil, hub: workspace.hub),
-                          height: typeSize.isAccessibilitySize ? 180 : 330, head: 1,
-                          titleFade: typeSize.isAccessibilitySize ? nil : 160)
+                          height: typeSize.isAccessibilitySize ? 180 : 306,
+                          veil: typeSize.isAccessibilitySize ? .cover : .title)
         }
     }
 
@@ -371,16 +371,16 @@ private struct PhoneDayHead: View {
 private struct PhoneSunTitle: View {
     let plain: String
     let sun: String
-    @ScaledMetric(relativeTo: .largeTitle) private var size: CGFloat = 46
+    @ScaledMetric(relativeTo: .largeTitle) private var size: CGFloat = 45.5
 
     var body: some View {
-        let word = Text(sun).font(Fonts.serif(size, weight: 500, italic: true)).foregroundStyle(PhoneColor.sun)
+        let word = Text(sun).font(Fonts.serif(size, italic: true)).foregroundStyle(PhoneColor.sun)
         Text("\(plain) \(word)")
     }
 }
 
 @MainActor private func phoneSection(_ title: String) -> some View {
-    Text(title).phoneSerif(28, italic: true).foregroundStyle(PhoneColor.white)
+    Text(title).phoneSerif(26.5, italic: true).foregroundStyle(PhoneColor.white)
         .phoneWrap().accessibilityAddTraits(.isHeader)
 }
 
@@ -417,7 +417,7 @@ private struct PhoneReceipts: View {
                                 sending.remove(answer.id)
                             }
                         } label: {
-                            PhoneActionButton(title: "Take back", tone: .quiet, wide: false)
+                            PhoneActionButton(title: "Take back", tone: .quiet, wide: false, small: true)
                         }
                         .buttonStyle(.plain)
                         .disabled(sending.contains(answer.id))
@@ -545,7 +545,7 @@ private struct PhoneQuestionList: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 IconView(name: "right", size: 20).foregroundStyle(PhoneColor.muted).accessibilityHidden(true)
             }
-            .padding(.vertical, 16)
+            .padding(.vertical, emphasized ? 20 : 16)
             .padding(.horizontal, emphasized ? 16 : 0)
             .background(PhoneColor.surface.opacity(emphasized ? 1 : 0),
                         in: RoundedRectangle(cornerRadius: 22, style: .continuous))

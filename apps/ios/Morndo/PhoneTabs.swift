@@ -178,7 +178,7 @@ struct PhoneHome: View {
             .foregroundStyle(selected ? PhoneColor.sun : PhoneColor.secondary)
             .frame(maxWidth: .infinity, minHeight: 54)
             .background(.white.opacity(selected ? 0.12 : 0),
-                        in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        in: RoundedRectangle(cornerRadius: PhoneRadius.quiet, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -195,12 +195,12 @@ struct PhoneHome: View {
             }
         }
         .padding(5)
-        .background(PhoneColor.field.opacity(0.9), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(PhoneColor.rim))
+        .background(PhoneColor.field.opacity(0.9), in: RoundedRectangle(cornerRadius: PhoneRadius.bar, style: .continuous))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: PhoneRadius.bar, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: PhoneRadius.bar, style: .continuous).strokeBorder(PhoneColor.rim))
         .padding(.horizontal, 16)
         // Lower the capsule by eight points while keeping the design's minimum clearance.
-        .padding(.bottom, max(-4, 24 - bottomInset))
+        .padding(.bottom, max(0, 24 - bottomInset))
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
     }

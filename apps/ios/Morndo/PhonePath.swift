@@ -156,6 +156,15 @@ struct PhoneSavedClock: Equatable {
         return (height / font.lineHeight).rounded() <= 3
     }
 
+    /// A heading stands centred above a pair of pictures or of numbers.
+    static func headsPair(_ section: DecisionModel.Section, comparison: Bool, figures: Int) -> Bool {
+        switch section {
+        case .examples: comparison
+        case .numbers, .proof: figures >= 2
+        default: false
+        }
+    }
+
     static func order(_ sections: [DecisionModel.Section]) -> [DecisionModel.Section] {
         sections.filter { $0 == .suggestion } + sections.filter { $0 != .suggestion }
     }

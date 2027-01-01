@@ -8,10 +8,10 @@ shift
 
 cd "$here/.."
 xcodegen
-start_standin --port 44271
+start_standin
 interactive_address=$address
 interactive_pid=$server_pid
-start_standin --plain --port 44272
+start_standin --plain
 simulator
 # Check both operations while the simulator is still shut down.
 calm

@@ -46,7 +46,11 @@ struct PhoneDecision: View {
             }
         }
         .background(PhoneColor.background.ignoresSafeArea())
-        .background { PhoneBackSwipe().frame(width: 0, height: 0) }
+        .background { PhoneBackSwipe(pops: popsBySwipe).frame(width: 0, height: 0) }
+        // Below the first step the swipe from the edge is the back button's, not the navigation's.
+        .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { drag in
+            if drag.startLocation.x < 24 && drag.translation.width > 60 { goBack() }
+        }, including: popsBySwipe ? .subviews : .all)
         .toolbar(.hidden, for: .navigationBar)
         .sensoryFeedback(.selection, trigger: selected)
         .sensoryFeedback(.success, trigger: workspace.saved) { _, saved in saved != nil }
@@ -64,7 +68,7 @@ struct PhoneDecision: View {
 
     private var questionPage: some View {
         ZStack {
-            PhoneBackdrop(painting: painting, height: large ? 220 : 420, dim: 0.12)
+            PhoneBackdrop(painting: painting, height: large ? 220 : 420, veil: .question)
             VStack(spacing: 0) {
                 PhonePathHeader(title: title) {
                     backButton
@@ -79,6 +83,9 @@ struct PhoneDecision: View {
                 if workspace.questions.contains(id) { PhoneSegments(path: workspace.questions).padding(.top, 4).padding(.bottom, 8) }
                 if let model, let view = model.view {
                     let choices = PhoneChoices(model: model)
+                    if step == .writing && !large {
+                        writingPage(model, view)
+                    } else {
                     ScrollViewReader { proxy in
                         ScrollView {
                             VStack(spacing: 0) {
@@ -100,7 +107,8 @@ struct PhoneDecision: View {
                             if captureScreen == 4 { proxy.scrollTo("decision-lower", anchor: .top) }
                         }
                     }
-                    if !large { actions(model, view, choices) }
+                    }
+                    if !large { actions(model, view, choices).layoutPriority(2) }
                 } else if let failure = model?.failure {
                     VStack(spacing: 14) {
                         Text(failure).phoneSans(17).multilineTextAlignment(.center).phoneWrap()
@@ -127,16 +135,20 @@ struct PhoneDecision: View {
         }
     }
 
+    private var popsBySwipe: Bool { step == .reading || workspace.saved?.id == id }
+
+    private func goBack() {
+        switch step {
+        case .reading: dismiss()
+        case .choosing: step = .reading
+        case .writing:
+            writing = false
+            step = backWord == "Read" ? .reading : .choosing
+        }
+    }
+
     private var backButton: some View {
-        Button {
-            switch step {
-            case .reading: dismiss()
-            case .choosing: step = .reading
-            case .writing:
-                writing = false
-                step = backWord == "Read" ? .reading : .choosing
-            }
-        } label: {
+        Button(action: goBack) {
             HStack(spacing: 4) {
                 IconView(name: "left", size: 25).accessibilityHidden(true)
                 Text(backWord).phoneSans(16).fixedSize()
@@ -165,9 +177,28 @@ struct PhoneDecision: View {
         .padding(.bottom, 20)
         .frame(maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { columnWidth = max(0, $0 - 44) }
-        .phoneScrim()
+        .phoneScrim(ramp: 80)
         .padding(.top, headingGap)
         .id(step)
+        .phoneArrives()
+    }
+
+    /// Writing: the whole box stands above the sentence and the button, and long words scroll inside it. The painting
+    /// above the title gives way first, then a long title scrolls.
+    private func writingPage(_ model: DecisionModel, _ view: Cockpit.DecisionView) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Spacer(minLength: 0).frame(maxHeight: 60)
+            ViewThatFits(in: .vertical) {
+                heading(view)
+                ScrollView { heading(view) }
+            }
+            editor(model, view).layoutPriority(1)
+        }
+        .padding(.horizontal, 22)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .phoneScrim(ramp: 60)
+        .phoneCaptureReady(captureReady)
         .phoneArrives()
     }
 
@@ -188,11 +219,11 @@ struct PhoneDecision: View {
     }
 
     /// The painting that shows above the title.
-    private var headingGap: CGFloat { large ? 16 : step == .writing ? 60 : 110 }
+    private var headingGap: CGFloat { large ? 16 : step == .choosing ? 128 : 110 }
 
     private func reading(_ model: DecisionModel, _ view: Cockpit.DecisionView) -> some View {
         let sections = PhoneReadingAlignment.order(model.sections)
-        return VStack(alignment: .leading, spacing: 22) {
+        return VStack(alignment: .leading, spacing: 16) {
             if let lead = PhoneDecisionLead.text(for: view) {
                 if PhoneReadingAlignment.centres(lead, width: columnWidth) { centred(lead) }
                 else { prose(lead) }
@@ -202,7 +233,7 @@ struct PhoneDecision: View {
             }
             if let first = sections.first { section(first, model: model, view: view) }
             if sections.count > 1 {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 16) {
                     ForEach(1..<sections.count, id: \.self) { index in
                         section(sections[index], model: model, view: view)
                     }
@@ -231,7 +262,8 @@ struct PhoneDecision: View {
             }
         case .examples:
             let single = view.blocks?.count == 1 ? comparisonTitle(view.blocks?.first) : nil
-            group(single ?? "Examples", centred: single != nil) {
+            group(single ?? "Examples",
+                  centred: PhoneReadingAlignment.headsPair(part, comparison: startsWithComparison(view), figures: 0)) {
                 ForEach(Array(model.examples.enumerated()), id: \.offset) { _, block in
                     PhoneDecisionBlock(block).content(hub: workspace.hub, decision: id, includeTitle: single == nil)
                 }
@@ -241,7 +273,8 @@ struct PhoneDecision: View {
                 group(part.title) { prose(part.text) }
             }
         case .proof:
-            group("Proof") {
+            group("Proof", centred: PhoneReadingAlignment.headsPair(part, comparison: false,
+                                                                    figures: view.proof?.items.count ?? 0)) {
                 if let proof = view.proof {
                     stats(proof.items)
                     ForEach(Array(proof.meta.enumerated()), id: \.offset) { _, text in
@@ -252,7 +285,10 @@ struct PhoneDecision: View {
                 }
             }
         case .numbers:
-            group("Numbers") { stats(view.numbers) }
+            group("Numbers", centred: PhoneReadingAlignment.headsPair(part, comparison: false,
+                                                                      figures: view.numbers.count)) {
+                stats(view.numbers)
+            }
         case .scenarios:
             group("Opportunity and risk") {
                 PhoneColumns {
@@ -325,6 +361,10 @@ struct PhoneDecision: View {
 
     private func prose(_ text: String, size: CGFloat = 17) -> some View {
         PhoneDecisionMarkdown(source: text, size: size, color: PhoneColor.text)
+    }
+
+    private func startsWithComparison(_ view: Cockpit.DecisionView) -> Bool {
+        if case .comparison = view.blocks?.first { true } else { false }
     }
 
     private func comparisonTitle(_ block: Cockpit.DecisionBlock?) -> String? {
@@ -415,9 +455,11 @@ struct PhoneDecision: View {
             pageName("Answer in my own words").padding(.bottom, -8)
             TextEditor(text: draft)
                 .focused($writing)
+                .accessibilityLabel("Your answer")
+                .accessibilityIdentifier("decision-draft")
                 .phoneSans(18)
                 .scrollContentBackground(.hidden)
-                .frame(minHeight: 124)
+                .frame(minHeight: large ? 124 : 48, maxHeight: large ? nil : 124)
                 .padding(12)
                 .background(PhoneColor.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay(alignment: .topLeading) {
@@ -429,8 +471,6 @@ struct PhoneDecision: View {
                 }
                 .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(PhoneColor.sun))
                 .disabled(sending)
-                .accessibilityLabel("Your answer")
-                .accessibilityIdentifier("decision-draft")
             // Still p4 names no recipient; a question with no options to choose from says where the words go.
             if PhoneChoices(model: model).writesOnly {
                 Text("To \(view.proposer?.name ?? "the Manager")").phoneSans(14)

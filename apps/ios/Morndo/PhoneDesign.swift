@@ -90,7 +90,7 @@ struct PhonePill: View {
             .frame(minWidth: 44, minHeight: 44)
             .frame(maxWidth: fullWidth ? .infinity : nil)
             .foregroundStyle(emphasized ? PhoneColor.inkForeground : PhoneColor.text)
-            .background(emphasized ? PhoneColor.ink : PhoneColor.fill, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .background(emphasized ? PhoneColor.ink : PhoneColor.fill, in: RoundedRectangle(cornerRadius: PhoneRadius.quiet, style: .continuous))
             .contentShape(Rectangle())
     }
 }
@@ -130,4 +130,11 @@ struct PhoneDue: View {
         guard let minutes, minutes > 0 else { return when }
         return when.isEmpty ? "\(minutes) min" : "\(when) · \(minutes) min"
     }
+}
+
+/// The corners of the approved stills: flatter than a capsule, and continuous.
+enum PhoneRadius {
+    static let primary: CGFloat = 16
+    static let quiet: CGFloat = 13
+    static let bar: CGFloat = 18
 }
