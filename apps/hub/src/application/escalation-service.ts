@@ -866,10 +866,12 @@ export class EscalationService {
         if (row.state === "given_up" || row.choice === null) continue;
         const c = JSON.parse(row.choice) as StoredChoice;
         if (c.kind !== "option" || (ask ? rowAnswers(row, c, ask) : row.ask === b.message.id)) continue;
+        const echoUntil = brief && row.state === "delivered" ? row.updatedAt + ECHO_SLACK_MS : Infinity;
         const taken = this.#echoed.get(row.deliveryId);
-        if (taken !== undefined) { if (messages.some(m => m.id === taken)) out.add(taken); continue; }
+        if (taken !== undefined) { if (messages.some(m => m.id === taken && m.at <= echoUntil)) out.add(taken); continue; }
         const line = tapLine(id, { key: c.key, label: c.label });
-        const echo = messages.find(m => m.author.kind === "principal" && !out.has(m.id) && m.at >= row.queuedAt - ECHO_SLACK_MS && m.text.trim() === line);
+        const echo = messages.find(m => m.author.kind === "principal" && !out.has(m.id)
+          && m.at >= row.queuedAt - ECHO_SLACK_MS && m.at <= echoUntil && m.text.trim() === line);
         if (echo) { out.add(echo.id); this.#echoed.set(row.deliveryId, echo.id); }
       }
     }

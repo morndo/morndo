@@ -987,24 +987,42 @@ it("files a restatement after the old tap even in the same tick", async () => {
   expect(filed.service!.show(filedActor, "d-1")).toMatchObject({ ok: true, request: { answer: null } });
 });
 
-it("takes a fresh tap when the delivered answer's original echo has left history", async () => {
+it.each([
+  ["without competing buttons after restart", null, true],
+  ["with competing d-1 buttons after restart", "d-1", true],
+  ["with competing ny-7 buttons in the same run", "ny-7", false],
+] as const)("takes a fresh tap after the original echo leaves history (%s)", async (_, competing, restart) => {
+  const ref = competing === "ny-7" ? competing : undefined;
+  const id = ref ?? "d-1";
+  const brief = queueBrief(ref);
+  const line = `[tap ${id}] b (Extend the triage script)`;
   const filed: { service?: BriefService } = {};
   let svc = await start({ filed });
-  expect(filed.service!.file(queueBrief(), filedActor, false).ok).toBe("filed");
+  expect(filed.service!.file(brief, filedActor, false).ok).toBe("filed");
   clock++;
-  expect(await svc.answer(auth, "d-1", { kind: "option", key: "b" }, "sample-first-choice")).toMatchObject({ ok: true });
+  expect(await svc.answer(auth, id, { kind: "option", key: "b" }, "sample-first-choice")).toMatchObject({ ok: true });
   const delivery = rig.fleet.deliveryCalls[0]!.id;
   rig.fleet.moveDelivery(delivery, { state: "typed", typedAt: ++clock });
-  rig.fleet.moveDelivery(delivery, { state: "delivered", deliveredAt: ++clock });
+  const deliveredAt = ++clock;
+  rig.fleet.moveDelivery(delivery, { state: "delivered", deliveredAt });
   await until(() => store.managerDelivery(delivery)?.state === "delivered");
-  manager.push({ ...tap("sample-v1-echo", clock), text: "[tap d-1] b (Extend the triage script)" });
+  manager.push({ ...tap("sample-v1-echo", deliveredAt), text: line });
   svc.poll();
+  if (!restart) manager.pop();
   clock++;
-  expect(filed.service!.restate("d-1", queueBrief(), filedActor, false)).toMatchObject({ ok: "filed", version: 2 });
-  reopenStore();
-  manager = [{ ...tap("sample-v2-tap", ++clock), text: "[tap d-1] b (Extend the triage script)" }];
-  svc = await start({ filed });
-  expect(item(svc, "d-1")).toMatchObject({ status: "answered", decision: { via: "elsewhere", at: clock } });
+  expect(filed.service!.restate(id, brief, filedActor, false)).toMatchObject({ ok: "filed", version: 2 });
+  if (restart) {
+    reopenStore();
+    manager = competing === "d-1" ? [{
+      ...buttons("sample-competing", T0),
+      text: "Choose the sample bins.\n\n[buttons d-1] a=Keep the blue bins | b=Bring green bins",
+    }] : [];
+  }
+  clock = deliveredAt + (competing ? 5001 : 2);
+  manager.push({ ...tap("sample-v2-tap", clock), text: line });
+  if (restart) svc = await start({ filed });
+  else svc.poll();
+  expect(item(svc, id)).toMatchObject({ status: "answered", decision: { via: "elsewhere", at: clock, briefVersion: 2 } });
 });
 
 it.each(["settled", "withdrawn", "withdrawn task"] as const)("reopens an answered %s brief only for a newer buttons question", async state => {
