@@ -146,25 +146,51 @@ pub fn seal(home: &Home, peer: &mut Peer, inner: &Inner) -> Result<(usize, Strin
 }
 
 pub enum Outcome {
-    Taken,
+    Taken(Box<Incoming>),
     Refused(String),
 }
 
-/// Opens one envelope. Nothing in `state` changes unless the message is accepted: the
-/// library works on copies taken from the sealed pickles.
-pub fn take_in(home: &Home, state: &mut State, envelope: &Envelope) -> Result<Outcome> {
+pub struct Incoming {
+    account: Option<String>,
+    peer: Peer,
+    letter: Letter,
+    thread: String,
+    missing: u64,
+}
+
+impl Incoming {
+    pub fn apply(mut self, state: &mut State) {
+        let from = self.letter.from.clone();
+        if self.missing > 0 {
+            state.note(format!(
+                "{} letter(s) from {from} are missing",
+                self.missing
+            ));
+        }
+        if let Some(account) = self.account {
+            state.account = account;
+        }
+        state.peers.insert(from.clone(), self.peer);
+        state.threads.insert(self.letter.id.clone(), self.thread);
+        if clock::admit(state.rates.entry(from).or_default(), state.now).is_err() {
+            self.letter.state = Shown::Held;
+        }
+        state.letters.push(self.letter);
+    }
+}
+
+/// Opens an envelope on copies of the saved ratchets. The caller commits the
+/// result only after the sealed envelope is durable and the mailbox confirms its receipt.
+pub fn take_in(
+    home: &Home,
+    state: &State,
+    mut peer: Peer,
+    envelope: &Envelope,
+    line: String,
+) -> Result<Outcome> {
     use Outcome::{Refused, Taken};
     let no = |why: &str| Ok(Refused(why.to_owned()));
     let from = envelope.from.as_str();
-    if !valid_address(from) {
-        return no("its sender is not an address");
-    }
-    if !valid_id(&envelope.id) {
-        return no("its id is not an id");
-    }
-    if envelope.to != state.name {
-        return no("it is addressed to somebody else");
-    }
     if state
         .letters
         .iter()
@@ -172,9 +198,6 @@ pub fn take_in(home: &Home, state: &mut State, envelope: &Envelope) -> Result<Ou
     {
         return no("a repeat of a letter already received");
     }
-    let Some(mut peer) = state.peers.get(from).cloned() else {
-        return no("no verified key for that sender");
-    };
     let Some(message) = message(envelope) else {
         return no("it cannot be decoded");
     };
@@ -234,37 +257,32 @@ pub fn take_in(home: &Home, state: &mut State, envelope: &Envelope) -> Result<Ou
         return no("it is older than what that sender already delivered");
     }
     let missing = inner.seq - peer.received - 1;
-    if missing > 0 {
-        state.note(format!("{missing} letter(s) from {from} are missing"));
-    }
-
-    // Accepted: from here on the state changes.
-    if let Some(account) = account {
-        state.account = home.keep_account(&account);
-    }
     if let Some(i) = at {
         peer.sessions.remove(i);
     }
     peer.sessions.insert(0, home.keep_session(&session));
     peer.sessions.truncate(SESSIONS_KEPT);
     peer.received = inner.seq;
-    state.peers.insert(from.to_owned(), peer);
-    state.threads.insert(envelope.id.clone(), inner.thread);
-    let admitted = clock::admit(state.rates.entry(from.to_owned()).or_default(), state.now).is_ok();
-    state.letters.push(Letter {
-        id: envelope.id.clone(),
-        from: from.to_owned(),
-        time: state.now,
-        direction: Direction::Incoming,
-        content: Content {
-            to: inner.to,
-            about: inner.about,
-            text: inner.text,
-            reply_to: inner.reply_to,
+    Ok(Taken(Box::new(Incoming {
+        account: account.map(|a| home.keep_account(&a)),
+        peer,
+        thread: inner.thread,
+        missing,
+        letter: Letter {
+            id: envelope.id.clone(),
+            from: from.to_owned(),
+            time: state.now,
+            direction: Direction::Incoming,
+            content: Content {
+                to: inner.to,
+                about: inner.about,
+                text: inner.text,
+                reply_to: inner.reply_to,
+            },
+            state: Shown::New,
+            interrupted: false,
+            digest: None,
+            line: Some(line),
         },
-        state: if admitted { Shown::New } else { Shown::Held },
-        interrupted: false,
-        digest: None,
-    });
-    Ok(Taken)
+    })))
 }

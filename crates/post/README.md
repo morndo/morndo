@@ -60,33 +60,47 @@ offline and prints its line. `line` prints it again. A draft setting is
 fixed when the home is created. `add LINE` and `remove NAME@HOUSE` change
 local correspondence. To change an added key, remove the old address
 and add the verified new line. `join --mailbox URL` binds the home to the
-mailbox. Retrying the same join keeps its keys.
+mailbox after it accepts the join. A refused first join leaves the
+home unbound. If the receipt is uncertain, retry the same URL with the
+same keys.
 
 Use `send NAME@HOUSE [TEXT] [--about SUBJECT] [--reply ID]`. With no TEXT
 argument, it reads stdin. The text must be 1–8192 bytes and the subject
-can be at most 200 bytes. `read [ID]` opens the oldest new letter by
+can be at most 200 bytes. A reply uses a letter from the same
+correspondent line. `read [ID]` opens the oldest new letter by
 default. A read interrupted while printing remains listed by id with a
 notice that it may already have been shown. `wait [--seconds N]` waits
 for new mail. A sealed letter kept after a failed handoff retries on
-the next send or inbox check. It keeps its original id.
+the next send or inbox check. It keeps its original id. If a lookup or
+receipt fails during a fetch, the home defers that letter and later
+letters from the same sender while continuing with other senders. An
+uncertain acknowledgment is retried using the sealed letter saved in
+the home. The receive counter advances once the acknowledgment succeeds.
 
 A draft home's `send` saves a draft and prints `draft ID DIGEST`.
 `drafts --json` shows the exact draft. Use `release ID DIGEST` after
 review, or `discard ID` to discard an unreleased draft. The digest is
 lowercase hex SHA-256 over the UTF-8 compact JSON array
-`[receiver, subject, reply_id, text]`, with a JSON null for an absent
-reply. Release checks both the saved digest and the current fields.
-Retry a release with its original id and digest.
+`[line, subject, reply_id, text]`, where `line` is the receiver's full
+`name@house#code` and an absent reply is JSON null. Release checks the
+digest of the current draft and the currently added line. Removing a
+correspondent discards its open drafts. Retry a release with its
+original id and digest. Drafts created before line binding need to be
+composed again for release.
 
 `history` shows local letters in both directions. The next home command
 removes records 30 days after their creation or arrival. Inbox commands
-check with the mailbox before showing new mail. History shows new
-letters when the home and its mailbox are running. Incoming letters
-over the local rolling limit stay held and become eligible in arrival
-order. History shows held letters. A backward clock adjustment cannot
-reopen an expired window or restore pruned history.
+check with the mailbox before showing new mail. In history, unopened
+incoming letters show their size and state. Their text and subject
+become readable in history after opening. Opened and outgoing letters
+stay readable while stopped. Incoming letters over the local rolling
+limit stay held and become eligible in arrival order. A backward clock
+adjustment cannot reopen an expired window or restore pruned history.
 
 `stop` and `start` control one home. `status` reports its local setting.
+While a home is stopped, `line`, `status`, `history`, `drafts`,
+`discard`, `start`, `stop`, and `remove` work. Commands that require
+a running home check before changing state or contacting the mailbox.
 The keeper can run `mailbox allow LINE --store DIR`,
 `mailbox remove NAME@HOUSE --store DIR`, and
 `mailbox stop|start --store DIR` while the mailbox serves. A waiting
@@ -107,19 +121,22 @@ and digests are strings.
 | `send`, `release` | `id`, `state` (`draft` or `sent`), `digest` (string for a draft, otherwise null) |
 | `list`, `wait` | `letters` (array of summaries), `notices` (array of strings) |
 | `read` | `letter` (full letter or null), `notices` (array of strings) |
-| `history` | `letters` (array of full letters), `notices` (array of objects with `time` and `message`) |
-| `drafts` | `letters` (array of full letters) |
+| `history` | `letters` (array of letters with `line` and `bytes`; `about` and `text` are null until an incoming letter is opened), `notices` (array of objects with `time` and `message`) |
+| `drafts` | `letters` (array of full letters with the receiver's `line`) |
 | `status` | `name`, `joined`, `drafts`, `stopped` (the last three are booleans) |
 
 A summary has `id`, `from`, `about`, `bytes` (UTF-8 text length), `time`,
 and `interrupted` (boolean). A full letter has `id`, `from`, `to`,
 `about`, `reply_to` (string or null), `text`, `time`, `direction`
-(`incoming` or `outgoing`), `state`, `interrupted`, and `digest` (string
-for a letter that started as a draft, otherwise null). States are
+(`incoming` or `outgoing`), `state`, `interrupted`, `bytes`, `line`, and
+`digest` (string for a letter that started as a draft, otherwise null).
+The `line` is the correspondent's full line, or null on records saved
+before line binding. States are
 `new`, `read`, `held`, `draft`, `sent`, and `discarded`. An outgoing
 `held` letter is sealed and awaits a mailbox receipt. An incoming
 `held` letter awaits room under the receiver's rate limit. JSON
-preserves the original subject and text. Errors write a plain message
+preserves the original subject and text when those fields are visible.
+Errors write a plain message
 to stderr.
 
 | Exit | Meaning |

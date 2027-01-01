@@ -54,9 +54,9 @@ pub struct Content {
 }
 
 impl Content {
-    pub fn digest(&self) -> String {
+    pub fn digest(&self, line: &str) -> String {
         // A JSON array binds field boundaries, with null for an absent reply.
-        let bytes = serde_json::to_vec(&(&self.to, &self.about, &self.reply_to, &self.text))
+        let bytes = serde_json::to_vec(&(line, &self.about, &self.reply_to, &self.text))
             .expect("strings serialize to JSON");
         crate::seal::hex(&Sha256::digest(bytes))
     }
@@ -73,6 +73,8 @@ pub struct Letter {
     pub state: Shown,
     pub interrupted: bool,
     pub digest: Option<String>,
+    #[serde(default)]
+    pub line: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -86,6 +88,8 @@ pub struct Notice {
 pub struct State {
     pub name: String,
     pub url: String,
+    #[serde(default)]
+    pub joining: Option<String>,
     pub token: String,
     pub registered: bool,
     pub account: String,
@@ -97,6 +101,9 @@ pub struct State {
     pub letters: Vec<Letter>,
     pub rates: BTreeMap<String, VecDeque<u64>>,
     pub unacked: BTreeMap<u64, String>,
+    /// A sealed receipt awaiting an idempotent acknowledgment.
+    #[serde(default)]
+    pub pending: BTreeMap<String, Envelope>,
     pub threads: BTreeMap<String, String>,
     pub notices: Vec<Notice>,
     pub now: u64,
@@ -107,6 +114,7 @@ impl State {
         State {
             name: name.into(),
             url: String::new(),
+            joining: None,
             token,
             registered: false,
             account,
@@ -117,6 +125,7 @@ impl State {
             letters: Vec::new(),
             rates: BTreeMap::new(),
             unacked: BTreeMap::new(),
+            pending: BTreeMap::new(),
             threads: BTreeMap::new(),
             notices: Vec::new(),
             now: clock::now(),
@@ -126,6 +135,7 @@ impl State {
     pub fn prune(&mut self) {
         let keep = |time: u64| time.saturating_add(RETENTION) > self.now;
         self.letters.retain(|letter| keep(letter.time));
+        self.pending.retain(|_, envelope| keep(envelope.time));
         self.notices.retain(|notice| keep(notice.time));
         self.threads
             .retain(|id, _| self.letters.iter().any(|letter| &letter.id == id));
@@ -155,6 +165,22 @@ impl State {
                 letter.state = Shown::New;
             }
         }
+    }
+
+    pub fn line(&self, name: &str) -> Option<String> {
+        self.allowed.get(name).map(|code| format!("{name}#{code}"))
+    }
+
+    pub fn reply_thread(&self, id: &str, line: &str) -> Result<String> {
+        self.threads
+            .get(id)
+            .filter(|_| {
+                self.letters
+                    .iter()
+                    .any(|l| l.id == id && l.line.as_deref() == Some(line))
+            })
+            .cloned()
+            .ok_or_else(|| Fail::missing("no letter with that reply id for this line"))
     }
 
     pub fn joined(&self) -> Result<()> {
@@ -214,6 +240,13 @@ impl Home {
         })
     }
 
+    pub fn active() -> Result<Home> {
+        Self::running()?;
+        let home = Self::lock()?;
+        Self::running()?;
+        Ok(home)
+    }
+
     pub fn load(&self) -> Result<Option<State>> {
         let mut state: Option<State> = fsutil::load(&self.dir.join("state.json")).map_err(io)?;
         if let Some(state) = &mut state {
@@ -243,11 +276,16 @@ impl Home {
             .unwrap_or(false))
     }
 
+    pub fn control() -> Result<File> {
+        let lock = fsutil::private_file(&dir()?.join("control.lock")).map_err(io)?;
+        lock.lock().map_err(io)?;
+        Ok(lock)
+    }
+
     pub fn set_stop(stopped: bool) -> Result<()> {
         let dir = dir()?;
         fsutil::private_dir(&dir).map_err(io)?;
-        let lock = fsutil::private_file(&dir.join("control.lock")).map_err(io)?;
-        lock.lock().map_err(io)?;
+        let _control = Self::control()?;
         fsutil::save(&dir.join("stop.json"), &stopped).map_err(io)
     }
 
