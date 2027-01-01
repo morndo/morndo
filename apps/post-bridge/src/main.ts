@@ -4,6 +4,7 @@ import { closeSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
+import { lintForFiling } from "@morndo/protocol";
 import { CommandFailure, commands, credentials, Failure, settings, Stop } from "./commands.ts";
 import {
   brief, DAY, digestOf, guard, hash, historyPage, keyOf, lettersPage, opened, parts,
@@ -17,12 +18,12 @@ type Entry = {
   finished?: boolean;
   releaseStarted?: boolean;
   filingNotified?: boolean;
-  reject?: "redaction" | "private" | "display" | "decision" | undefined;
+  reject?: "redaction" | "private" | "display" | "decision" | "filing" | undefined;
 };
 type Decision = {
   id: string; version: number; status: string; topic: string;
   answer: null | { byOwner: boolean; version: number | null; kind: string; key?: string; label?: string };
-  brief: ReturnType<typeof brief>;
+  brief: unknown;
 };
 type Filing = { id: string; due: number };
 const closed = (request: Decision) => ["withdrawn", "expired", "settled", "declined"].includes(request.status);
@@ -31,6 +32,7 @@ const notice = {
   redaction: "An outgoing letter was discarded by the redaction rule.",
   display: "An outgoing letter was discarded by the literal display rule.",
   decision: "An outgoing letter was discarded.",
+  filing: "An outgoing letter was discarded because it could not be filed for review.",
 };
 
 const healthNotice = {
@@ -169,10 +171,14 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
       }
       if (!entry.decision && !entry.reject) {
         entry.reject = filtering.rule(letter) ?? (!matching || letter.state !== "draft" ? "decision" : undefined);
+        const now = Date.now();
+        const draft = brief(letter, now + DAY);
+        // Reject permanent lint errors locally. A refusal of a lintable draft can still be temporary.
+        if (!entry.reject && !lintForFiling(draft, now).brief) entry.reject = "filing";
         if (!entry.reject) {
           try {
             // The hub sets due using its clock when the first filing commits.
-            const id = (await decide(["new", "-", "--json"], JSON.stringify(brief(letter, Date.now() + DAY)))).trim();
+            const id = (await decide(["new", "-", "--json"], JSON.stringify(draft))).trim();
             const found = await recover(ref);
             if (!validDecision(id) || found?.id !== id) throw new Failure("decision filing invalid");
             put(ref, { ...entry, decision: id, due: found.due });
@@ -190,10 +196,11 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
 
       const request = entry.decision ? await show(entry.decision) : undefined;
       if (!entry.reject) {
-        const expected = brief(letter, entry.due ?? 0);
-        const intact = matching && request?.version === 1 && request.topic === expected.topic &&
-          request.brief.due === entry.due && isDeepStrictEqual(request.brief.blocks, expected.blocks) &&
-          isDeepStrictEqual(request.brief.options, expected.options);
+        // Use the hub's original deadline and filing normalization. Compare the stored brief as returned.
+        const due = entry.due;
+        const expected = due === undefined ? null : lintForFiling(brief(letter, due), due - DAY).brief;
+        const intact = matching && expected !== null && request?.version === 1 && request.topic === expected.topic &&
+          isDeepStrictEqual(request.brief, expected);
         const answer = request?.answer;
         if (letter.state === "draft" && intact && request && (request.status === "open" || request.status === "settled")) {
           if (request.status === "open" && answer?.byOwner !== true) return;

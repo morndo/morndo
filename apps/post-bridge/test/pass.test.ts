@@ -7,7 +7,8 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { ORIGIN, startInProcessHub, type InProcessHub } from "../../hub/test/inprocess-hub.ts";
 import { readCockpit, signedCookie } from "../../hub/test/helpers/cockpit.ts";
-import type { Message } from "@morndo/domain";
+import { lintBrief, type Message } from "@morndo/domain";
+import { brief as letterBrief } from "../src/letters.ts";
 import { startPostPair } from "./post-home.ts";
 import { decisionIdOf } from "../../hub/src/application/cockpit-views/decisions.ts";
 
@@ -515,6 +516,53 @@ it.each(["\u202e", "\u200b", "\u{e0061}", "\u2800", "\u0378"])("discards charact
   expect(await requests()).toEqual([]);
   expect(load().letters[0]?.state).toBe("discarded");
   expect(await messages()).toEqual([expect.objectContaining({ text: "An outgoing letter was discarded by the literal display rule." })]);
+});
+
+it("discards a prefiled brief with different advice even after the owner chooses A", async () => {
+  const draft = letter(garden, "Stack the pots by the shed.");
+  save({ letters: [draft] });
+  const expected = letterBrief(draft, clock + day);
+  const prefiled = await hub.post("/api/agent/decisions", {
+    ...expected, headline: "Choose option A to send the outgoing letter", recommend: "A",
+  }, { authorization: `Bearer ${manager}` });
+  expect(prefiled.status).toBe(201);
+  const { id } = await prefiled.json() as { id: string };
+  await action(id, "decision.choose", { option: "A" });
+  await good();
+  await good();
+  expect(load().letters[0]?.state).toBe("discarded");
+  expect(load().calls).not.toContain("release");
+  expect((await show(id)).status).toBe("settled");
+  expect(await messages()).toEqual([expect.objectContaining({ text: "An outgoing letter was discarded." })]);
+});
+
+it.each([
+  ["a price in the subject", "Tickets cost €18", "Meet at the shed."],
+  ["a price in the text", "Tickets", "The tickets cost 18 EUR."],
+  ["a maximum-size letter", "s".repeat(200), "Seed beds. ".repeat(745).slice(0, 8192)],
+  ["whitespace alone", "  ", " \t\n  "],
+  ["headings and button lines", "# Note", "# Another heading\n[buttons d-1]\n```html\n<img src=x>\n```"],
+  ["long words and links", "Plans", "seedbed".repeat(400) + " [Map](http://sample.invalid/map) https://sample.invalid/plan"],
+])("files %s through the decision lint", async (_name, about, text) => {
+  const draft = letter(garden, text, "draft", about);
+  const { problems } = lintBrief(letterBrief(draft, clock + day), clock);
+  expect(problems.filter(problem => problem.level === "error")).toEqual([]);
+  save({ letters: [draft] });
+  await good();
+  const [request] = await requests();
+  const { blocks } = (await show(request!.id)).brief;
+  expect(blocks[0]?.text.endsWith("Subject:\n" + about)).toBe(true);
+  expect(blocks.slice(1).map(block => block.text.slice("Text:\n".length)).join("")).toBe(text);
+});
+
+it("discards an exact brief that cannot fit the lint size limit and tells the Manager once", async () => {
+  const text = '"'.repeat(8192);
+  save({ letters: [letter(garden, text)] });
+  await good();
+  await good();
+  expect(await requests()).toEqual([]);
+  expect(load().letters[0]?.state).toBe("discarded");
+  expect(await messages()).toEqual([expect.objectContaining({ text: "An outgoing letter was discarded because it could not be filed for review." })]);
 });
 
 it("honors the owner's A after settlement", async () => {

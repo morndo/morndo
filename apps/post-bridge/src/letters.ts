@@ -131,7 +131,7 @@ export function guard(home: string, credentials: { manager: string; outside: str
 
 export const SEND_LABEL = "Send it";
 
-export function brief(l: OpenLetter, due: number) {
+export function brief(l: Pick<OpenLetter, "id" | "from" | "to" | "line" | "reply_to" | "about" | "text">, due: number) {
   const blocks = [{ kind: "example", title: "Letter details", text: `To:\n${l.to}\n\nReceiver line:\n${l.line}\n\nReply id:\n${l.reply_to ?? "(none)"}\n\nSubject:\n${l.about}` }];
   // Fold no whitespace and split only at Unicode scalar boundaries. The prefix also admits whitespace-only text.
   let piece = "";
@@ -148,7 +148,11 @@ export function brief(l: OpenLetter, due: number) {
     options: [{ key: "A", label: SEND_LABEL }, { key: "B", label: "Do not send" }],
     ask: { text: "Decide whether this exact draft should leave the house.", alternative: "Discard the draft.", uncertainty: "Only the owner can judge whether to share this letter." },
     whyNow: "The draft is waiting for review.",
-    why: { text: "Keep the draft inside the house unless the owner approves sending it.", assumptions: [], downside: "The recipient may miss information if the draft is discarded." },
+    why: {
+      text: "Keep the draft inside the house unless the owner approves sending it.",
+      assumptions: ["Any amounts are taken from the letter and have not been independently checked."],
+      downside: "The recipient may miss information if the draft is discarded.",
+    },
     comparison: { rows: [
       { factor: "Delivery", cells: ["Release this draft", "Discard this draft"] },
       { factor: "Disclosure", cells: ["The recipient sees the letter", "The letter stays local"] },
