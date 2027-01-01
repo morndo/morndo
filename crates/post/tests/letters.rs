@@ -267,6 +267,9 @@ fn receiver_holds_the_twenty_first_even_when_mailbox_allows_it() {
     let history = p.b.json(&["history"]);
     let held = &history["letters"][20];
     assert_eq!(held["state"], "held");
+    assert_eq!(held["text"], Value::Null);
+    assert_eq!(held["about"], Value::Null);
+    assert_eq!(held["bytes"], 7);
     assert_eq!(
         p.b.run(&["read", held["id"].as_str().unwrap()]).code,
         Some(66)
@@ -389,7 +392,8 @@ fn history_keeps_both_directions_and_removes_expired_text_on_an_offline_command(
     assert_eq!(h["letters"][1]["state"], "new");
     assert_eq!(h["letters"][1]["direction"], "incoming");
     assert_eq!(h["letters"][1]["time"], NOW);
-    assert_eq!(h["letters"][1]["text"], "incoming fern");
+    assert_eq!(h["letters"][1]["text"], Value::Null);
+    assert_eq!(h["letters"][1]["bytes"], 13);
     assert_eq!(p.a.json(&["read"])["letter"]["state"], "read");
     p.a.clock(NOW + 30 * DAY);
     p.a.run(&["line"]).ok();

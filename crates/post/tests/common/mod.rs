@@ -188,6 +188,8 @@ impl Home {
 }
 
 /// Changes a request (path, body) on its way in, or a response on its way out.
+type Failure = Box<dyn FnMut(&str, &Value) -> Option<u16> + Send>;
+
 pub type Hook = Box<dyn FnMut(&str, &mut Value) + Send>;
 
 #[derive(Default)]
@@ -195,6 +197,7 @@ pub struct Tap {
     pub bytes: Vec<u8>,
     pub request: Option<Hook>,
     pub response: Option<Hook>,
+    failure: Option<Failure>,
 }
 
 /// A man in the middle that stands where the mailbox stands.
@@ -218,7 +221,7 @@ impl Proxy {
                     let path = req.url().to_owned();
                     let mut body = Vec::new();
                     req.as_reader().read_to_end(&mut body).unwrap();
-                    {
+                    let failure = {
                         let mut tap = t.lock().unwrap();
                         tap.bytes.extend_from_slice(path.as_bytes());
                         tap.bytes.extend_from_slice(&body);
@@ -228,6 +231,16 @@ impl Proxy {
                             hook(&path, &mut v);
                             body = serde_json::to_vec(&v).unwrap();
                         }
+                        tap.failure.as_mut().and_then(|hook| {
+                            let value = serde_json::from_slice(&body).unwrap();
+                            hook(&path, &value)
+                        })
+                    };
+                    if let Some(status) = failure {
+                        let _ = req.respond(
+                            tiny_http::Response::from_string("{}").with_status_code(status),
+                        );
+                        return;
                     }
                     let (status, mut reply) = post(&format!("{upstream}{path}"), &body);
                     if status == 200 {
@@ -251,10 +264,14 @@ impl Proxy {
     pub fn on_response(&self, hook: impl FnMut(&str, &mut Value) + Send + 'static) {
         self.tap.lock().unwrap().response = Some(Box::new(hook));
     }
+    pub fn fail_requests(&self, hook: impl FnMut(&str, &Value) -> Option<u16> + Send + 'static) {
+        self.tap.lock().unwrap().failure = Some(Box::new(hook));
+    }
     pub fn honest(&self) {
         let mut tap = self.tap.lock().unwrap();
         tap.request = None;
         tap.response = None;
+        tap.failure = None;
     }
     pub fn bytes(&self) -> Vec<u8> {
         self.tap.lock().unwrap().bytes.clone()
