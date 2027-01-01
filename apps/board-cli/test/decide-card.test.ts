@@ -158,3 +158,12 @@ describe("morndo-decide card", () => {
     expect(file.err.some(l => l.startsWith("error outcome_not_one_line"))).toBe(true);
   });
 });
+
+it("refuses an id allocated to filed briefs and accepts lookalike ids", async () => {
+  const card = (id: string) => cli(["card", "card.md"], { "card.md": CLEAN.replace("ny-80", id) });
+  const refused = await card("d-12");
+  expect(refused.code).toBe(1);
+  expect(refused.out).toBe("");
+  expect(refused.err.join("\n")).toContain("This id is reserved for a filed brief.");
+  for (const id of ["D-12", "d-0012", "d-0"]) expect((await card(id)).code).toBe(0);
+});

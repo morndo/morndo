@@ -2,7 +2,7 @@
 // lines and a tap-buttons last line, sent on his phone, never filed. The same discipline as a brief, as a short form:
 // lintCard is the one check (DB10's rule), pure, called by `morndo-decide card`, which files nothing. Errors first,
 // then warnings; a card with errors is not returned and carries only its errors, so a refusal says what to fix.
-import type { BriefProblem } from "./brief.ts";
+import { isBriefId, type BriefProblem } from "./brief.ts";
 
 // The kind an option declares, not the words of its label (T-307, round 3): no reading of a label's meaning could be
 // made reliable, so under a live Risk the asker marks what silence does — stop or continue — and lint reads only that.
@@ -84,6 +84,7 @@ export function lintCard(draft: unknown): { card: ShortCard | null; problems: Br
 
   let id = "";
   if (!isText(draft.id) || !ID.test(draft.id)) error("bad_id", "id", "an id of letters, digits, - and _ (at most 32), the buttons line's id");
+  else if (isBriefId(draft.id)) error("bad_id", "id", "This id is reserved for a filed brief.");
   else id = draft.id;
 
   let outcome = "";

@@ -45,6 +45,7 @@ export type Ask = {
   askedAt: number;
   messageId: string | null;             // the conversation message that carries it
   tracking: Tracking;
+  briefVersion?: number;
 };
 
 export type SourceState =
@@ -84,6 +85,7 @@ export type Decision = {
   endpointId: EndpointId | null;
   sessionId: SessionId | null;
   delivery?: Delivery | undefined;
+  briefVersion?: number;
 };
 
 // Where a Decision stands for the endpoint reading it — the via the feed and the board send, one value per client:
@@ -202,6 +204,12 @@ export function compareEscalations(a: Escalation, b: Escalation): number {
   return last(b) - last(a);
 }
 
+// A list item without a message has no opening time of its own. A hub-tracked brief does.
+function askedAfter(ask: Ask, at: number, version: number | undefined): boolean {
+  if (ask.briefVersion !== undefined && version !== undefined) return ask.briefVersion > version;
+  return (ask.messageId !== null || ask.tracking === "hub") && ask.askedAt > at;
+}
+
 export class Escalations {
   #items = new Map<EscalationId, Escalation>();
   #restored = new Map<EscalationId, Decision>();
@@ -272,15 +280,11 @@ export class Escalations {
     let e: Escalation;
     if (!known) {
       e = { ...s.ask, status: "open", source: s.source.kind, decision: null, resolution: null, settledAt: null, askedAgain: false };
-      // A sighting without a message (a list item without buttons) has no time of its own, only when the hub first saw
-      // it: it is never a newer ask, so a Decision restored after a restart still answers it (E8, E11). A hub-tracked
-      // ask also has no message, but its askedAt is its version's own time (a restate files the next version later,
-      // DB9): a Decision older than that no longer answers the new version.
       const restored = this.#restored.get(s.ask.id);
       if (restored) {
-        const stillAnswers = s.ask.tracking === "hub"
-          ? restored.at >= s.ask.askedAt
-          : s.ask.messageId === null || restored.at >= s.ask.askedAt;
+        const stillAnswers = restored.briefVersion !== undefined && s.ask.briefVersion !== undefined
+          ? restored.briefVersion === s.ask.briefVersion
+          : !askedAfter(s.ask, restored.at, restored.briefVersion);
         if (stillAnswers) e.decision = restored;
       }
       const takenBack = this.takeBacks(e.id);
@@ -288,13 +292,16 @@ export class Escalations {
       this.#items.set(e.id, e);
     } else {
       e = known;
-      const newer = s.ask.askedAt > e.askedAt && (s.ask.messageId !== null || s.ask.tracking === "hub");
+      const newer = askedAfter(s.ask, e.askedAt, e.briefVersion)
+        && (e.decision?.briefVersion === undefined || askedAfter(s.ask, e.decision.at, e.decision.briefVersion));
       // E1: asked again (a newer message for the same id, or a hub-tracked brief restated as the next version, DB9) is
       // the same Escalation with the newest wording and options.
       // An answer given before the new ask doesn't answer it (the asker asked again on purpose).
-      const reopened = newer && (e.decision !== null || e.status === "settled" || e.status === "expired") && s.source.kind !== "settled";
+      const reopened = newer && (e.decision !== null || e.status === "settled" || e.status === "expired")
+        && (s.ask.briefVersion !== undefined || s.source.kind !== "settled");
       Object.assign(e, s.ask);
       if (s.ask.doneLabel === undefined) delete e.doneLabel;
+      if (s.ask.briefVersion === undefined) delete e.briefVersion;
       if (reopened) {
         e.askedAgain = e.decision !== null;
         e.decision = null; e.status = "open"; e.resolution = null; e.settledAt = null;
@@ -303,7 +310,8 @@ export class Escalations {
     e.source = s.source.kind;
 
     if (!e.decision && s.answered && s.answered.at >= e.askedAt) {
-      e.decision = { choice: { kind: "option", key: s.answered.key, label: s.answered.label }, at: s.answered.at, via: "elsewhere", endpointId: null, sessionId: null };
+      e.decision = { choice: { kind: "option", key: s.answered.key, label: s.answered.label }, at: s.answered.at, via: "elsewhere", endpointId: null, sessionId: null,
+        ...(e.briefVersion === undefined ? {} : { briefVersion: e.briefVersion }) };
       // The pane can answer an open ask while the list cannot be read.
       if (e.status === "open" && s.source.kind === "unreadable") e.status = "answered";
     }
@@ -379,6 +387,17 @@ export class Escalations {
     return c.ok ? ok(c.value.decision!) : c;
   }
 
+  // The fleet confirmed an answer that already passed the choice check when it was queued.
+  receiveQueued(id: string, decision: Decision): Result<Decision, AnswerRefusal> {
+    const e = this.get(id);
+    const r = refusal(e, decision.at);
+    if (r || !e) return err(r ?? "unknown");
+    e.decision = decision;
+    e.status = "answered";
+    e.askedAgain = false;
+    return ok(decision);
+  }
+
   // The queue has it in the manager's conversation: the queued Decision is delivered, and recorded from now on. Null
   // when this ask holds no longer that queued Decision (asked again, answered otherwise meanwhile: the caller records the
   // one it queued, and leaves the newer one alone; code review B3).
@@ -429,7 +448,8 @@ export class Escalations {
     const c = this.check(id, choice, now);
     if (!c.ok) return c;
     const e = c.value;
-    e.decision = { choice: decidedChoice(choice, shown ?? e.options), at: now, via: "here", endpointId: by.endpointId, sessionId: by.sessionId, ...(delivery ? { delivery } : {}) };
+    e.decision = { choice: decidedChoice(choice, shown ?? e.options), at: now, via: "here", endpointId: by.endpointId, sessionId: by.sessionId,
+      ...(e.briefVersion === undefined ? {} : { briefVersion: e.briefVersion }), ...(delivery ? { delivery } : {}) };
     e.status = "answered";
     e.askedAgain = false;
     return ok(e);
@@ -444,7 +464,8 @@ export class Escalations {
     const e = this.#items.get(id as EscalationId);
     const r = refusal(e, now);
     if (r || !e) return err(r ?? "unknown");
-    e.decision = { choice: decided, at: now, via: "here", endpointId: by.endpointId, sessionId: by.sessionId };
+    e.decision = { choice: decided, at: now, via: "here", endpointId: by.endpointId, sessionId: by.sessionId,
+      ...(e.briefVersion === undefined ? {} : { briefVersion: e.briefVersion }) };
     e.status = "answered";
     e.askedAgain = false;
     return ok({ type: "EscalationAnswered", escalationId: e.id, choice: decided, endpointId: by.endpointId, sessionId: by.sessionId, at: now });
@@ -461,9 +482,9 @@ export class Escalations {
   }
 }
 
-// The same Decision: taken at the same moment by the same endpoint and session, the same choice.
+// The same Decision: same brief version, time, endpoint, session and choice.
 export function sameDecision(a: Decision | null | undefined, b: Decision): boolean {
-  return !!a && a.at === b.at && a.endpointId === b.endpointId && a.sessionId === b.sessionId && JSON.stringify(a.choice) === JSON.stringify(b.choice);
+  return !!a && a.briefVersion === b.briefVersion && a.at === b.at && a.endpointId === b.endpointId && a.sessionId === b.sessionId && JSON.stringify(a.choice) === JSON.stringify(b.choice);
 }
 
 // The record of a Decision taken here (its provenance, A1); `at` is when it reached the asker.

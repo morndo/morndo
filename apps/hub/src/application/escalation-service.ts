@@ -5,7 +5,7 @@
 // adapters, read through Observation; nothing is decided from them, O4).
 import { createHash } from "node:crypto";
 import {
-  DEFAULT_POLICY, Escalations, TAP_TTL_MS, WORKER_ASK_GRACE_MS, answered, askFromBrief, isTaskBrief, TAKE_BACK_NOT_TOLD, askIdentity, askVersion, decidedChoice, endpointId, escalationId, mayCommand, refusal, sameDecision, sessionId, takeBackRefusal, viaFor,
+  DEFAULT_POLICY, Escalations, TAP_TTL_MS, WORKER_ASK_GRACE_MS, answered, askFromBrief, briefAcceptsChoice, isBriefId, isTaskBrief, TAKE_BACK_NOT_TOLD, askIdentity, askVersion, decidedChoice, endpointId, escalationId, mayCommand, refusal, sameDecision, sessionId, takeBackRefusal, viaFor,
   type AccessPolicy, type AnswerRefusal, type Ask, type Choice, type Decision, type FiledBrief, type EndpointId, type Escalation, type Message, type Note, type SessionId, type Sighting, type TakeBackRefusal,
 } from "@morndo/domain";
 import type { BriefSighting } from "./brief-service.ts";
@@ -117,6 +117,7 @@ const digest = (words: string) => createHash("sha256").update(words.trim()).dige
 // (E9: never the words).
 type StoredChoice = ({ kind: "option"; key: string; label: string } | { kind: "words"; length: number; digest: string }) & {
   version?: string;
+  briefVersion?: number;
   takeBacks?: number;                     // E15: the ask's count when this was queued
 };
 // The Decision an answer's row was queued as (A1: who answered, when, with what): what the queue's word on it moves.
@@ -125,12 +126,21 @@ function decisionOf(row: ManagerDeliveryRow): Decision {
   return {
     choice: c.kind === "option" ? { kind: "option", key: c.key, label: c.label } : { kind: "words" }, at: row.queuedAt, via: "here",
     endpointId: endpointId(row.endpointId), sessionId: sessionId(row.sessionId), delivery: { state: "queued", at: null },
+    ...(c.briefVersion === undefined ? {} : { briefVersion: c.briefVersion }),
   };
 }
 // [untap] lines read in the asker's conversation, and those still to be read. With an earlier line lost and unread, a
 // line read after a second take-back counts for the newer one (accepted).
 const linesRead = (back: TakeBack) => Math.max(...back.untaps.map(ids => ids.length));
 const awaited = (back: TakeBack) => Math.max(0, back.owed - (linesRead(back) - back.readBefore));
+const askingMessage = (ask: Pick<Ask, "messageId" | "askedAt">) => ask.messageId ?? `t${ask.askedAt}`;
+// 0.12.0 could queue a standalone brief's answer under a competing message.
+const legacyCard = (row: ManagerDeliveryRow, choice: StoredChoice, ask: Ask): boolean =>
+  choice.briefVersion === undefined && ask.briefVersion !== undefined && ask.tracking === "hub"
+  && row.ask !== null && !/^t\d+$/.test(row.ask) && row.queuedAt >= ask.askedAt;
+const rowAnswers = (row: ManagerDeliveryRow, choice: StoredChoice, ask: Ask): boolean =>
+  (row.ask === askingMessage(ask) && (choice.briefVersion === undefined || choice.briefVersion === ask.briefVersion))
+  || legacyCard(row, choice, ask);
 const takeBacksOf = (row: ManagerDeliveryRow): number => (JSON.parse(row.choice ?? "{}") as StoredChoice).takeBacks ?? 0;
 const wordsOf = (row: ManagerDeliveryRow) => {
   const c = JSON.parse(row.choice ?? "{}") as StoredChoice;
@@ -204,6 +214,8 @@ export class EscalationService {
   #lastLedger: LedgerRead | null = null;
   #filed = new Map<string, LedgerItem>();              // the last readable list's items: wording while it can't be read
   #buttons = new Map<string, ButtonMessage>();         // each id's last button message: its options once it scrolls out
+  #reservedButtons = new Set<string>();
+  #legacyOtherCards = new Set<string>();
   #deferredButtons = new Map<string, string>();         // old messages withheld until their list item is seen open
   #echoed = new Map<string, string>();                 // delivery id → the message taken as its echo, so a later tap is not it
   // A menu on a worker's screen by escalation id: the menu itself (its question and choices, menuIdentity), what its
@@ -279,9 +291,9 @@ export class EscalationService {
     // A Decision #29's manager inbox left queued has no delivery row here: that inbox may still type it, so it may have
     // been delivered. It stays given and is never asked again (E13, ruling 82), and the hub never types it.
     for (const d of saved) {
-      if (d.decision.delivery?.state !== "queued" || this.#store.answerDelivery(d.id, d.decision.at)) continue;
+      if (d.decision.delivery?.state !== "queued" || this.#store.answerDelivery(d.id, d.decision.at, d.decision.briefVersion)) continue;
       this.#x.uncertain(d.id, d.decision);
-      this.#store.replaceDecisionIf(d.id, d.decision.at, { ...d.decision, delivery: { state: "uncertain", at: null } });
+      this.#store.replaceDecisionIf(d.id, d.decision.at, { ...d.decision, delivery: { state: "uncertain", at: null } }, d.decision.briefVersion);
       log.warn(`answer to ${d.id} was queued before the fleet's queue and isn't followed here: it may have been delivered`);
     }
   }
@@ -295,6 +307,17 @@ export class EscalationService {
   // Check the same list that the last poll used to decide whether the request is open.
   missingFromList(ref: string): boolean {
     return this.#lastLedger?.ok === true && !this.#filed.has(ref);
+  }
+
+  lastAnswerAt(id: string): number {
+    const decision = this.#x.get(id)?.decision ?? this.#store.decision(id);
+    let at = Math.max(decision?.at ?? -Infinity, decision?.delivery?.at ?? -Infinity, this.#paneTaps.get(id)?.at ?? -Infinity);
+    const manager = managerOf(this.#watch.workers(), this.#managerName);
+    if (manager === null) return at;
+    for (const m of [...this.#watch.history(manager), ...this.#sessions?.conversation?.(manager) ?? []]) {
+      if (m.author.kind === "principal" && parseTap(m.text)?.id === id) at = Math.max(at, m.at);
+    }
+    return at;
   }
 
   // The board as kept, with each Decision's own provenance via: what the hub records and stores, for callers that
@@ -316,7 +339,9 @@ export class EscalationService {
     // This wire is shared by the phone and web. Their decision brief schema
     // stays the same, and a task's instructions already ride in details.
     const wire = item.brief && isTaskBrief(item.brief) ? { ...item, brief: null } : item;
-    return item.decision ? { ...wire, decision: { ...item.decision, via: viaFor(item.decision, viewer) } } : wire;
+    if (!item.decision) return wire;
+    const { briefVersion: _version, ...decision } = item.decision;
+    return { ...wire, decision: { ...decision, via: viaFor(item.decision, viewer) } };
   }
   // The board as one endpoint sees it.
   seenBy(viewer: EndpointId, b: Board = this.board()): Board {
@@ -362,7 +387,7 @@ export class EscalationService {
   // "typed" or "held" once typed.
   #waiting(e: Escalation): { waiting?: string } {
     if (!this.#queue || e.decision?.delivery?.state !== "queued") return {};
-    const row = this.#queue.answerRow(e.id, e.decision.at);
+    const row = this.#queue.answerRow(e.id, e.decision.at, e.decision.briefVersion);
     const v = row ? this.#queue.view(row.deliveryId) : null;
     const w = v?.state === "queued" ? v.reason : v?.state === "typed" || v?.state === "held" ? v.state : null;
     return w ? { waiting: w } : {};
@@ -370,10 +395,7 @@ export class EscalationService {
   // What the principal was shown of an ask, as one string (E12): for a menu on a screen, the menu, not the screen around it.
   #version(e: Escalation): string {
     const menu = e.contextKind === "screen" ? this.#menus.get(e.id) : undefined;
-    const base = menu === undefined ? e : { ...e, context: menu };
-    // A brief's version joins the hash (DB9, E12), so a restate counts even when the markdown reads the same.
-    const brief = this.#briefOf.get(e.id);
-    return askVersion(brief ? { ...base, briefVersion: brief.version } : base);
+    return askVersion(menu === undefined ? e : { ...e, context: menu });
   }
 
   start(pollMs: number) {
@@ -400,10 +422,13 @@ export class EscalationService {
       : briefs.filter(b => b.ref !== null &&
         !(b.closed?.state === "withdrawn" && isTaskBrief(b.brief) && openLedger.has(b.ref)));
     this.#briefOf = new Map([...briefs.filter(b => b.ref === null), ...refs].map(b => [b.id, b]));
-    const sightings = [...this.#managerSightings(ledger, now, readingSince), ...this.#workerSightings(now), ...this.#hubSightings(), ...this.#memorySightings(), ...this.#signinSightings()];
+    const otherAsks = [...this.#workerSightings(now), ...this.#memorySightings(), ...this.#signinSightings()]
+      .filter(s => !isBriefId(s.ask.id) && !this.#briefOf.has(s.ask.id));
+    const sightings = [...this.#managerSightings(ledger, now, readingSince), ...otherAsks, ...this.#hubSightings()];
     const briefTaps = sightings.filter(s => s.answered && this.#briefOf.has(s.ask.id)
       && this.#x.get(s.ask.id)?.decision?.at !== s.answered.at);
     const changed = this.#x.reconcile(sightings, now, ledger?.ok ?? true);
+    for (const id of this.#briefOf.keys()) this.#warnLegacyAnswer(id);
     // Remember taps the brief accepted so they can be found after the board drops the item.
     for (const { ask, answered } of briefTaps) {
       const decision = this.#x.get(ask.id)?.decision;
@@ -429,7 +454,10 @@ export class EscalationService {
       if (!e) continue;                                  // not sighted since a restart: nothing to judge it by yet
       const closed = e.status === "settled" || e.status === "expired";
       const stored = JSON.parse(row.choice ?? "{}") as StoredChoice;
-      const restated = stored.version !== undefined && stored.version !== this.#version(e);
+      // A 0.12.0 brief's hash could include list links or button text. Its asking still identifies the queued answer.
+      const restated = e.briefVersion !== undefined || stored.briefVersion !== undefined
+        ? !rowAnswers(row, stored, e)
+        : stored.version !== undefined && stored.version !== this.#version(e);
       if (!closed && !restated && sameDecision(e.decision, decisionOf(row))) continue;
       this.#cancelling.add(row.deliveryId);
       log.info(`answer to ${id} withdrawn from the manager's queue: the ask ${closed ? "closed" : "changed"} since`);
@@ -444,6 +472,8 @@ export class EscalationService {
     if (row.deliveryId.startsWith("hub:untap:")) { this.#followTakeBacks(); return; }
     if (row.kind !== "answer" || row.escalationId === null) return;
     if (this.#inFlight.has(row.escalationId)) { this.#held.push({ row, view }); return; }
+    // The first queue read can confirm a legacy delivery before the board's first poll.
+    if (this.#readingSince === undefined && isBriefId(row.escalationId)) this.poll();
     this.#applyDelivery(row, view);
     this.#notify();
   }
@@ -463,31 +493,33 @@ export class EscalationService {
     }
     // A put that went in doubt took no Decision (the row stayed "sending"). The queue's later word is that answer:
     // typed or held, it counts as given; delivered, it is recorded; uncertain, it stays given. A second choice is not queued.
-    if (view.state === "delivered" || view.state === "typed" || view.state === "held" || view.state === "uncertain") this.#takeInDoubt(id, row, expected);
+    if (view.state !== "given_up") this.#takeInDoubt(id, row, expected, view.state === "queued");
     if (view.state === "delivered") {
       const at = view.at ?? this.#now();
       const event = this.#x.delivered(id, expected, at) ?? answered(escalationId(id), { ...expected, delivery: { state: "delivered", at } });
-      this.#store.replaceDecisionIf(id, expected.at, { ...expected, delivery: { state: "delivered", at } });
+      this.#store.replaceDecisionIf(id, expected.at, { ...expected, delivery: { state: "delivered", at } }, expected.briefVersion);
       this.#store.record([{ ...event, ...wordsOf(row) }]);
       log.info(`answer to ${id} delivered to the manager`);
     } else if (view.state === "uncertain") {
       this.#x.uncertain(id, expected);
-      this.#store.replaceDecisionIf(id, expected.at, { ...expected, delivery: { state: "uncertain", at: null } });
+      this.#store.replaceDecisionIf(id, expected.at, { ...expected, delivery: { state: "uncertain", at: null } }, expected.briefVersion);
       log.warn(`answer to ${id} may have reached the manager (typed, never seen taken): it stays answered and is never typed again`);
     } else if (view.state === "given_up") {
       this.#x.withdraw(id, expected);
-      this.#store.dropDecisionIf(id, expected.at);
+      this.#store.dropDecisionIf(id, expected.at, expected.briefVersion);
       log.warn(`answer to ${id} not delivered (${view.why ?? "given up"}): the ask is open again`);
     }
   }
   // The ask is still the one this row was queued for, and it holds no Decision: take this one, at the row's own time.
-  #takeInDoubt(id: string, row: ManagerDeliveryRow, expected: Decision) {
+  #takeInDoubt(id: string, row: ManagerDeliveryRow, expected: Decision, queued: boolean) {
     const e = this.#x.get(id);
-    if (!e || e.decision || (e.messageId ?? `t${e.askedAt}`) !== row.ask || takeBacksOf(row) !== (e.takeBacks ?? 0)) return;
+    if (!e || e.decision) return;
     const c = JSON.parse(row.choice ?? "{}") as StoredChoice;
-    const choice: Choice = c.kind === "option" ? { kind: "option", key: c.key } : { kind: "words", text: "x" };
-    const q = this.#x.queue(id, choice, { endpointId: endpointId(row.endpointId), sessionId: sessionId(row.sessionId) }, expected.at);
-    if (q.ok) this.#store.saveDecision(id, q.value);
+    if ((c.takeBacks ?? 0) !== (e.takeBacks ?? 0) || !rowAnswers(row, c, e) || (queued && !legacyCard(row, c, e))) return;
+    if (this.#x.receiveQueued(id, expected).ok) {
+      this.#store.saveDecision(id, expected);
+      this.#warnLegacyAnswer(id);
+    }
   }
   // The queue's word on the lines that tell of a take-back (E15). A line that was in doubt may land all the same, and the
   // asker is then told: the take-back is completed the moment it is heard of, as if accepted at once, unless the asker
@@ -614,6 +646,21 @@ export class EscalationService {
     return !order.followed.has(m.id) && (m.at <= back.at || (back.blocked && back.lines.includes(m.text.trim())));
   }
 
+  #warnReservedButtons(id: string) {
+    if (this.#reservedButtons.has(id)) return;
+    this.#reservedButtons.add(id);
+    log.warn(`Buttons use a reserved brief id ${id}`);
+  }
+
+  #warnLegacyAnswer(id: string) {
+    if (this.#legacyOtherCards.has(id)) return;
+    const brief = this.#briefOf.get(id);
+    const decision = this.#x.get(id)?.decision;
+    if (!brief || !decision || decision.briefVersion !== undefined || briefAcceptsChoice(brief.brief, decision.choice)) return;
+    this.#legacyOtherCards.add(id);
+    log.warn(`Legacy answer used a different card for ${id}`);
+  }
+
   // The manager's asks: button messages in its conversation joined with its list, by id.
   #managerSightings(ledger: LedgerRead | null, now: number, readingSince: number): Sighting[] {
     const managerId = managerOf(this.#watch.workers(), this.#managerName);
@@ -627,6 +674,7 @@ export class EscalationService {
       if (m.author.kind !== "agent" || m.kind !== "text") continue;
       const a = parseAnswer(m.text);
       if (!a.buttons) continue;
+      if (isBriefId(a.buttons.id)) this.#warnReservedButtons(a.buttons.id);
       const next = { message: m, body: a.body, options: a.buttons.options };
       const prev = buttons.get(a.buttons.id) ?? this.#buttons.get(a.buttons.id);
       buttons.set(a.buttons.id, this.#pickCard(a.buttons.id, prev, next, now));
@@ -634,6 +682,7 @@ export class EscalationService {
     // ADR-0010 H1 (reconciliation ruling 27): an answer queued for an older ask of the same id, typed before its
     // withdrawal could stop it, answers that ask: its echo is never a tap on the newer one.
     const echoes = this.#echoesOfOlderAsks(messages, buttons);
+    for (const id of buttons.keys()) if (isBriefId(id) || this.#briefOf.has(id)) buttons.delete(id);
     const order = this.#readTakeBacks([pane, session]);
     const tapMessages = new Map<string, string[]>();
     for (const m of messages) {
@@ -666,16 +715,28 @@ export class EscalationService {
     // "mem-" is Memory's own (ADR-0031 round 2): a button message or a list item that carries such an id must not borrow
     // a note's Ask, or a tap on its text would approve the note it names. Such an id is no manager ask at all.
     for (const id of [...ids]) if (id.startsWith("mem-")) ids.delete(id);
-    for (const id of [...ids]) if (id.startsWith("signin-")) ids.delete(id);
+    for (const id of [...ids]) if (id.startsWith("signin-") || isBriefId(id)) ids.delete(id);
     const out: Sighting[] = [];
     for (const [id, b] of buttons) this.#buttons.set(id, b);
     for (const id of ids) {
       const onList = isLedgerId(id);
       // Out of the history window, or one empty read: the message it was asked in still gives its options and time (E10).
-      const b = buttons.get(id) ?? this.#buttons.get(id);
+      const b = this.#briefOf.has(id) ? undefined : buttons.get(id) ?? this.#buttons.get(id);
       const listUnreadable = onList && ledger?.ok === false;
       const l = items.get(id);
       const tap = taps.get(id) ?? null;
+      let source: Sighting["source"] = !onList ? { kind: "open" }
+        : !ledger || !ledger.ok ? { kind: "unreadable" }
+        : !l ? { kind: "missing" }
+        : l.open ? { kind: "open" } : { kind: "settled", resolution: l.resolution, at: l.closedAt };
+      const filed = listUnreadable ? undefined : this.#briefOf.get(id);
+      if (filed?.ref) {
+        this.#deferredButtons.delete(id);
+        const ask = this.#askFromBrief(filed);
+        if (filed.closed) source = { kind: "settled", resolution: filed.closed.resolution, at: filed.closed.at };
+        out.push({ ask, source, answered: isTaskBrief(filed.brief) ? null : this.#ownTapOf(ask, tap) });
+        continue;
+      }
       // On a bad read, known list asks keep their projection and can still take a pane tap for that version.
       // Saved answers and Later wait for a good read. An unseen ask needs a button posted after reading began.
       // Older buttons withheld during the outage stay out if the list reads closed.
@@ -728,27 +789,7 @@ export class EscalationService {
         messageId: b?.message.id ?? null,
         tracking: onList ? "ledger" : "age",
       };
-      let source: Sighting["source"] = !onList ? { kind: "open" }
-        : !ledger || !ledger.ok ? { kind: "unreadable" }
-        : !l ? { kind: "missing" }
-        : l.open ? { kind: "open" } : { kind: "settled", resolution: l.resolution, at: l.closedAt };
-      const filed = listUnreadable ? undefined : this.#briefOf.get(id);
-      let shown = ask;
-      const filedTask = filed && isTaskBrief(filed.brief) ? filed.brief : null;
-      if (filed?.ref) {
-        // The brief's options, short form and version time. tracking stays the list's (E10). The version's own time
-        // and a message id make a restate a new ask (DB9): an earlier Decision no longer answers it (E11).
-        const from = askFromBrief(id, filed.brief, ask.asker, filed.version, filed.at);
-        shown = {
-          ...ask, need: from.need, title: from.title, shortTitle: from.shortTitle, summary: from.summary,
-          minutes: from.minutes, details: from.details, options: from.options, answerBy: from.answerBy,
-          ...(filedTask ? { context: from.context, contextKind: from.contextKind, link: null, doneLabel: filedTask.doneLabel } : {}),
-          recommendation: from.recommendation, ifNoAnswer: from.ifNoAnswer, deadline: from.deadline,
-          blocking: from.blocking, project: from.project, askedAt: filed.at, messageId: `brief-v${filed.version}`,
-        };
-        if (filed.closed) source = { kind: "settled", resolution: filed.closed.resolution, at: filed.closed.at };
-      }
-      out.push({ ask: shown, source, answered: filedTask ? null : this.#ownTapOf(shown, tap) });
+      out.push({ ask, source, answered: this.#ownTapOf(ask, tap) });
     }
     return out;
   }
@@ -777,15 +818,19 @@ export class EscalationService {
     return { key: tap.key, label: tap.label, at: tap.at };
   }
 
+  #askFromBrief(b: BriefSighting): Ask {
+    const ask = askFromBrief(b.id, b.brief, b.asker, b.version, b.at);
+    return b.ref === null ? ask : { ...ask, messageId: `brief-v${b.version}`, tracking: "ledger" };
+  }
+
   // Briefs the hub holds open itself (E14). A `ref` is sighted with its list item, above, not here.
   #hubSightings(): Sighting[] {
     const out: Sighting[] = [];
     for (const b of this.#briefOf.values()) {
       if (b.ref !== null) continue;
-      const ask = askFromBrief(b.id, b.brief, b.asker, b.version, b.at);
-      const { briefVersion: _version, ...shown } = ask;
+      const ask = this.#askFromBrief(b);
       out.push({
-        ask: shown,
+        ask,
         source: b.closed ? { kind: "settled", resolution: b.closed.resolution, at: b.closed.at } : { kind: "open" },
         answered: isTaskBrief(b.brief) ? null : this.#ownTapOf(ask, this.#paneTaps.get(b.id) ?? null),
       });
@@ -808,21 +853,25 @@ export class EscalationService {
     ];
   }
 
-  // The echoes of answers queued for an ask asked again since (their row's ask isn't the id's newest button message),
+  // The echoes of answers queued for an earlier asking whose id has buttons in view,
   // unless given up: each takes one, the first of its own tap line from its queueing on (ADR-0010 H1: another tap with
   // the same line is a new answer). An answer in words is no tap, so it has no echo to take.
   #echoesOfOlderAsks(messages: readonly Message[], buttons: ReadonlyMap<string, ButtonMessage>): Set<string> {
     const out = new Set<string>();
     if (!this.#queue) return out;
     for (const [id, b] of buttons) {
+      const brief = this.#briefOf.get(id);
+      const ask = brief && this.#askFromBrief(brief);
       for (const row of this.#queue.answersTo(id)) {
-        if (row.ask === b.message.id || row.state === "given_up" || row.choice === null) continue;
-        const taken = this.#echoed.get(row.deliveryId);
-        if (taken !== undefined) { if (messages.some(m => m.id === taken)) out.add(taken); continue; }
+        if (row.state === "given_up" || row.choice === null) continue;
         const c = JSON.parse(row.choice) as StoredChoice;
-        if (c.kind !== "option") continue;
+        if (c.kind !== "option" || (ask ? rowAnswers(row, c, ask) : row.ask === b.message.id)) continue;
+        const echoUntil = brief && row.state === "delivered" ? row.updatedAt + ECHO_SLACK_MS : Infinity;
+        const taken = this.#echoed.get(row.deliveryId);
+        if (taken !== undefined) { if (messages.some(m => m.id === taken && m.at <= echoUntil)) out.add(taken); continue; }
         const line = tapLine(id, { key: c.key, label: c.label });
-        const echo = messages.find(m => m.author.kind === "principal" && !out.has(m.id) && m.at >= row.queuedAt - ECHO_SLACK_MS && m.text.trim() === line);
+        const echo = messages.find(m => m.author.kind === "principal" && !out.has(m.id)
+          && m.at >= row.queuedAt - ECHO_SLACK_MS && m.at <= echoUntil && m.text.trim() === line);
         if (echo) { out.add(echo.id); this.#echoed.set(row.deliveryId, echo.id); }
       }
     }
@@ -836,6 +885,13 @@ export class EscalationService {
     const out: Sighting[] = [];
     for (const w of this.#watch.workers()) {
       const isManager = w.name === this.#managerName;
+      if (!isManager) {
+        for (const m of [...this.#watch.history(w.id), ...this.#sessions?.conversation?.(w.id) ?? []]) {
+          if (m.author.kind !== "agent" || m.kind !== "text" || !/\[buttons\s+d-\d+\]/i.test(m.text)) continue;
+          const id = parseAnswer(m.text).buttons?.id;
+          if (id && isBriefId(id)) this.#warnReservedButtons(id);
+        }
+      }
       const asker = { kind: isManager ? "manager" as const : "worker" as const, name: isManager ? "Manager" : w.name, workerId: w.id };
       const base = { asker, need: "decision" as const, answerBy: "screen" as const, recommendation: null, ifNoAnswer: null,
         deadline: null, blocking: false, project: null, tracking: "source" as const,
@@ -930,6 +986,11 @@ export class EscalationService {
     const key = `${a.session.id}:${requestId}`;
     // A repeat of an answer the queue gave up, never typed: it reached no one, and its ask is open again (E13). Answering
     // again is a new request (#29's not_delivered; ruling 82).
+    if (seen !== undefined && (isBriefId(id) || this.#briefOf.has(id))) {
+      this.poll();
+      const current = this.#x.get(id);
+      if (current && seen !== this.#version(current)) return { ok: false, problem: "changed", item: this.#view(id, a.endpoint.id) };
+    }
     const givenUp = this.#queue?.byRequest(a.endpoint.id, requestId) ?? null;
     if (givenUp?.kind === "answer" && givenUp.escalationId === id && givenUp.state === "given_up") return { ok: false, problem: "not_delivered", item: this.#view(id, a.endpoint.id) };
     if (this.#seen.has(key)) return { ok: true, item: this.#view(id, a.endpoint.id) };
@@ -989,7 +1050,7 @@ export class EscalationService {
         return { ok: false, problem: conflict ? "lane_conflict" : "no_pane", item: this.#view(id, a.endpoint.id) };
       }
       // ... and one queued for the manager before the switch went off, still in doubt: it may be queued (E8, ruling 49).
-      if (this.#queue?.sendingOf(`hub:${askPrefix(e.id, e)}`).length) {
+      if (this.#sendingFor(e).length) {
         log.warn(`answer to ${id} refused: an answer to it through the manager's queue is in doubt; nothing is typed directly`);
         return { ok: false, problem: "answer_in_doubt", item: this.#view(id, a.endpoint.id) };
       }
@@ -1018,6 +1079,10 @@ export class EscalationService {
       if (outcome.problem) {
         log.warn(`answer to ${e.id} not delivered: ${outcome.problem}`);
         return { ok: false, problem: outcome.problem, item: this.#view(id, a.endpoint.id) };
+      }
+      const row = this.#store.send(k);
+      if (e.briefVersion !== undefined && row && this.#deliveredEarlier(a, id, choice, row, key, outcome.typedAt, null)) {
+        return { ok: false, problem: "changed", item: this.#view(id, a.endpoint.id) };
       }
       return this.#delivered(a, id, choice, key, option?.label ?? null);
     } finally { this.#release(id); }
@@ -1049,7 +1114,7 @@ export class EscalationService {
       const decision = { ...e.decision };
       const by = { endpointId: a.endpoint.id, sessionId: a.session.id };
       if (decision.delivery?.state === "queued") {
-        const row = this.#queue?.answerRow(id, decision.at) ?? null;
+        const row = this.#queue?.answerRow(id, decision.at, decision.briefVersion) ?? null;
         if (!this.#queue || !row) return takeBackRefused("not_withdrawn");
         const cancelled = await this.#queue.cancel(row.deliveryId);
         if (cancelled.ok && cancelled.view.state === "given_up") return this.#takenBackNow(by, id, decision);
@@ -1202,6 +1267,14 @@ export class EscalationService {
     return this.#delivered(a, e.id as string, choice, key, e.options.find(o => o.key === choice.key)?.label ?? null);
   }
 
+  #sendingFor(e: Escalation) {
+    const queue = this.#queue;
+    if (!queue) return [];
+    return e.briefVersion === undefined ? queue.sendingOf(`hub:${askPrefix(e.id, e)}`)
+      : queue.answersTo(e.id).filter(row => row.state === "sending" && rowAnswers(row, JSON.parse(row.choice ?? "{}") as StoredChoice, e)
+        && takeBacksOf(row) === (e.takeBacks ?? 0));
+  }
+
   // The manager's answer through the fleet's queue (spec §9.1, E13): queued, it counts as given (E8) and the card says
   // so, with why it waits; the queue's later word moves it on (#onDelivery). Its id is its key (`hub:<key>`), so the
   // switch never types it twice. A manager mid-restart is no refusal: its sticky name waits on its node (spec §4.6).
@@ -1213,33 +1286,35 @@ export class EscalationService {
     // #settleEarlier), as every earlier answer to this ask is, before anything is queued.
     // Another answer to this ask whose delivery is in doubt (the fleet took it and never answered) may be queued (E8).
     const deliveryId = queue.idFor(k);
-    if (queue.sendingOf(`hub:${askPrefix(e.id, e)}`).some(r => r.deliveryId !== deliveryId)) {
+    if (this.#sendingFor(e).some(r => r.deliveryId !== deliveryId)) {
       log.warn(`answer to ${id} refused: another answer to it may be queued for the manager (its delivery is in doubt)`);
       return { ok: false, problem: "answer_in_doubt", item: this.#view(id, a.endpoint.id) };
     }
     const option = choice.kind === "option" ? e.options.find(o => o.key === choice.key) : undefined;
     const line = option ? tapLine(e.id, option) : wordsLine(e.id, choice.kind === "words" ? choice.text : "");
     const version = this.#version(e);
-    const asked = { version, ...(e.takeBacks ? { takeBacks: e.takeBacks } : {}) };
+    const asked = { version, ...(e.briefVersion === undefined ? {} : { briefVersion: e.briefVersion }), ...(e.takeBacks ? { takeBacks: e.takeBacks } : {}) };
     const stored: StoredChoice = option ? { kind: "option", key: option.key, label: option.label, ...asked }
       : { kind: "words", length: choice.kind === "words" ? choice.text.trim().length : 0, digest: digest(choice.kind === "words" ? choice.text : ""), ...asked };
     const r = await queue.put({
-      deliveryId, kind: "answer", escalationId: id, ask: e.messageId ?? `t${e.askedAt}`, choice: JSON.stringify(stored),
+      deliveryId, kind: "answer", escalationId: id, ask: askingMessage(e), choice: JSON.stringify(stored),
       endpointId: a.endpoint.id, sessionId: a.session.id, requestId, queuedAt: this.#now(),
     }, line);
+    const nowAsk = this.#x.get(id);
+    if (!nowAsk || this.#version(nowAsk) !== version) {
+      if (r.ok) {
+        log.warn(`answer to ${id} was queued for an ask that was restated meanwhile; its delivery is withdrawn`);
+        void queue.cancel(r.row.deliveryId);
+      }
+      return { ok: false, problem: "changed", item: this.#view(id, a.endpoint.id) };
+    }
     if (!r.ok) {
       log.warn(`answer to ${id} not queued for the manager: ${r.problem}`);
       return { ok: false, problem: r.problem === "timeout" ? "busy" : r.problem, item: this.#view(id, a.endpoint.id) };
     }
-    const nowAsk = this.#x.get(id);
-    if (!nowAsk || nowAsk.messageId !== e.messageId || this.#version(nowAsk) !== version) {
-      log.warn(`answer to ${id} was queued for an ask that was restated meanwhile; its delivery is withdrawn`);
-      void queue.cancel(r.row.deliveryId);
-      return { ok: false, problem: "changed", item: this.#view(id, a.endpoint.id) };
-    }
     // The Decision as its row has it: a repeat in doubt keeps its first attempt's time and provenance.
     const expected = decisionOf(r.row);
-    const q = this.#x.queue(id, choice, { endpointId: endpointId(r.row.endpointId), sessionId: sessionId(r.row.sessionId) }, expected.at);
+    const q = this.#x.receiveQueued(id, expected);
     if (!q.ok) {                       // closed or asked again while it was queued: the next poll withdraws it
       log.warn(`answer to ${id} queued, but its ask no longer takes it (${q.error}); its delivery is withdrawn`);
       return { ok: false, problem: q.error, item: this.#view(id, a.endpoint.id) };
@@ -1313,10 +1388,12 @@ export class EscalationService {
     const other = await this.#otherAnswer(a, id, prefix, others);
     if (other) return { refused: other };
     this.poll();
+    const current = this.#x.get(id);
+    if (current && (answerKey(current.id, current, choice) !== k || this.#version(current) !== version)) {
+      return { refused: { ok: false, problem: "changed", item: this.#view(id, a.endpoint.id) } };
+    }
     const c = this.#x.check(id, choice, this.#now());
-    if (!c.ok) return { refused: { ok: false, problem: c.error, item: this.#view(id, a.endpoint.id) } };
-    if (answerKey(c.value.id, c.value, choice) !== k || this.#version(c.value) !== version) return { refused: { ok: false, problem: "changed", item: this.#view(id, a.endpoint.id) } };
-    return { e: c.value };
+    return c.ok ? { e: c.value } : { refused: { ok: false, problem: c.error, item: this.#view(id, a.endpoint.id) } };
   }
 
   // Another answer to the same ask (another choice, another request) that its node may have typed (E8 while an answer is

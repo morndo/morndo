@@ -411,7 +411,7 @@ it("keeps sealed bytes through forward, refuses incomplete replacement, prunes v
     expect((await post(files(), source, manager, "/" + id, "PUT")).status).toBe(201);
     expect((await cli(["withdraw", id, "--why", "Done"], manager)).code).toBe(0);
     expect(hub.store.pruneBriefPictures(NOW - 86400000)).toBe(0);
-    expect(hub.store.pruneBriefPictures(NOW)).toBe(4);
+    expect(hub.store.pruneBriefPictures(hub.store.brief(id)!.filedAt)).toBe(4);
   }
 });
 

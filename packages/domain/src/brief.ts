@@ -4,10 +4,17 @@
 // sees exactly what the hub refuses. Warnings never refuse; a brief with errors is not returned and carries only its
 // errors, so a refusal says what to fix and nothing else.
 // The terms (decision brief, version, lint, compact card) and the rules DB1 to DB10 and E14 are in docs/domain.md.
-import type { Asker, Ask } from "./escalation.ts";
+import type { Asker, Ask, DecidedChoice } from "./escalation.ts";
 import { escalationId } from "./escalation.ts";
 
 export const BRIEF_REF = /^ny-[A-Za-z0-9_-]{1,29}$/;
+
+export const isBriefId = (id: string): boolean => /^d-[1-9]\d*$/.test(id);
+
+export function briefAcceptsChoice(brief: FiledBrief<unknown>, choice: DecidedChoice): boolean {
+  if (isTaskBrief(brief)) return choice.kind === "words";
+  return choice.kind === "option" && brief.options.some(option => option.key === choice.key && option.label === choice.label);
+}
 
 export type Md = string;              // prose in the brief's markdown subset (DB7)
 
