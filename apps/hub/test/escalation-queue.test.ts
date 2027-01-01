@@ -1006,3 +1006,104 @@ it("takes a fresh tap when the delivered answer's original echo has left history
   svc = await start({ filed });
   expect(item(svc, "d-1")).toMatchObject({ status: "answered", decision: { via: "elsewhere", at: clock } });
 });
+
+it.each(["settled", "withdrawn", "withdrawn task"] as const)("reopens an answered %s brief only for a newer buttons question", async state => {
+  manager = [];
+  const filed: { service?: BriefService } = {};
+  let svc = await start({ filed });
+  const task = state === "withdrawn task";
+  const request = task ? { kind: "markdown" as const, text: `---
+kind: task
+topic: Sample cover pickup
+due: 2026-10-10
+minutes: 3
+ref: ny-7
+---
+# Confirm the sample pickup
+
+## Why only you
+You placed the order.
+
+## Steps
+1. Call the shop.
+
+## If you do nothing
+The shop gives the slot away.
+` } : queueBrief("ny-7");
+  expect(filed.service!.file(request, filedActor, false)).toMatchObject({ ok: "filed", id: "ny-7" });
+  clock += 10;
+  expect(await svc.answer(auth, "ny-7", task ? { kind: "words", text: "Called." } : { kind: "option", key: "b" }, "sample-first")).toMatchObject({ ok: true });
+  const answeredAt = clock;
+  const delivery = rig.fleet.deliveryCalls[0]!.id;
+  rig.fleet.moveDelivery(delivery, { state: "typed", typedAt: ++clock });
+  rig.fleet.moveDelivery(delivery, { state: "delivered", deliveredAt: ++clock });
+  await until(() => item(svc)?.decision?.delivery?.state === "delivered");
+  expect(state === "settled" ? filed.service!.settle(filedActor, "ny-7", null)
+    : filed.service!.withdraw(filedActor, "ny-7", "The sample was handled.")).toMatchObject({ ok: true });
+
+  if (!task) clock += 4 * 86_400_000;
+  svc.poll();
+  const answered = { status: "answered", decision: { at: answeredAt, briefVersion: 1 } };
+  expect.soft(item(svc)).toMatchObject(answered);
+
+  manager.push(buttons("sample-older-buttons", answeredAt - 1));
+  svc.poll();
+  expect.soft(item(svc)).toMatchObject(answered);
+
+  const fresh = { ...buttons("sample-new-buttons", ++clock), text: "The sample is ready now.\n\n[buttons ny-7] send=Send the sample | wait=Wait" };
+  manager.push(fresh);
+  svc.poll();
+  const open = { status: "open", answerable: null, decision: null, messageId: "sample-new-buttons" };
+  expect.soft(item(svc)).toMatchObject(open);
+
+  manager.pop();
+  reopenStore();
+  svc = await start({ filed });
+  expect.soft(item(svc)).toMatchObject(answered);
+  manager.push(fresh);
+  reopenStore();
+  svc = await start({ filed });
+  expect.soft(item(svc)).toMatchObject(open);
+  const verified = { ...auth, session: { ...auth.session, startedAt: clock, lastSeenAt: clock, verifiedAt: clock } };
+  expect(await svc.answer(verified, "ny-7", { kind: "option", key: "send" }, "sample-follow-up")).toMatchObject({ ok: true });
+});
+
+it("keeps a restated ref open when a typed answer echoes beside competing buttons", async () => {
+  const filed: { service?: BriefService } = {};
+  const svc = await start({ filed });
+  const brief = queueBrief("ny-7");
+  expect(filed.service!.file(brief, filedActor, false)).toMatchObject({ ok: "filed", id: "ny-7" });
+  expect(await svc.answer(auth, "ny-7", { kind: "option", key: "b" }, "sample-typed-choice")).toMatchObject({ ok: true });
+  const delivery = rig.fleet.deliveryCalls[0]!.id;
+  rig.fleet.moveDelivery(delivery, { state: "typed", typedAt: ++clock });
+  await until(() => item(svc)?.waiting === "typed");
+  clock++;
+  expect(filed.service!.restate("ny-7", brief, filedActor, false)).toMatchObject({ ok: "filed", version: 2 });
+  manager.push({ ...tap("sample-late-echo", ++clock), text: "[tap ny-7] b (Extend the triage script)" });
+  rig.fleet.moveDelivery(delivery, { state: "delivered", deliveredAt: clock });
+  await until(() => store.managerDelivery(delivery)?.state === "delivered");
+  svc.poll();
+  expect(item(svc)).toMatchObject({ status: "open", decision: null, briefVersion: 2 });
+  expect(filed.service!.show(filedActor, "ny-7")).toMatchObject({ ok: true, request: { answer: null } });
+});
+
+it.each(["pane tap", "queued answer", "tap after a queued answer"] as const)("files the restatement after a later %s in the same tick", async source => {
+  const filed: { service?: BriefService } = {};
+  const svc = await start({ filed });
+  expect(filed.service!.file(queueBrief(), filedActor, false).ok).toBe("filed");
+  clock += 1000;
+  if (source !== "pane tap") {
+    expect(await svc.answer(auth, "d-1", { kind: "option", key: "b" }, "sample-older-choice")).toMatchObject({ ok: true });
+    if (source === "tap after a queued answer") clock++;
+  }
+  if (source !== "queued answer") {
+    manager.push({ ...tap("sample-last-tap", clock), text: "[tap d-1] a (Keep manual triage)" });
+    if (source === "pane tap") svc.poll();
+  }
+  const last = clock;
+  expect(filed.service!.restate("d-1", queueBrief(), filedActor, false)).toMatchObject({ ok: "filed", version: 2 });
+  expect(store.brief("d-1")?.filedAt).toBe(last + 1);
+  expect(item(svc, "d-1")).toMatchObject({ status: "open", decision: null, askedAt: last + 1 });
+  const queued = rig.fleet.deliveryCalls[0];
+  if (queued) await until(() => store.managerDelivery(queued.id)?.state === "given_up");
+});
