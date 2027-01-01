@@ -38,7 +38,7 @@ export class OutsideStore {
       const keyHash = key === undefined ? null : seals.hmac(key, "outside-key");
       if (key !== undefined) {
         // A post letter remains eligible for retry for the full lifetime of its local history.
-        const keep = /^letter:(?:[\da-f]{16}|[\da-f]{48}):(?:[1-9]\d*|discard|notice)$/i.test(key) ? OUTSIDE_KEEP_MS : OUTSIDE_HISTORY_MS;
+        const keep = /^letter:(?:[\da-f]{16}|[\da-f]{48}):(?:[1-9]\d*|discard|notice|filing|external)$/i.test(key) ? OUTSIDE_KEEP_MS : OUTSIDE_HISTORY_MS;
         const first = db.prepare("SELECT * FROM outside_messages WHERE token_id = ? AND key_hash = ? AND at > ? ORDER BY at DESC, rowid DESC LIMIT 1")
           .get(token, keyHash, now - keep) as Stored | undefined;
         if (first) return this.#words(first)?.text === input.text

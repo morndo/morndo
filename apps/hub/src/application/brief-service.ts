@@ -19,6 +19,8 @@ export type Filing = ({ kind: "markdown"; text: string } | { kind: "json"; value
 const MAX_OPEN = 20;
 const WHY_CAP = 300;
 const EARLIER_ANSWER_MS = 180 * 86_400_000;
+const DAY = 86_400_000;
+const LETTER_TOPIC = /^Letter 1-(?:[\da-f]{16}|[\da-f]{48})$/i;
 const SAME_QUESTION = 0.6;
 // C0 controls and DEL, except tab and newline. Checked by code point so the pattern is not a control-character regex.
 const hasControl = (text: string) => {
@@ -146,16 +148,23 @@ export class BriefService {
     const who = filer(actor);
     if (!who) return { ok: false, problem: "not_allowed" };
     const { draft, problems } = body.kind === "markdown" ? parseBriefMarkdown(body.text, hubTimeZone(this.#store).zone) : { draft: body.value, problems: [] as BriefProblem[] };
-    const file = () => this.#accept(draft, problems, body.pictures, who, dry, null, again);
     const topic = (draft as { topic?: unknown } | null)?.topic;
-    if (dry || who.kind !== "manager" || typeof topic !== "string" || !/^Letter 1-(?:[\da-f]{16}|[\da-f]{48})$/i.test(topic)) return file();
-    // The post bridge's topic identifies one draft. Match the first version so a
-    // lost filing receipt can still be recovered after the decision is restated.
+    if (dry || who.kind !== "manager" || typeof topic !== "string" || !LETTER_TOPIC.test(topic)) {
+      return this.#accept(draft, problems, body.pictures, who, dry, null, again);
+    }
+    // The reserved topic identifies one draft. A retry finds the first filing
+    // even after a restatement. The hub's clock sets the first review deadline.
     return this.#store.transaction(() => {
-      const id = this.#store.firstLetterBrief(topic, who.name, this.#now() - 30 * 86_400_000);
-      const row = id ? this.#store.brief(id) : null;
-      return row ? { ok: "filed" as const, id: row.id, version: row.version, warnings: [] } : file();
+      const row = this.#store.firstLetterBrief(topic, who.name, this.#now() - 30 * DAY);
+      return row ? { ok: "filed" as const, id: row.id, version: 1, warnings: [] }
+        : this.#accept({ ...(draft as object), due: this.#now() + DAY }, problems, body.pictures, who, dry, null, again);
     }, "immediate");
+  }
+
+  firstLetterFiling(actor: BoardActor, topic: string): { id: string; due: number } | null {
+    const who = filer(actor);
+    return who?.kind === "manager" && LETTER_TOPIC.test(topic)
+      ? this.#store.firstLetterBrief(topic, who.name, this.#now() - 30 * DAY) : null;
   }
 
   restate(id: string, body: Filing, actor: BoardActor, dry: boolean): FileResult | { ok: false; problem: "unknown" | "not_allowed" | "not_open" } {

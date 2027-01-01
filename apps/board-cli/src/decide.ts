@@ -33,6 +33,7 @@ export const HELP = `morndo-decide: a decision brief for the principal.
   show <id> [--json] [--pictures <folder>]     the brief as filed, its status, and the answer once given
   list [--open] [--drafts] [--json]       your requests (the manager: --drafts adds the lanes' drafts)
   list --capabilities --json              decision protocol capabilities
+  list --letter-topic <topic> --json      first filing of a post bridge decision
   forward <id> [--again <id>]              manager: send a lane's draft to the principal
   decline <id> --why "…"                  manager: turn a lane's draft down
   withdraw <id> --why "…"                 the question went away
@@ -361,6 +362,13 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
           const { status, data } = await call("GET", "/api/agent/decisions?capabilities=1");
           if (status !== 200) refused(data);
           io.out(JSON.stringify({ postBridgeDecisionVersion: data.postBridgeDecisionVersion ?? null }));
+          return 0;
+        }
+        const topic = text("letter-topic");
+        if (topic !== undefined) {
+          const { status, data } = await call("GET", "/api/agent/decisions?" + new URLSearchParams({ letter_topic: topic }));
+          if (status !== 200) refused(data);
+          io.out(JSON.stringify(data));
           return 0;
         }
         const q = `${flags.open === true ? "open=1" : ""}${flags.open === true && flags.drafts === true ? "&" : ""}${flags.drafts === true ? "drafts=1" : ""}`;
