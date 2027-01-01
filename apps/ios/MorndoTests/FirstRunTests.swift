@@ -253,9 +253,9 @@ import Testing
         let view = try #require(model.view)
         #expect(view.options == [])
         #expect(view.approveLabel.isEmpty)
-        let bar = PhoneAnswerBar(model: model, view: view, refreshBrief: {})
-        #expect(bar.sentence == "This one needs an answer in your own words. Answer it on your Mac.")
-        #expect(bar.offeredLabels.isEmpty)
+        let choices = PhoneChoices(model: model)
+        #expect(choices.writesOnly)
+        #expect(choices.openTitle == "Write an answer")
     }
 
     @Test func decisionMetadataReplacesTheHubsFallbackLead() async throws {
@@ -644,7 +644,7 @@ import Testing
     }
 }
 
-private actor TestHub: Hub {
+actor TestHub: Hub {
     nonisolated let actionKeys = ActionKeys()
     nonisolated var clockOffset: TimeInterval? { nil }
     private(set) var exchanges = 0
@@ -680,6 +680,7 @@ private actor TestHub: Hub {
     private var approveLabel = "Ship the sample"
     private let holdFirstChoice: Bool
     private(set) var chosenOption: String?
+    private(set) var writtenText: String?
 
     init(holdFirstChoice: Bool = true) {
         self.holdFirstChoice = holdFirstChoice
@@ -688,6 +689,11 @@ private actor TestHub: Hub {
     func changeApproveLabel(to label: String) {
         approveLabel = label
         options = #"[{"key":"ship","label":"\#(label)","recommended":true}]"#
+    }
+    func offer(options: String) { self.options = options }
+    func allowSend() {
+        sendError = nil
+        detailError = nil
     }
     func setUsageAvailable(_ available: Bool) { usageAvailable = available }
     func setBriefAvailable(_ available: Bool) { briefAvailable = available }
@@ -812,6 +818,11 @@ private actor TestHub: Hub {
                 if loseDetailOnUndo { detailError = .unreachable("offline") }
                 throw undoError
             }
+        case .decisionChange(let change):
+            commands.append("decision.change")
+            if let sendError { throw sendError }
+            writtenText = change.text
+            answered = true
         default:
             Issue.record("Unexpected command")
         }

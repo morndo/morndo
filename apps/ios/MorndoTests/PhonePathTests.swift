@@ -1,0 +1,337 @@
+import Foundation
+import SwiftUI
+import Testing
+import UIKit
+@testable import Morndo
+
+/// The question path: one question at a time, with a list beside it.
+@MainActor struct PhonePathTests {
+    // MARK: Order and place
+
+    @Test(arguments: [0, 1, 3, 10])
+    func theBriefOpensOnTheMostUrgentQuestionOrOnDone(count: Int) {
+        var rows = (0..<count).map { row("q\($0)") }
+        if count > 1 { rows[1].dueAt = "2026-12-30T09:00:00Z" }
+        var path = PhonePath()
+        path.update(rows)
+        #expect(path.count == count)
+        switch count {
+        case 0: #expect(path.page == .done)
+        case 1: #expect(path.page == .question("q0"))
+        default:
+            #expect(path.page == .question("q1"))
+            #expect(path.position == 1)
+        }
+        #expect(path.segmented == (count <= 8))
+    }
+
+    @Test func dueTimeComesFirstUndatedLastThenTheHubsOrder() {
+        var undated = row("undated")
+        undated.dueAt = "1970-01-01T00:00:00Z"
+        var path = PhonePath()
+        path.update([undated, row("later", due: "2026-12-31T09:00:00Z"), row("first", due: "2026-12-30T15:00:00Z"),
+                     row("tied", due: "2026-12-30T16:00:00+01:00")])
+        #expect(path.order == ["first", "tied", "later", "undated"])
+    }
+
+    @Test func aQuestionThePersonCannotDecideStaysOffThePath() {
+        var other = row("theirs", due: "2026-12-30T08:00:00Z")
+        other.canDecide = false
+        var closed = row("closed")
+        closed.state = .expired
+        var path = PhonePath()
+        path.update([other, closed, row("mine")])
+        #expect(path.order == ["mine"])
+        #expect(path.page == .question("mine"))
+    }
+
+    @Test func positionsStayWhenQuestionsComeAndGo() {
+        let a = row("a", due: "2026-12-30T10:00:00Z")
+        let b = row("b", due: "2026-12-30T11:00:00Z")
+        let c = row("c", due: "2026-12-30T12:00:00Z")
+        var path = PhonePath()
+        path.update([a, b, c])
+        path.later()
+        #expect(path.page == .question("b"))
+
+        // A more urgent question joins at the end.
+        path.update([row("urgent", due: "2026-12-30T08:00:00Z"), a, b, c])
+        #expect(path.order == ["a", "b", "c", "urgent"])
+        #expect(path.page == .question("b"))
+
+        // One answered elsewhere leaves without moving the page.
+        path.update([row("urgent"), b, c])
+        #expect(path.order == ["b", "c", "urgent"])
+        #expect(path.page == .question("b"))
+
+        // Even the one under the finger stays until the person moves on.
+        path.update([row("urgent"), c])
+        #expect(path.page == .question("b"))
+        path.later()
+        #expect(path.page == .question("c"))
+        #expect(path.order == ["c", "urgent"])
+    }
+
+    @Test func laterSwipeAndTheListKeepThePlace() {
+        var path = PhonePath()
+        path.update(["a", "b", "c"].map { row($0) })
+        path.later()
+        #expect(path.page == .question("b"))
+        #expect(path.position == 2)
+        #expect(path.lit == [false, true, false])
+        path.previous()
+        #expect(path.page == .question("a"))
+        path.previous()
+        #expect(path.page == .question("c"))
+        path.later()
+        #expect(path.page == .question("a"))
+        path.later()
+        path.openList()
+        #expect(path.page == .list)
+        path.closeList()
+        #expect(path.page == .question("b"))
+
+        var one = PhonePath()
+        one.update([row("only")])
+        one.later()
+        #expect(one.page == .list)
+    }
+
+    @Test func aSwipeNeedsAClearSidewaysMove() {
+        #expect(PhoneSwipe(CGSize(width: -80, height: 10)) == .later)
+        #expect(PhoneSwipe(CGSize(width: 80, height: -10)) == .back)
+        #expect(PhoneSwipe(CGSize(width: -50, height: 0)) == nil)
+        #expect(PhoneSwipe(CGSize(width: -90, height: 55)) == nil)
+    }
+
+    @Test func anAnsweredQuestionKeepsItsSegmentAndAdvancesToTheNext() {
+        var path = PhonePath()
+        path.update(["a", "b"].map { row($0) })
+        path.answered("a")
+        path.update([row("b")])
+        #expect(path.page == .question("a"))
+        #expect(path.count == 2)
+        path.advance()
+        #expect(path.page == .question("b"))
+        #expect(path.lit == [true, true])
+        path.answered("b")
+        path.advance()
+        #expect(path.page == .done)
+        path.reopen("a")
+        #expect(path.page == .question("a"))
+        #expect(path.lit == [true, true])
+    }
+
+    @Test func theSameQuestionKeepsTheSamePainting() {
+        var path = PhonePath()
+        path.update(["a", "b", "c"].map { row($0) })
+        #expect(path.painting("a", briefIndex: 13) == 13)
+        #expect(path.painting("b", briefIndex: 13) == 14)
+        #expect(path.painting("c", briefIndex: 13) == 1)
+        path.update([row("c"), row("d")])
+        path.later()
+        #expect(path.painting("c", briefIndex: 13) == 1)
+        #expect(path.painting("d", briefIndex: 13) == 2)
+        // A brief without artwork starts on the seaport.
+        #expect(path.painting("a", briefIndex: 0) == 9)
+    }
+
+    // MARK: Answers
+
+    @Test func theConfirmationAppearsOnlyAfterTheHubAccepted() async throws {
+        let hub = TestHub()
+        let app = await opened(hub)
+        defer { app.pause() }
+        let answer = Task { await app.answer("sample", .option("ship"), shownLabel: "Ship the sample") }
+        await hub.waitForCommand()
+        #expect(app.saved == nil)
+        await hub.releaseCommand()
+        #expect(await answer.value == nil)
+        #expect(app.saved?.words == "Ship the sample")
+        #expect(app.saved?.topic == "Workshop")
+        #expect(app.questions.page == .question("sample"))
+        #expect(app.answers.map(\.words) == ["Ship the sample"])
+
+        #expect(await app.takeBack("sample") == nil)
+        #expect(app.saved == nil)
+        #expect(app.questions.page == .question("sample"))
+        #expect(app.answers.isEmpty)
+        #expect(await hub.commands == ["decision.choose", "decision.undo"])
+    }
+
+    @Test func anUnclearResultNeverClaimsSuccess() async {
+        let hub = TestHub(holdFirstChoice: false)
+        let app = await opened(hub)
+        defer { app.pause() }
+        await hub.failSend(.unreachable("offline"))
+        #expect(await app.answer("sample", .option("ship"), shownLabel: "Ship the sample") != nil)
+        #expect(app.saved == nil)
+        #expect(app.answers.isEmpty)
+    }
+
+    @Test func aChangedAnswerSendsNothing() async {
+        let hub = TestHub(holdFirstChoice: false)
+        let app = await opened(hub)
+        defer { app.pause() }
+        await hub.changeApproveLabel(to: "Wait")
+        #expect(await app.answer("sample", .option("ship"), shownLabel: "Ship the sample") != nil)
+        #expect(await hub.commands.isEmpty)
+        #expect(app.saved == nil)
+    }
+
+    @Test func finishingTheConfirmationMovesOn() async {
+        let hub = TestHub(holdFirstChoice: false)
+        let app = await opened(hub)
+        defer { app.pause() }
+        #expect(await app.answer("sample", .option("ship"), shownLabel: "Ship the sample") == nil)
+        app.finishSaved()
+        #expect(app.saved == nil)
+        #expect(app.questions.page == .done)
+        // The sitting's answers survive a visit to another tab.
+        #expect(app.answers.map(\.id) == ["sample"])
+    }
+
+    @Test func theClockStopsForVoiceOverTouchAndReduceMotion() {
+        #expect(PhoneSavedClock.seconds == 3.2)
+        var clock = PhoneSavedClock(voiceOver: false, reduceMotion: false)
+        #expect(clock.runs)
+        clock.stop()
+        #expect(!clock.runs)
+        #expect(!PhoneSavedClock(voiceOver: true, reduceMotion: false).runs)
+        #expect(!PhoneSavedClock(voiceOver: false, reduceMotion: true).runs)
+    }
+
+    // MARK: Choices and own words
+
+    @Test func choicesKeepTheHubsOrderWithNothingSelected() async {
+        let hub = TestHub()
+        await hub.offer(options: #"[{"key":"b","label":"Bind","recommended":false},"#
+            + #"{"key":"a","label":"Fold","detail":"By hand.","recommended":true}]"#)
+        let model = await loaded(hub)
+        let choices = PhoneChoices(model: model)
+        #expect(choices.rows.map(\.label) == ["Bind", "Fold", model.changeLabel])
+        #expect(choices.rows.map(\.choice) == [.option("b"), .option("a"), .words])
+        #expect(choices.rows.map(\.suggested) == [false, true, false])
+        #expect(choices.rows[1].detail == "By hand.")
+        #expect(!choices.writesOnly)
+        #expect(choices.openTitle == "Choose an answer")
+        #expect(choices.commitTitle(nil) == "Select an answer")
+        #expect(choices.commitTitle(.option("a")) == "Fold")
+    }
+
+    @Test func approveAndDeclineStayTheirOwnRows() async {
+        let hub = TestHub()
+        await hub.offer(options: "[]")
+        let model = await loaded(hub)
+        let choices = PhoneChoices(model: model)
+        #expect(choices.rows.map(\.choice) == [.approve, .decline, .words])
+        #expect(choices.rows.map(\.label) == ["Ship the sample", "Decline", model.changeLabel])
+    }
+
+    @Test func aQuestionWithOnlyOwnWordsOpensTheField() async {
+        let hub = TestHub()
+        await hub.requireWrittenAnswer()
+        let choices = PhoneChoices(model: await loaded(hub))
+        #expect(choices.writesOnly)
+        #expect(choices.openTitle == "Write an answer")
+    }
+
+    @Test func ownWordsGoAsTheMacSendsThemAndSurviveUntilAccepted() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = PhoneDraftFile(origin: "https://fold.example", root: root)
+        let hub = TestHub(holdFirstChoice: false)
+        await hub.requireWrittenAnswer()
+        let app = await opened(hub, draftFile: file)
+        defer { app.pause() }
+
+        app.write("   ", for: "sample")
+        #expect(await app.answer("sample", .words, shownLabel: "") != nil)
+        #expect(await hub.commands.isEmpty)
+
+        app.write("  Cover the blue labels \n", for: "sample")
+        #expect(PhoneWorkspace(hub: hub, draftFile: file).words(for: "sample") == "  Cover the blue labels \n")
+
+        await hub.failSend(.unreachable("offline"))
+        #expect(await app.answer("sample", .words, shownLabel: "") != nil)
+        #expect(app.words(for: "sample") == "  Cover the blue labels \n")
+        #expect(PhoneWorkspace(hub: hub, draftFile: file).words(for: "sample") == "  Cover the blue labels \n")
+
+        await hub.allowSend()
+        #expect(await app.answer("sample", .words, shownLabel: "") == nil)
+        #expect(await hub.writtenText == "Cover the blue labels")
+        #expect(app.saved?.words == "Cover the blue labels")
+        #expect(app.words(for: "sample").isEmpty)
+        #expect(PhoneWorkspace(hub: hub, draftFile: file).words(for: "sample").isEmpty)
+    }
+
+    // MARK: Done and looks
+
+    @Test func doneShowsOnlyWhatTheHubSent() throws {
+        let zone = try #require(TimeZone(identifier: "Europe/Berlin"))
+        var brief = try JSONDecoder().decode(Cockpit.BriefView.self, from: PhoneHubFixtures.brief(0))
+        let empty = PhoneDonePage(brief: brief, answers: [], zone: zone)
+        #expect(empty.answers.isEmpty)
+        #expect(empty.overnight.isEmpty)
+        #expect(empty.nextBrief == nil)
+
+        brief.nextBriefAt = "2026-12-31T07:15:00+01:00"
+        brief.overnight = [.init(id: "night", at: "2026-12-30T00:30:00Z", laneId: nil, outcome: nil, rule: nil,
+                                 text: "Filed the draft.", topicId: nil, topicName: "Books", undoUntilAt: nil,
+                                 undoable: false, undone: false)]
+        let full = PhoneDonePage(brief: brief, answers: [], zone: zone)
+        #expect(full.overnight.map(\.text) == ["Filed the draft."])
+        #expect(full.nextBrief == "Thursday \u{B7} 07:15")
+    }
+
+    @Test func wordsOverThePaintingStayReadableOnWhiteArt() {
+        typealias Ink = Tokens.Color
+        let cover = PhoneScrim.underWords
+        let blend = RGBA(red: Ink.bg.red * cover + 255 * (1 - cover),
+                         green: Ink.bg.green * cover + 255 * (1 - cover),
+                         blue: Ink.bg.blue * cover + 255 * (1 - cover), alpha: 1)
+        for color in [Ink.textHi, Ink.text, Ink.text2, Ink.sun] {
+            #expect(PhoneContrast.ratio(color, blend) >= 4.5)
+        }
+    }
+
+    @Test func aLongAnswerStopsAtThreeLines() {
+        func height(_ words: String) -> CGFloat {
+            UIHostingController(rootView: PhoneSavedWords(words: words).dynamicTypeSize(.large))
+                .sizeThatFits(in: CGSize(width: 386, height: 3000)).height
+        }
+        let long = String(repeating: "Show the price after the mobile page is checked. ", count: 12)
+        #expect(height(long) == height(long + long))
+        #expect(height(long) > height("Yes") * 2)
+        #expect(height(long) < height("Yes") * 3.5)
+    }
+
+    @Test func aLongTitleIsNeverCut() {
+        func height(_ words: String) -> CGFloat {
+            UIHostingController(rootView: PhoneCoverTitle(title: words).dynamicTypeSize(.large))
+                .sizeThatFits(in: CGSize(width: 386, height: 3000)).height
+        }
+        let long = String(repeating: "Show the price before sign-up ", count: 10)
+        #expect(height(long + long) > height(long) * 1.7)
+    }
+
+    // MARK: Fixtures
+
+    private func row(_ id: String, due: String = "2026-12-30T18:00:00Z") -> Cockpit.BriefDecision {
+        .init(id: .init(id), canDecide: true, context: "Ready.", doneNote: "", dueAt: .init(due), laneId: nil,
+              minutes: 2, proposer: nil, rule: nil, state: .open, title: id, topicId: "workshop",
+              topicName: "Workshop", whyYours: "")
+    }
+
+    private func loaded(_ hub: TestHub) async -> DecisionModel {
+        let model = DecisionModel(hub: hub, id: "sample")
+        await model.load()
+        return model
+    }
+
+    private func opened(_ hub: TestHub, draftFile: PhoneDraftFile? = nil) async -> PhoneWorkspace {
+        let app = PhoneWorkspace(hub: hub, draftFile: draftFile)
+        await app.sceneChanged(.active)
+        return app
+    }
+}

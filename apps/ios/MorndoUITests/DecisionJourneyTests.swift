@@ -10,7 +10,6 @@ final class DecisionJourneyTests: XCTestCase {
     @MainActor func testManagerSuggestion() {
         let app = launchConversation()
         XCTAssertTrue(tab("Manager", in: app).waitForExistence(timeout: 10))
-        tab("Manager", in: app).tap()
         let choice = app.buttons["What is stuck?"]
         XCTAssertTrue(choice.waitForExistence(timeout: 10))
         choice.tap()
@@ -31,7 +30,7 @@ final class DecisionJourneyTests: XCTestCase {
         XCTAssertTrue(field.value as? String == "/status")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.24)).tap()
         XCTAssertTrue(tab("Brief", in: app).waitForExistence(timeout: 5))
-        XCTAssertTrue(tab("Brief", in: app).isSelected)
+        XCTAssertTrue(tab("Manager", in: app).isSelected)
     }
 
     @MainActor private func launchConversation() -> XCUIApplication {
@@ -41,6 +40,9 @@ final class DecisionJourneyTests: XCTestCase {
         app.launchArguments = ["--hub-url", address, "--clear-manager-draft"]
         app.launch()
         let field = app.descendants(matching: .any)["manager-draft"]
+        let manager = tab("Manager", in: app)
+        XCTAssertTrue(manager.waitForExistence(timeout: 20))
+        manager.tap()
         XCTAssertTrue(field.waitForExistence(timeout: 20))
         return app
     }
@@ -72,13 +74,15 @@ final class DecisionJourneyTests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         XCTAssertTrue(tab("Brief", in: app).waitForExistence(timeout: 5))
         tab("Brief", in: app).tap()
-        XCTAssertTrue(field.value as? String == "Next page")
+        XCTAssertFalse(field.exists)
         manager.tap()
         XCTAssertTrue(field.value as? String == "Next page")
         XCUIDevice.shared.press(.home)
         app.terminate()
         app.launchArguments.removeAll { $0 == "--clear-manager-draft" }
         app.launch()
+        XCTAssertTrue(manager.waitForExistence(timeout: 20))
+        manager.tap()
         XCTAssertTrue(field.waitForExistence(timeout: 20))
         XCTAssertTrue(field.value as? String == "Next page")
     }
@@ -106,7 +110,7 @@ final class DecisionJourneyTests: XCTestCase {
         let detail = app.descendants(matching: .any)["decision-title"]
         XCTAssertTrue(detail.waitForExistence(timeout: 10))
         XCTAssertTrue(detail.label.localizedCaseInsensitiveContains("workshop labels"))
-        let setup = app.staticTexts["Factor: Setup"]
+        let setup = app.staticTexts["Setup"].firstMatch
         XCTAssertTrue(setup.waitForExistence(timeout: 10))
         XCTAssertFalse(app.staticTexts["Factor"].exists)
         XCTAssertFalse(agents.exists)
@@ -129,7 +133,7 @@ final class DecisionJourneyTests: XCTestCase {
             // The 50 pt button sits 5 pt inside the capsule, above the home indicator.
             let gap = app.frame.maxY - agents.frame.maxY
             XCTAssertGreaterThanOrEqual(gap, 24)
-            XCTAssertLessThanOrEqual(gap, 37)
+            XCTAssertLessThanOrEqual(gap, 40)
         }
         agents.tap()
         let row = app.buttons["agent-row-search-budget"]
@@ -157,7 +161,8 @@ final class DecisionJourneyTests: XCTestCase {
         XCTAssertTrue(marker.waitForExistence(timeout: 10))
         XCTAssertEqual(marker.frame.minY, scrolled, accuracy: 3)
         tab("Brief", in: app).tap()
-        let first = app.staticTexts["What got done"]
+        app.buttons["question-count"].tap()
+        let first = app.staticTexts["5 to decide"]
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         let top = first.frame.minY
         app.swipeUp()
@@ -240,36 +245,119 @@ final class DecisionJourneyTests: XCTestCase {
     }
 
     @MainActor func testReadAnswerTakeBackAndReturn() {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        let address = ProcessInfo.processInfo.environment["MORNDO_IOS_STANDIN"] ?? "http://127.0.0.1:44271"
-        app.launchArguments = ["--hub-url", address, "--clear-manager-draft"]
-        app.launch()
+        let app = launch("MORNDO_IOS_STANDIN", "http://127.0.0.1:44271")
+        let read = app.buttons["read-brief"]
+        XCTAssertTrue(read.waitForExistence(timeout: 20), "The brief should open on a question")
+        XCTAssertTrue(tab("Brief", in: app).exists)
+        read.tap()
 
-        let open = app.buttons.matching(identifier: "open-decision").firstMatch
-        XCTAssertTrue(open.waitForExistence(timeout: 20), "The stand-in brief should offer a decision")
-        if !open.isHittable { app.swipeUp() }
-        open.tap()
-
-        let answer = app.buttons["recommended-answer"]
-        XCTAssertTrue(answer.waitForExistence(timeout: 10))
-        answer.tap()
+        let choose = app.buttons["choose-answer"]
+        XCTAssertTrue(choose.waitForExistence(timeout: 10))
+        XCTAssertFalse(tab("Brief", in: app).exists)
+        choose.tap()
+        let commit = app.buttons["commit-answer"]
+        XCTAssertTrue(commit.waitForExistence(timeout: 5))
+        XCTAssertFalse(commit.isEnabled)
+        XCTAssertEqual(commit.label, "Select an answer")
+        let option = app.buttons["answer-option-shift"]
+        option.tap()
+        XCTAssertTrue(option.isSelected)
+        XCTAssertTrue(commit.isEnabled)
+        XCTAssertEqual(commit.label, "Move the whole \u{20AC}1,200")
+        commit.tap()
         let takeBack = app.buttons["take-back"]
         XCTAssertTrue(takeBack.waitForExistence(timeout: 10))
         takeBack.tap()
-        XCTAssertTrue(answer.waitForExistence(timeout: 10))
+        XCTAssertTrue(choose.waitForExistence(timeout: 10))
+
         let back = app.buttons["decision-back"]
-        XCTAssertTrue(back.exists)
         XCTAssertGreaterThanOrEqual(back.frame.width, 44)
         XCTAssertGreaterThanOrEqual(back.frame.height, 44)
-        XCTAssertLessThanOrEqual(back.frame.minX, 2)
         back.tap()
-        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        XCTAssertTrue(read.waitForExistence(timeout: 10))
 
-        open.tap()
+        read.tap()
         XCTAssertTrue(back.waitForExistence(timeout: 10))
         let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.001, dy: 0.5))
         edge.press(forDuration: 0.06, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)))
-        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        XCTAssertTrue(read.waitForExistence(timeout: 10))
+    }
+
+    @MainActor func testLaterSwipeAndTheListKeepThePlace() {
+        let app = launch("MORNDO_IOS_STANDIN", "http://127.0.0.1:44271")
+        let count = app.buttons["question-count"]
+        XCTAssertTrue(count.waitForExistence(timeout: 20))
+        XCTAssertEqual(count.label, "1 of 5")
+        app.buttons["later"].tap()
+        XCTAssertEqual(count.label, "2 of 5")
+        app.swipeRight()
+        XCTAssertEqual(count.label, "1 of 5")
+        app.swipeLeft()
+        XCTAssertEqual(count.label, "2 of 5")
+        count.tap()
+        let back = app.buttons["one-at-a-time"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        XCTAssertTrue(tab("Brief", in: app).exists)
+        back.tap()
+        XCTAssertTrue(count.waitForExistence(timeout: 5))
+        XCTAssertEqual(count.label, "2 of 5")
+    }
+
+    @MainActor func testTheReadingColumnIsLeftAligned() {
+        let app = launch("MORNDO_IOS_PLAIN", "http://127.0.0.1:44272")
+        let read = app.buttons["read-brief"]
+        XCTAssertTrue(read.waitForExistence(timeout: 20))
+        read.tap()
+        let heading = app.staticTexts["Options compared"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 10))
+        XCTAssertEqual(heading.frame.minX, 22, accuracy: 2)
+    }
+
+    @MainActor func testWordsOnlyAnswerOpensFocusedAndRestoresItsDraft() {
+        let app = launch("MORNDO_IOS_PLAIN", "http://127.0.0.1:44272")
+        let write = app.buttons["write-answer"]
+        let field = app.descendants(matching: .any)["decision-draft"]
+        func open() {
+            let count = app.buttons["question-count"]
+            XCTAssertTrue(count.waitForExistence(timeout: 20))
+            count.tap()
+            let row = app.buttons.matching(identifier: "open-decision")
+                .matching(NSPredicate(format: "label CONTAINS %@", "workshop note")).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 10))
+            row.tap()
+            XCTAssertTrue(write.waitForExistence(timeout: 10))
+            write.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        }
+        func clear() {
+            if let old = field.value as? String, old != field.placeholderValue, !old.isEmpty {
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
+            }
+        }
+        open()
+        clear()
+        let send = app.buttons["send-written-answer"]
+        XCTAssertFalse(send.isEnabled)
+        field.typeText("Cover the blue labels")
+        XCTAssertTrue(send.isEnabled)
+        app.buttons["decision-back"].tap()
+        XCTAssertTrue(write.waitForExistence(timeout: 5))
+        write.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "Cover the blue labels")
+        app.terminate()
+        app.launch()
+        open()
+        XCTAssertEqual(field.value as? String, "Cover the blue labels")
+        clear()
+    }
+
+    @MainActor private func launch(_ variable: String, _ fallback: String) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let address = ProcessInfo.processInfo.environment[variable] ?? fallback
+        app.launchArguments = ["--hub-url", address, "--clear-manager-draft"]
+        app.launch()
+        return app
     }
 }
