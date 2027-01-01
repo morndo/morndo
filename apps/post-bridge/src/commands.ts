@@ -3,6 +3,14 @@ import { constants, lstatSync, openSync, fstatSync, readFileSync, closeSync } fr
 import { isAbsolute, dirname, join, resolve } from "node:path";
 
 export class Failure extends Error {}
+export class CommandFailure extends Failure {
+  readonly code: number | null;
+
+  constructor(label: string, code: number | null, reason: string | null) {
+    super(`${label} ${reason ?? "exit " + code}`);
+    this.code = code;
+  }
+}
 
 export function present(path: string): boolean {
   try { lstatSync(path); return true; }
@@ -115,7 +123,7 @@ export function commands(config: Settings) {
         clearTimeout(timer);
         clearInterval(watch);
         if (reason === "stop") reject(new Stop());
-        else if (reason || code !== 0) reject(new Failure(`${label} ${reason ?? (code === null ? signal : "exit " + code)}`));
+        else if (reason || code !== 0) reject(new CommandFailure(label, reason ? null : code, reason ?? signal));
         else resolve(Buffer.concat(stdout).toString("utf8"));
       });
       child.stdin.end(input);

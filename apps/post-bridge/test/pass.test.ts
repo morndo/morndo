@@ -21,14 +21,15 @@ const day = 86_400_000;
 const now = Date.now();
 const garden = "a".repeat(16);
 const pond = "b".repeat(16);
-type Letter = ReturnType<typeof letter>;
+type Letter = Omit<ReturnType<typeof letter>, "line"> & { line: string | null };
 function letter(id: string, text: string, state = "draft", about = "Seed beds") {
   const direction = ["new", "read"].includes(state) ? "incoming" : "outgoing";
   const from = direction === "incoming" ? "larch@fern" : "reed@cove";
   const to = direction === "incoming" ? "reed@cove" : "larch@fern";
   const reply_to = null;
-  const digest = direction === "incoming" ? null : createHash("sha256").update(JSON.stringify([to, about, reply_to, text])).digest("hex");
-  return { id, from, to, about, reply_to, text, time: Math.floor(now / 1000), direction, state, interrupted: false, digest };
+  const line = realPair?.theirLine ?? "larch@fern#" + "2".repeat(26);
+  const digest = direction === "incoming" ? null : createHash("sha256").update(JSON.stringify([line, about, reply_to, text])).digest("hex");
+  return { id, from, to, about, reply_to, text, line, thread: id, time: Math.floor(now / 1000), direction, state, interrupted: false, digest };
 }
 
 let hub: InProcessHub;
@@ -145,14 +146,13 @@ async function action(id: string, type: string, given: object = {}) {
   expect(r.status, JSON.stringify(r.body)).toBe(200);
 }
 
-it.each([2000, 2001])("delivers %i characters, then marks read, and retries with the same keys", async size => {
+it.each([2000, 2001])("opens a letter of %i characters and hands over each part once", async size => {
   const firstLine = "Fern fronds ".repeat(20).trimEnd();
   const secondLine = "m".repeat(2000 - firstLine.length);
   const content = (firstLine + "\n" + secondLine).slice(0, size);
   save({ letters: [letter(garden, content, "new")] });
-  postWrapper('if (process.argv[2] === "read") { process.kill(process.ppid, "SIGKILL"); process.exit(74); }');
-  expect(await pass()).toMatchObject({ signal: "SIGKILL" });
-  expect(load().letters[0]?.state).toBe("new");
+  await good();
+  expect(load().letters[0]?.state).toBe("read");
   const delivered = await messages();
   expect(delivered).toHaveLength(size === 2000 ? 1 : 2);
   expect(delivered.every(m => {
@@ -164,12 +164,8 @@ it.each([2000, 2001])("delivers %i characters, then marks read, and retries with
     expect.objectContaining({ text: "Part 1 of 2\n" + firstLine }),
     expect.objectContaining({ text: "Part 2 of 2\n" + secondLine }),
   ]));
-  if (size === 2001) clock += 8 * day;
-  postWrapper();
   await good();
-  expect(load().letters[0]?.state).toBe("read");
-  if (size === 2000) expect(await messages()).toEqual(delivered);
-  else expect(hub.store.db.prepare("SELECT count(*) AS n FROM outside_messages").get()).toEqual({ n: 2 });
+  expect(await messages()).toEqual(delivered);
 });
 
 it("recovers a decision created before its id reached the bridge", async () => {
@@ -398,19 +394,24 @@ it.each([0, 1, 2])("recovers an opened letter after a crash at door part %i", as
   expect(load().letters[0]?.state).toBe("read");
   expect(await messages()).toHaveLength(accepted);
   wrapper("board", board);
+  if (accepted === 1) clock += 8 * day;
+  const firstReceipts = await messages();
   await good();
-  expect(await messages()).toEqual(expect.arrayContaining([
+  if (accepted === 1) {
+    expect(firstReceipts).toHaveLength(0);
+    expect(hub.store.db.prepare("SELECT count(*) AS n FROM outside_messages").get()).toEqual({ n: 2 });
+  } else expect(await messages()).toEqual(expect.arrayContaining([
     expect.objectContaining({ text: "Part 1 of 2\n" + firstLine }),
     expect.objectContaining({ text: "Part 2 of 2\n" + secondLine }),
   ]));
   wrapper("board", board, 'if (process.argv[2] === "tell") process.exit(74);');
   await good();
-  expect(await messages()).toHaveLength(2);
+  expect(await messages()).toHaveLength(accepted === 1 ? 1 : 2);
 });
 
 it("recovers a letter opened by hand and distinguishes a second sender with the same id", async () => {
   const one = letter(garden, "The first shed is open.", "read");
-  const two = { ...letter(garden, "The second shed is open.", "new"), from: "rush@mere" };
+  const two = { ...letter(garden, "The second shed is open.", "new"), from: "rush@mere", line: null };
   save({ letters: [one, two] });
   await good();
   expect(await messages()).toEqual(expect.arrayContaining([
@@ -422,13 +423,30 @@ it("recovers a letter opened by hand and distinguishes a second sender with the 
   expect(await messages()).toHaveLength(2);
 });
 
+it("files distinct decision topics when a different local sender uses the same id", async () => {
+  save({ letters: [letter(garden, "The first draft.")] });
+  await good();
+  const [first] = await requests();
+  save({ letters: [{ ...letter(garden, "The second draft."), from: "elm@dell" }] });
+  await good();
+  const rows = await requests() as { id: string; topic?: string }[];
+  expect(rows).toHaveLength(2);
+  expect(new Set(rows.map(row => row.topic)).size).toBe(2);
+  expect((await show(first!.id)).status).toBe("settled");
+});
+
 it("shows the full receiver line and discards when only that line changes", async () => {
   const draft = letter(garden, "Set four pots here.");
   save({ letters: [draft] });
   await good();
   const [request] = await requests();
-  const line = draft.to + "#" + "2".repeat(26);
+  const line = draft.line;
   expect((await show(request!.id)).brief.blocks[0]?.text).toContain(line);
+  const ask = hub.escalations.board().items.find(item => item.id === request!.id)!;
+  const detail = await readCockpit(hub, "/api/cockpit/decisions/" + decisionIdOf(ask), ownerCookie);
+  expect(detail.body).toMatchObject({
+    blocks: expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining(line) })]),
+  });
   await action(request!.id, "decision.choose", { option: "A" });
   const current = load();
   Object.assign(current.letters[0]!, { line: draft.to + "#" + "3".repeat(26) });
@@ -440,10 +458,14 @@ it("shows the full receiver line and discards when only that line changes", asyn
 
 it.each([[67, "The letter home or mailbox refused an operation."], [75, "The letter home or mailbox reached a limit."], [77, "The letter home or mailbox reached a limit."]])(
   "reports post exit %i once while it persists", async (code, sentence) => {
+    save({ letters: [letter(garden, "Unopened sample.", "new")] });
     postWrapper(`if (process.argv[2] === "list") { process.stderr.write("Sample private words"); process.exit(${code}); }`);
     await good();
     await good();
     expect(await messages()).toEqual([expect.objectContaining({ text: sentence })]);
+    const page = await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie);
+    expect(page.body).toMatchObject({ html: expect.stringContaining("[Unopened letter, 16 bytes]") });
+    expect((page.body as { html: string }).html).not.toContain("Unopened sample.");
   },
 );
 

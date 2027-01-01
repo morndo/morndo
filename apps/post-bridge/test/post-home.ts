@@ -24,6 +24,7 @@ export async function post(program: string, home: string, args: string[], prefix
 
 type PostPair = {
   home: string;
+  theirLine: string;
   ours: (args: string[]) => ReturnType<typeof post>;
   theirs: (args: string[]) => ReturnType<typeof post>;
   close: () => Promise<void>;
@@ -67,7 +68,7 @@ export async function startPostPair(bin: string): Promise<PostPair> {
     await checked(theirs(["add", ourLine]));
     await checked(ours(["join", "--mailbox", address]));
     await checked(theirs(["join", "--mailbox", address]));
-    return { home, ours, theirs, close };
+    return { home, theirLine, ours, theirs, close };
   } catch (error) {
     await close();
     throw error;

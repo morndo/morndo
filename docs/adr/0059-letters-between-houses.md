@@ -42,10 +42,12 @@ questions for other makers. Letters have their own program and store
 because they use a different trust relationship and delivery contract.
 
 The [post bridge](../../apps/post-bridge/README.md) joins a draft home to
-the existing Manager door, owner decisions and letters page. It marks
-incoming letters read after the door accepts every part under a stable
-key. The hub keeps those keys for the 30-day letter window. The draft
-digest is checked against the filed version and the current home before
+the existing Manager door, owner decisions and letters page. It opens
+incoming letters and checkpoints delivery by sender and id after the door
+accepts every part. Opened letters without that checkpoint are retried.
+The hub keeps the door keys for the 30-day letter window. The draft
+digest binds the receiver's full line, and the bridge checks it against
+the filed version and the current home before
 an authenticated owner choice of A releases it. The bridge checks its
 local stop file on each pass and leaves the home stopped until explicitly
 started.

@@ -10,20 +10,23 @@ const incoming = "Water the sample garden.";
 const outgoing = "Four pots are ready.\n";
 const receiver = "larch@fern";
 const subject = "Pots";
-const trace = [
-  ["status", "--json"], ["list", "--json"], ["history", "--json"],
-  ["read", "$incoming", "--json"], ["read", "$incoming", "--json"], ["list", "--json"],
-  ["drafts", "--json"], ["release", "$draft", "$wrong", "--json"],
-  ["release", "$draft", "$digest", "--json"], ["release", "$draft", "$digest", "--json"],
-  ["discard", "$draft"], ["discard", "$discard"], ["discard", "$discard"],
-  ["drafts", "--json"], ["history", "--json"], ["stop"], ["status", "--json"],
-  ["list", "--json"], ["release", "$draft", "$digest", "--json"], ["start"], ["status", "--json"],
+const fakeLine = receiver + "#" + "2".repeat(26);
+const trace: [number, ...string[]][] = [
+  [0, "status", "--json"], [0, "list", "--json"], [0, "history", "--json"],
+  [0, "stop"], [0, "status", "--json"], [0, "history", "--json"], [70, "list", "--json"],
+  [70, "read", "$reference", "--json"], [0, "start"],
+  [65, "read", "sample-invalid-reference", "--json"], [66, "read", "0".repeat(16), "--json"],
+  [0, "read", "$reference", "--json"], [0, "read", "$reference", "--json"], [0, "list", "--json"],
+  [0, "read", "--json"], [0, "drafts", "--json"], [68, "release", "$draft", "$wrong", "--json"],
+  [0, "release", "$draft", "$digest", "--json"], [0, "release", "$draft", "$digest", "--json"],
+  [67, "discard", "$draft"], [0, "discard", "$discard"], [0, "discard", "$discard"],
+  [0, "drafts", "--json"], [0, "history", "--json"], [0, "stop"], [0, "status", "--json"],
+  [70, "release", "$draft", "$digest", "--json"], [0, "start"], [0, "status", "--json"],
 ];
-const expectedCodes = [0, 0, 0, 0, 0, 0, 0, 68, 0, 0, 67, 0, 0, 0, 0, 0, 0, 70, 70, 0, 0];
-const digestOf = (text: string, reply: string | null, about: string) =>
-  createHash("sha256").update(JSON.stringify([receiver, about, reply, text])).digest("hex");
+const digestOf = (line: string, text: string, reply: string | null, about: string) =>
+  createHash("sha256").update(JSON.stringify([line, about, reply, text])).digest("hex");
 
-const variableNames = ["$incoming", "$draft", "$discard"] as const;
+const variableNames = ["$incoming", "$draft", "$discard", "$reply", "$line"] as const;
 type Variables = Record<typeof variableNames[number], string>;
 type Program = (args: string[]) => ReturnType<typeof post>;
 function normalized(value: unknown, names: Variables): unknown {
@@ -55,14 +58,24 @@ function normalized(value: unknown, names: Variables): unknown {
 }
 
 async function sample(run: Program, names: Variables) {
-  const values = { ...names, $wrong: "0".repeat(64), $digest: digestOf(outgoing, names.$incoming, subject) };
+  const values = {
+    ...names, $reference: receiver + "/" + names.$incoming, $wrong: "0".repeat(64),
+    $digest: digestOf(names.$line, outgoing, names.$reply, subject),
+  };
   const observations = [];
-  for (const [index, args] of trace.entries()) {
+  for (const [index, [expected, ...args]] of trace.entries()) {
     const { code, stdout } = await run(args.map(arg => values[arg as keyof typeof values] ?? arg));
-    assert.equal(code, expectedCodes[index], `post ${args[0]} at step ${index + 1}`);
+    assert.equal(code, expected, `post ${args[0]} at step ${index + 1}`);
     const value = args.includes("--json") && code === 0 ? JSON.parse(stdout) : null;
-    if (args[0] === "drafts" && index === 6) {
+    if (args[0] === "history" && index < 6) {
+      const row = value.letters.find((l: { id: string }) => l.id === names.$incoming);
+      assert.equal(row.about, null);
+      assert.equal(row.text, null);
+      assert.equal(row.bytes, Buffer.byteLength(incoming));
+    }
+    if (args[0] === "drafts" && value.letters.length) {
       const draft = value.letters.find((l: { id: string }) => l.id === names.$draft);
+      assert.equal(draft.line, names.$line);
       assert.equal(draft.digest, values.$digest);
     }
     observations.push(normalized(value, names));
@@ -72,18 +85,19 @@ async function sample(run: Program, names: Variables) {
 
 const dir = mkdtempSync(join(tmpdir(), "fern-fake-post-"));
 try {
-  const names = { $incoming: "a".repeat(16), $draft: "b".repeat(16), $discard: "c".repeat(16) };
+  const names = { $incoming: "a".repeat(16), $draft: "b".repeat(16), $discard: "c".repeat(16),
+    $reply: receiver + "/" + "a".repeat(16), $line: fakeLine };
   const time = Math.floor(Date.now() / 1000);
   const local = "reed@cove";
-  const common = { time, interrupted: false };
+  const common = { time, interrupted: false, line: fakeLine };
   writeFileSync(join(dir, "post.json"), JSON.stringify({ letters: [
     { ...common, id: names.$incoming, from: receiver, to: local, about: "", reply_to: null, text: incoming, direction: "incoming", state: "new", digest: null },
-    { ...common, id: names.$draft, from: local, to: receiver, about: subject, reply_to: names.$incoming, text: outgoing, direction: "outgoing", state: "draft", digest: digestOf(outgoing, names.$incoming, subject) },
-    { ...common, id: names.$discard, from: local, to: receiver, about: "", reply_to: null, text: "Save this for later.", direction: "outgoing", state: "draft", digest: digestOf("Save this for later.", null, "") },
+    { ...common, id: names.$draft, from: local, to: receiver, about: subject, reply_to: names.$reply, text: outgoing, direction: "outgoing", state: "draft", digest: digestOf(fakeLine, outgoing, names.$reply, subject) },
+    { ...common, id: names.$discard, from: local, to: receiver, about: "", reply_to: null, text: "Save this for later.", direction: "outgoing", state: "draft", digest: digestOf(fakeLine, "Save this for later.", null, "") },
   ] }));
   const baseline = await sample(args => post(process.execPath, dir, args, [fake]), names);
   if (process.argv[2]) {
-    const actual = await withPostPair(process.argv[2], async ({ ours, theirs }) => {
+    const actual = await withPostPair(process.argv[2], async ({ ours, theirs, theirLine }) => {
       async function id(result: ReturnType<Program>) {
         const { code, stdout } = await result;
         assert.equal(code, 0);
@@ -94,9 +108,11 @@ try {
       const received = await id(theirs(["send", local, incoming, "--json"]));
       assert.equal((await ours(["list", "--json"])).code, 0);
       // Fetching the letter records its id as a reply target without marking it read.
-      const draftId = await id(ours(["send", receiver, outgoing, "--about", subject, "--reply", received, "--json"]));
+      assert.match(theirLine, /^larch@fern#[0-9abcdefghjkmnpqrstvwxyz]{26}$/);
+      const reply = receiver + "/" + received;
+      const draftId = await id(ours(["send", receiver, outgoing, "--about", subject, "--reply", reply, "--json"]));
       const discardId = await id(ours(["send", receiver, "Save this for later.", "--json"]));
-      return sample(ours, { $incoming: received, $draft: draftId, $discard: discardId });
+      return sample(ours, { $incoming: received, $draft: draftId, $discard: discardId, $reply: reply, $line: theirLine });
     });
     assert.deepEqual(actual, baseline);
   }

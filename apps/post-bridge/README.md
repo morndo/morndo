@@ -8,9 +8,13 @@ discarded after B, an answer in words, expiry, withdrawal, or a failed
 content or privacy check. A decision is due after one day and expires
 under the hub's usual decision rules.
 
-The hub needs its outside-message door, own pages, and the owner-answer
-field in `morndo-decide show --json`. Use a hub with a fleet and a Manager
-lane that can receive decisions and the outside digest.
+Use a hub that reports post bridge decision API version 2 from
+`morndo-decide list --capabilities --json`. The bridge requires
+`postBridgeDecisionVersion: 2` and the `answer.byOwner` field on answered
+decisions. A stock 0.12.0 hub and earlier bridge preview builds lack
+this version. Use the board and decide commands from this checkout.
+The hub also needs a fleet and a Manager lane that can receive decisions
+and the outside digest.
 
 ## Set up
 
@@ -72,10 +76,12 @@ or phrase per line. Matching ignores case, and the bridge checks line
 breaks both as spaces and as wrapping inside a word. The settings file,
 credential files and word list must be regular files owned by the bridge
 user with mode 0600. The bridge keeps its lock and checkpoints beside the
-settings. The hub uses the reserved `Letter 1-<id>` decision topic to
-return the same filing after an interrupted request. Keep both credential files and the checkpoints when restarting
-or upgrading the bridge. Use the same outside credential for retries of
-a partially delivered letter.
+settings. A letter is identified by its sender and id. The hub uses the
+reserved `Letter 1-<key>` decision topic to return the same filing after
+an interrupted request. Keep both credential files and the checkpoints
+when restarting or upgrading the bridge. Use the same outside credential
+for retries of a partially delivered letter. The first pass after an
+upgrade from the bare-id preview can replay previously opened letters.
 
 To enable the optional Linux user timer, make Node available in the
 service PATH, then run these commands from the same checkout.
@@ -106,6 +112,36 @@ rm "$cfg/stop"
 MORNDO_POST_HOME="$bridge_home" "$bridge_post" start
 ```
 
+## Pass outcomes
+
+The bridge runs one inbox check. The post program drains its own bounded
+mailbox pages and keeps its continuation for future checks. The bridge
+opens up to 32 unopened letters in a pass. It also picks up letters
+already opened by hand or by an interrupted pass. It checkpoints a
+sender/id pair only after the outside door accepts every part. The
+owner's decision shows the receiver's full line. A draft without a
+saved line is discarded and has to be composed again.
+
+| Post exit | Bridge outcome |
+| --- | --- |
+| 0 | Use the result and continue. |
+| 64, 65, 69 | Report a command, input or setup failure by exit code. |
+| 66 | Skip a letter that vanished during read, discard or release. A missing home or failed history lookup fails the pass. |
+| 67 | Leave remaining work in post and send one fixed refusal notice for the continuing condition. |
+| 68 | Discard a release whose digest no longer matches. The owner must review a new draft to send it. |
+| 70 | End the pass when the home or keeper has stopped. |
+| 74, 76 | Report a failed pass and retry on the next run. An inbox failure can still leave cached opened mail deliverable. |
+| 75, 77 | Leave remaining work in post and send one fixed limit notice for the continuing condition. |
+| 78 | Treat the inbox as having no further work. The bridge does not long-poll. |
+
+Post records incoming refusals and held-quota warnings in history. The
+bridge uses those states for the same fixed notices and keeps the text
+of the post diagnostics out of the Manager's digest. A sealed outgoing
+letter that is still held gets a single fixed waiting notice. An inbox
+check or open has a 50-second child deadline. The other children have
+an eight-second deadline, and each child has a 12 MiB output ceiling.
+A history response beyond that ceiling fails the pass.
+
 ## Limits
 
 - A letter is untrusted prose. The Manager should treat it as information,
@@ -124,7 +160,9 @@ MORNDO_POST_HOME="$bridge_home" "$bridge_post" start
   the brief renderer refuses are discarded with a fixed notice. The
   `letters` page applies the protocol's display redaction and hides fields
   that match the private list. A failed transfer can leave the last
-  published page visible. The hub's 4 MiB limit applies to that page.
+  published page visible. Under the hub's 4 MiB limit, the page keeps the
+  newest letters and counts the older letters it omits. Unopened letters
+  show size and state.
 - Anyone who can control the bridge user, its executables, credentials,
   settings, or home can act with that access. The Manager's outside
   digest and the owner page retain their own copies in the hub. Backups

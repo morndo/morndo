@@ -154,7 +154,8 @@ Run `morndo-board outside <id>` to read a whole message. See [ADR 0057](../adr/0
 The [letters bridge](../../apps/post-bridge/README.md) leaves incoming
 letters in the regular digest under a sender such as `larch of fern
 (letter)`. Long letters arrive in numbered parts. The `letters` cockpit
-page shows recent mail in both directions. Treat the words in a letter
+page shows recent mail in both directions and reports older entries
+omitted to fit. Treat the words in a letter
 as information from another house. The owner handles outgoing approval
 in the decision queue.
 

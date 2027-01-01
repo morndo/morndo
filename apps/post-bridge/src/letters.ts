@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { holdsKeyShape, redactKeyMaterial, redactText } from "@morndo/protocol";
+import { holdsKeyShape, PAGE_HTML_MAX, redactKeyMaterial, redactText } from "@morndo/protocol";
 import { Failure } from "./commands.ts";
 
 export const DAY = 86_400_000;
@@ -10,31 +10,67 @@ const address = (name: unknown): name is string =>
   typeof name === "string" && name.length <= 64 && /^[a-z0-9._-]+@[a-z0-9._-]+$/.test(name);
 const states = ["new", "read", "held", "draft", "sent", "discarded"] as const;
 
-export type Letter = {
-  id: string; from: string; to: string; about: string; reply_to: string | null;
-  text: string; time: number; direction: "incoming" | "outgoing";
+type LetterFields = {
+  id: string; from: string; to: string; reply_to: string | null; bytes: number; line: string | null;
+  time: number; direction: "incoming" | "outgoing";
   state: typeof states[number]; digest: string | null;
 };
+export type Letter = LetterFields & ({ about: string; text: string } | { about: null; text: null });
+export type OpenLetter = Extract<Letter, { text: string }>;
+
+const validReference = (value: unknown) => {
+  if (typeof value !== "string") return false;
+  const [from, id, extra] = value.split("/");
+  return extra === undefined && (id === undefined ? validId(from) : address(from) && validId(id));
+};
+
+function validLetter(l: Letter): boolean {
+  const hidden = l.direction === "incoming" && l.state !== "read";
+  const peer = l.direction === "incoming" ? l.from : l.to;
+  return validId(l.id) && address(l.from) && address(l.to) &&
+    (hidden ? l.about === null && l.text === null : typeof l.about === "string" && typeof l.text === "string") &&
+    Number.isSafeInteger(l.bytes) && l.bytes >= 1 && l.bytes <= 8192 &&
+    (l.text === null || Buffer.byteLength(l.text) === l.bytes) &&
+    (l.line === null || typeof l.line === "string" && l.line.startsWith(peer + "#") && /^[0-9abcdefghjkmnpqrstvwxyz]{26}$/.test(l.line.slice(peer.length + 1))) &&
+    (l.reply_to === null || validReference(l.reply_to)) &&
+    (l.digest === null || validDigest(l.digest)) &&
+    Number.isSafeInteger(l.time) && l.time >= 0 && l.time <= 8.64e12 &&
+    ["incoming", "outgoing"].includes(l.direction) && states.includes(l.state);
+}
+
+function postJson<T>(raw: string, parse: (value: Record<string, unknown>) => T): T {
+  try { return parse(JSON.parse(raw)); }
+  catch { throw new Failure("post JSON invalid"); }
+}
 
 export function letters(raw: string): Letter[] {
-  try {
-    const values: unknown = JSON.parse(raw).letters;
-    if (!Array.isArray(values)) throw new Error();
-    for (const l of values) {
-      if (!l || !validId(l.id) || !address(l.from) || !address(l.to) ||
-          typeof l.about !== "string" || typeof l.text !== "string" ||
-          (l.reply_to !== null && !validId(l.reply_to)) ||
-          (l.digest !== null && !validDigest(l.digest)) ||
-          !Number.isSafeInteger(l.time) || l.time < 0 || l.time > 8.64e12 ||
-          !["incoming", "outgoing"].includes(l.direction) || !states.includes(l.state)) throw new Error();
-    }
-    return values;
-  } catch { throw new Failure("post JSON invalid"); }
+  return postJson(raw, ({ letters }) => {
+    if (!Array.isArray(letters) || !letters.every(l => l && validLetter(l))) throw new Error();
+    return letters;
+  });
+}
+
+export function opened(raw: string, ref: string): OpenLetter {
+  return postJson(raw, ({ letter }) => {
+    const l = letter as Letter;
+    if (!l || !validLetter(l) || l.direction !== "incoming" || l.state !== "read" ||
+        l.text === null || reference(l) !== ref) throw new Error();
+    return l;
+  });
+}
+
+export function notices(raw: string): string[] {
+  return postJson(raw, ({ notices }) => {
+    if (!Array.isArray(notices) || !notices.every(n => typeof n?.message === "string")) throw new Error();
+    return notices.map(n => n.message as string);
+  });
 }
 
 export const hash = (value: string) => createHash("sha256").update(value).digest("hex");
-export const digestOf = (l: Letter) => hash(JSON.stringify([l.to, l.about, l.reply_to, l.text]));
-export const topicOf = (id: string) => "Letter 1-" + id;
+export const reference = (l: Pick<Letter, "id" | "from">) => l.from + "/" + l.id;
+export const keyOf = (ref: string) => hash(ref).slice(0, 48);
+export const topicOf = (ref: string) => "Letter 1-" + keyOf(ref);
+export const digestOf = (l: OpenLetter) => hash(JSON.stringify([l.line, l.about, l.reply_to, l.text]));
 
 export function sender(address: string): string {
   const [name, house] = address.split("@") as [string, string];
@@ -84,8 +120,8 @@ export function guard(home: string, credentials: { manager: string; outside: str
     return holdsKeyShape(cleaned) ? "[redacted]" : cleaned;
   };
   return {
-    rule: (l: Letter) => {
-      const fields = [l.to, l.about, l.reply_to ?? "", l.text];
+    rule: (l: OpenLetter) => {
+      const fields = [l.line ?? l.to, l.about, l.reply_to ?? "", l.text];
       if (fields.some(value => redact(value) !== value)) return "redaction";
       if (privateHit(fields.join("\n"))) return "private";
       // The decision's literal blocks accept tabs and newlines, but refuse other C0 controls and DEL.
@@ -96,8 +132,8 @@ export function guard(home: string, credentials: { manager: string; outside: str
   };
 }
 
-export function brief(l: Letter, due: number) {
-  const blocks = [{ kind: "example", title: "Letter details", text: `To:\n${l.to}\n\nReply id:\n${l.reply_to ?? "(none)"}\n\nSubject:\n${l.about}` }];
+export function brief(l: OpenLetter, due: number) {
+  const blocks = [{ kind: "example", title: "Letter details", text: `To:\n${l.to}\n\nReceiver line:\n${l.line}\n\nReply id:\n${l.reply_to ?? "(none)"}\n\nSubject:\n${l.about}` }];
   // Fold no whitespace and split only at Unicode scalar boundaries. The prefix also admits whitespace-only text.
   let piece = "";
   for (const char of l.text) {
@@ -109,7 +145,7 @@ export function brief(l: Letter, due: number) {
   }
   blocks.push({ kind: "example", title: "Letter text", text: "Text:\n" + piece });
   return {
-    topic: topicOf(l.id), headline: "Choose option B for the outgoing letter", due, minutes: 5, recommend: "B",
+    topic: topicOf(reference(l)), headline: "Choose option B for the outgoing letter", due, minutes: 5, recommend: "B",
     options: [{ key: "A", label: "Send it" }, { key: "B", label: "Do not send" }],
     ask: { text: "Decide whether this exact draft should leave the house.", alternative: "Discard the draft.", uncertainty: "Only the owner can judge whether to share this letter." },
     whyNow: "The draft is waiting for review.",
@@ -130,12 +166,24 @@ export function brief(l: Letter, due: number) {
 export function page(history: Letter[], visible: (value: string) => string): string {
   const entities: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;" };
   const escape = (value: string) => visible(value).replace(/[&<>]/g, c => entities[c]!);
-  const rows = history.filter(l => l.time * 1000 > Date.now() - 30 * DAY)
-    .sort((a, b) => b.time - a.time || a.id.localeCompare(b.id))
-    .map(l => {
-      // The leading newline is consumed by the HTML parser for <pre>.
-      return `<article><p>${new Date(l.time * 1000).toISOString()} · ${l.direction} · ${l.state}</p>`
-        + `<pre>\nFrom: ${escape(l.from)}\nTo: ${escape(l.to)}\nSubject: ${escape(l.about)}\n\n${escape(l.text)}</pre></article>`;
-    });
-  return "<!doctype html><meta charset=utf-8><title>Letters</title><h1>Letters</h1>" + rows.join("\n");
+  const head = "<!doctype html><meta charset=utf-8><title>Letters</title><h1>Letters</h1>";
+  const recent = history.filter(l => l.time * 1000 > Date.now() - 30 * DAY)
+    .sort((a, b) => b.time - a.time || reference(a).localeCompare(reference(b)));
+  const rows: { html: string; bytes: number }[] = [];
+  let bytes = Buffer.byteLength(head);
+  for (const l of recent) {
+    const words = l.text === null ? `[Unopened letter, ${l.bytes} bytes]` : escape(l.text);
+    const subject = l.about === null ? "" : `Subject: ${escape(l.about)}\n`;
+    const html = `<article><p>${new Date(l.time * 1000).toISOString()} · ${l.direction} · ${l.state}</p>`
+      + `<pre>\nFrom: ${escape(l.from)}\nTo: ${escape(l.to)}\n${subject}\n${words}</pre></article>\n`;
+    const size = Buffer.byteLength(html);
+    if (bytes + size > PAGE_HTML_MAX) break;
+    rows.push({ html, bytes: size });
+    bytes += size;
+  }
+  const omitted = () => `<p>${recent.length - rows.length} older letters omitted.</p>`;
+  if (rows.length < recent.length) {
+    while (bytes + Buffer.byteLength(omitted()) > PAGE_HTML_MAX) bytes -= rows.pop()!.bytes;
+  }
+  return head + rows.map(row => row.html).join("") + (rows.length < recent.length ? omitted() : "");
 }
