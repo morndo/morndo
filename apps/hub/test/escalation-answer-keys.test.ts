@@ -123,7 +123,7 @@ describe.each(HUB_MODES)("answers and their keys, %s hub", mode => {
     const s = await start(n);
     s.poll();
     expect(await s.answer(auth, "ny-7", { kind: "option", key: "ship" }, "r1")).toMatchObject({ ok: true });
-    manager = [...manager, asked("m2", T0 - 30_000)];                  // the manager asks ny-7 again, a newer message
+    manager = [...manager, asked("m2", ++clock)];                     // the manager asks ny-7 again after the first answer
     s.poll();
     expect(await s.answer(auth, "ny-7", { kind: "option", key: "ship" }, "r2")).toMatchObject({ ok: true });
     expect(n.typed.map(t => t.key)).toEqual([atNode("answer:ny-7:m1:option:ship"), atNode("answer:ny-7:m2:option:ship")]);
