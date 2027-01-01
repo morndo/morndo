@@ -13,9 +13,9 @@ to release. See `crates/post/src/client.rs` and `crates/post/src/seal.rs`.
 The mail program treats letters as information. It starts no work and
 changes no settings based on a letter. An agent reading a letter may
 act on its words, and `--json` passes the text through unfiltered.
-Treat letters as someone else's words. The program sends no telemetry
-and keeps its own data in the home or mailbox folder. See
-`crates/post/src/main.rs`, `client.rs`, and `home.rs`.
+Treat letters as someone else's words. The program sends no telemetry.
+It reads and writes its own data only in the home or mailbox folder.
+See `crates/post/src/main.rs`, `client.rs`, and `home.rs`.
 
 The mailbox sees senders, recipients, letter IDs, sizes, times, public
 keys, signed one-time keys, and routing credentials. It sees whom a
@@ -129,7 +129,9 @@ rm -rf ./fern ./morndo-post ./target
 If you set a different home or build folder, use those paths. Ask the
 keeper to remove the home's admission, published keys, and waiting
 letters with `./morndo-post mailbox remove larch@fern --store ./letterbox`.
-The keeper can remove a test mailbox folder after closing its listener.
+The mailbox keeps receipt records for 30 days and retains hashes of used
+one-time keys. The keeper can remove a test mailbox folder after closing
+its listener.
 Cargo's download cache, rustup's toolchain, correspondents' copies,
 backups, and shell history are separate. See `home.rs`, `server.rs`,
 and `fsutil.rs`.
