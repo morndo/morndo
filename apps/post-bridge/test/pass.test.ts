@@ -375,3 +375,112 @@ it.skipIf(!realBin)("runs both directions with the real post and mailbox", async
     text: "The sample pots will come tomorrow.", state: "read",
   });
 });
+
+it.each([0, 1, 2])("recovers an opened letter after a crash at door part %i", async accepted => {
+  const firstLine = "Fern fronds ".repeat(20).trimEnd();
+  const secondLine = "m".repeat(2000 - firstLine.length);
+  save({ letters: [letter(garden, firstLine + "\n" + secondLine, "new")] });
+  const calls = file("door-attempts");
+  wrapper("board", board, `if (process.argv[2] === "tell") {
+    const {appendFileSync, readFileSync} = await import("node:fs");
+    const {spawnSync} = await import("node:child_process");
+    appendFileSync(${JSON.stringify(calls)}, "1");
+    const attempt = readFileSync(${JSON.stringify(calls)}, "utf8").length;
+    if (${accepted} > 0) {
+      const result = spawnSync(process.execPath, [${JSON.stringify(board)}, ...process.argv.slice(2)],
+        {input:readFileSync(0)});
+      if (result.status !== 0) process.exit(74);
+    }
+    if (attempt >= ${accepted}) process.kill(process.ppid, "SIGKILL");
+    process.exit(0);
+  }`);
+  expect(await pass()).toMatchObject({ signal: "SIGKILL" });
+  expect(load().letters[0]?.state).toBe("read");
+  expect(await messages()).toHaveLength(accepted);
+  wrapper("board", board);
+  await good();
+  expect(await messages()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ text: "Part 1 of 2\n" + firstLine }),
+    expect.objectContaining({ text: "Part 2 of 2\n" + secondLine }),
+  ]));
+  wrapper("board", board, 'if (process.argv[2] === "tell") process.exit(74);');
+  await good();
+  expect(await messages()).toHaveLength(2);
+});
+
+it("recovers a letter opened by hand and distinguishes a second sender with the same id", async () => {
+  const one = letter(garden, "The first shed is open.", "read");
+  const two = { ...letter(garden, "The second shed is open.", "new"), from: "rush@mere" };
+  save({ letters: [one, two] });
+  await good();
+  expect(await messages()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ text: one.text, from: "larch of fern (letter)" }),
+    expect.objectContaining({ text: two.text, from: "rush of mere (letter)" }),
+  ]));
+  expect(load().letters.map(row => row.state)).toEqual(["read", "read"]);
+  await good();
+  expect(await messages()).toHaveLength(2);
+});
+
+it("shows the full receiver line and discards when only that line changes", async () => {
+  const draft = letter(garden, "Set four pots here.");
+  save({ letters: [draft] });
+  await good();
+  const [request] = await requests();
+  const line = draft.to + "#" + "2".repeat(26);
+  expect((await show(request!.id)).brief.blocks[0]?.text).toContain(line);
+  await action(request!.id, "decision.choose", { option: "A" });
+  const current = load();
+  Object.assign(current.letters[0]!, { line: draft.to + "#" + "3".repeat(26) });
+  save(current);
+  await good();
+  expect(load().letters[0]?.state).toBe("discarded");
+  expect(load().calls).not.toContain("release");
+});
+
+it.each([[67, "The letter home or mailbox refused an operation."], [75, "The letter home or mailbox reached a limit."], [77, "The letter home or mailbox reached a limit."]])(
+  "reports post exit %i once while it persists", async (code, sentence) => {
+    postWrapper(`if (process.argv[2] === "list") { process.stderr.write("Sample private words"); process.exit(${code}); }`);
+    await good();
+    await good();
+    expect(await messages()).toEqual([expect.objectContaining({ text: sentence })]);
+  },
+);
+
+it("reads cached opened mail even when the mailbox is unavailable", async () => {
+  save({ letters: [letter(garden, "An opened letter.", "read")] });
+  postWrapper('if (process.argv[2] === "list") process.exit(76);');
+  const result = await pass();
+  expect(result).toMatchObject({ code: 1, log: expect.stringContaining("exit 76") });
+  expect(await messages()).toEqual([expect.objectContaining({ text: "An opened letter." })]);
+});
+
+it("keeps the newest escaped letters under 4 MiB and counts the omissions", async () => {
+  const rows = Array.from({ length: 140 }, (_, i) => ({
+    ...letter(i.toString(16).padStart(16, "0"), "&".repeat(8000), "sent", "Sample " + i),
+    time: Math.floor(now / 1000) - 140 + i,
+  }));
+  save({ letters: rows });
+  await good();
+  const r = await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie);
+  const { html } = r.body as { html: string };
+  expect(Buffer.byteLength(html)).toBeLessThanOrEqual(4 * 1024 * 1024);
+  const included = Array.from(html.matchAll(/Subject: Sample (\d+)/g), match => Number(match[1]));
+  expect(included.length).toBeGreaterThan(0);
+  expect(included).toEqual(rows.slice(-included.length).reverse().map(row => Number(row.about.slice(7))));
+  expect(html).toContain(`${rows.length - included.length} older letters omitted`);
+});
+
+it("refuses a hub without owner provenance before filing or opening mail", async () => {
+  save({ letters: [letter(garden, "Prepare the trellis."), letter(pond, "Welcome to the shed.", "new")] });
+  wrapper("decide", decide, `const realFetch = globalThis.fetch;
+    globalThis.fetch = async (...args) => {
+      const res = await realFetch(...args);
+      if (!String(args[0]).includes("capabilities") || !res.ok) return res;
+      return Response.json({requests: []});
+    };`);
+  expect(await pass()).toMatchObject({ code: 1, log: "The hub needs post bridge decision support.\n" });
+  expect(await requests()).toEqual([]);
+  expect(await messages()).toEqual([]);
+  expect(load().letters[1]?.state).toBe("new");
+});
