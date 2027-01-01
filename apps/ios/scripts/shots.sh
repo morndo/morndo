@@ -115,14 +115,25 @@ width=
 xcrun simctl ui "$device" content_size accessibility-extra-extra-extra-large
 question_path large-0
 xcrun simctl ui "$device" content_size large
-capture 15 05-manager
-capture 35 05-manager-keyboard
-capture 16 06-agents
-capture 17 07-agent
-capture 37 07-agent-keyboard
-capture 47 07-agent-manager
-capture 57 07-agent-session
-capture 18 08-usage
+# The Manager, the agents, an agent's page in each kind, and usage.
+office_pages() {
+    capture 15 "${1}05-manager"
+    capture 35 "${1}05-manager-keyboard"
+    capture 16 "${1}06-agents"
+    capture 17 "${1}07-agent"
+    capture 37 "${1}07-agent-keyboard"
+    capture 47 "${1}07-agent-manager"
+    capture 57 "${1}07-agent-session"
+    capture 18 "${1}08-usage"
+}
+
+office_pages ""
+width=320
+office_pages narrow-
+width=
+xcrun simctl ui "$device" content_size accessibility-extra-extra-extra-large
+office_pages large-
+xcrun simctl ui "$device" content_size large
 
 restart_standin --plain
 for screen in 5 7; do capture "$screen"; done

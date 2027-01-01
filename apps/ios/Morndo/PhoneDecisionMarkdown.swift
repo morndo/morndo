@@ -5,6 +5,7 @@ struct PhoneDecisionMarkdown: View {
     var size: CGFloat = 16
     var color: Color = PhoneColor.prose
     var serif = false
+    var spacing: CGFloat = 10
 
     var blocks: [LaneMarkdownParser.Block] { LaneMarkdownParser.blocks(source) }
 
@@ -43,7 +44,7 @@ struct PhoneDecisionMarkdown: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: spacing) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 content(block)
             }

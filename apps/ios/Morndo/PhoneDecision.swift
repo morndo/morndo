@@ -192,7 +192,9 @@ struct PhoneDecision: View {
                 heading(view)
                 ScrollView { heading(view) }
             }
-            editor(model, view).layoutPriority(1)
+            // The title keeps its lines; the box gives way, and scrolls its own text.
+            .layoutPriority(1)
+            editor(model, view)
         }
         .padding(.horizontal, 22)
         .padding(.bottom, 12)
@@ -459,7 +461,7 @@ struct PhoneDecision: View {
                 .accessibilityIdentifier("decision-draft")
                 .phoneSans(18)
                 .scrollContentBackground(.hidden)
-                .frame(minHeight: large ? 124 : 48, maxHeight: large ? nil : 124)
+                .frame(minHeight: large ? 124 : 72, maxHeight: large ? nil : 124)
                 .padding(12)
                 .background(PhoneColor.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay(alignment: .topLeading) {

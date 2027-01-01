@@ -67,7 +67,8 @@ struct PhoneHome: View {
         NavigationStack(path: $tabs.path) {
             GeometryReader { geometry in
                 ZStack {
-                    PhoneManagerPage(workspace: workspace, tabs: $tabs, capture: session.captureScreen)
+                    PhoneManagerPage(workspace: workspace, tabs: $tabs, capture: session.captureScreen,
+                                     writing: writing, done: { writing = false })
                         .page(.manager, in: tabs)
                     PhoneBrief(workspace: workspace, session: session, tabs: $tabs).page(.brief, in: tabs)
                     PhonePage(workspace: workspace, tabs: $tabs, page: .agents, capture: session.captureScreen)
@@ -85,6 +86,10 @@ struct PhoneHome: View {
                     if tabs.barVisible || tabs.selected == .agents {
                         VStack(spacing: 10) {
                             if workspace.manager.canWrite && tabs.selected == .manager {
+                                if PhoneChat.offersPrompts(manager: true, loaded: workspace.manager.chat.thread != nil,
+                                                           draft: workspace.manager.draft, focused: writing) {
+                                    PhonePrompts(conversation: workspace.manager)
+                                }
                                 PhoneComposer(conversation: workspace.manager, focused: $writing, capture: session.captureScreen) {
                                     tabs.selected = .manager
                                 }
@@ -117,6 +122,9 @@ struct PhoneHome: View {
                     if let agent = workspace.currentAgent, agent.id == id {
                         PhoneAgentPage(workspace: workspace, agent: agent, capture: session.captureScreen) {
                             tabs.path.append(.decision($0))
+                        } askManager: {
+                            tabs.path.removeAll()
+                            tabs.select(.manager)
                         }
                     }
                 }
@@ -238,18 +246,19 @@ struct PhonePage: View {
             PhoneOfficeHeader(workspace: workspace)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(page.rawValue).phoneSerif(36).foregroundStyle(PhoneColor.white)
+                    Text(page.rawValue).phoneSerif(38).foregroundStyle(PhoneColor.white)
                         .accessibilityAddTraits(.isHeader)
                     if let failure {
                         Text(failure).phoneSans(15).phoneWrap()
                         Button("Try again") { Task { await workspace.refresh() } }.frame(minHeight: 44)
                     } else if !loaded {
-                        ProgressView().padding()
+                        PhoneLoading(label: "Reading \(page.rawValue.lowercased())").padding(.top, 24)
                     }
                     if page == .agents, let roster = workspace.agentsRoster {
                         TimelineView(.everyMinute) { tick in
                             let now = workspace.brief.hubTime(at: tick.date) ?? tick.date
-                            PhoneAgents(view: roster, decisions: workspace.decisionRows, zone: workspace.officeZone, now: now) {
+                            PhoneAgents(view: roster, decisions: workspace.decisionRows, zone: workspace.officeZone, now: now,
+                                        receipts: workspace.agentReceipts) {
                                 openAgent($0)
                             }
                         }
@@ -258,7 +267,9 @@ struct PhonePage: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
+                .padding(.horizontal, 22)
+                .padding(.top, 18)
+                .padding(.bottom, 28)
                 .phoneCaptureReady(loaded && tabs.selected == page && workspace.office != nil ? capture : nil)
             }
             .scrollPosition($position)
@@ -304,22 +315,38 @@ struct PhoneOfficeHeader: View {
     let workspace: PhoneWorkspace
 
     var body: some View {
-        HStack(spacing: 8) {
-            IconView(name: "mark", size: 20)
-            if let office = workspace.office {
-                Text(office.workspace.name).phoneSans(16, weight: 600).phoneWrap()
-                Text(office.module.name).phoneSans(14).foregroundStyle(PhoneColor.muted).phoneWrap()
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                name.fixedSize()
+                Spacer(minLength: 8)
+                date.fixedSize()
             }
-            Spacer(minLength: 0)
-            TimelineView(.everyMinute) { tick in
-                let date = workspace.brief.hubTime(at: tick.date) ?? tick.date
-                Text(PhonePage.stamp(date, zone: workspace.officeZone))
-                    .phoneSerif(17, weight: 500, italic: true).phoneWrap()
+            VStack(alignment: .leading, spacing: 4) {
+                name
+                date
             }
         }
-        .padding(.horizontal, 16)
-        .frame(minHeight: 46)
-        .overlay(alignment: .bottom) { Rectangle().fill(PhoneColor.line).frame(height: 1) }
+        .padding(.horizontal, 22)
+        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
         .background(PhoneColor.background.ignoresSafeArea(edges: .top))
+    }
+
+    private var name: some View {
+        HStack(alignment: .center, spacing: 10) {
+            IconView(name: "mark", size: 21).foregroundStyle(PhoneColor.sun).accessibilityHidden(true)
+            if let office = workspace.office {
+                Text(office.workspace.name).phoneSans(16, weight: 600).foregroundStyle(PhoneColor.white)
+                Text(office.module.name).phoneSans(14).foregroundStyle(PhoneColor.muted)
+            }
+        }
+    }
+
+    private var date: some View {
+        TimelineView(.everyMinute) { tick in
+            let now = workspace.brief.hubTime(at: tick.date) ?? tick.date
+            var style = Date.FormatStyle(locale: Locale(identifier: "en_GB"), timeZone: workspace.officeZone)
+            style = style.day().month(.abbreviated).year()
+            return Text(now.formatted(style)).phoneSans(14).foregroundStyle(PhoneColor.muted)
+        }
     }
 }

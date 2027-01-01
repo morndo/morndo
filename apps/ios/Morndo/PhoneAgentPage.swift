@@ -5,17 +5,23 @@ struct PhoneAgentPage: View {
     let agent: PhoneAgent
     let capture: Int?
     let openDecision: (Cockpit.DecisionId) -> Void
+    var askManager: () -> Void = {}
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @FocusState private var writing: Bool
     @State private var asksToStop = false
 
     private var row: PhoneAgents.Row? {
         guard let roster = workspace.agentsRoster else { return workspace.currentAgentRow }
-        return PhoneAgents.sections(roster, decisions: workspace.decisionRows)
+        return PhoneAgents.sections(roster, decisions: workspace.decisionRows, receipts: workspace.agentReceipts)
             .lazy.flatMap(\.rows).first { $0.lane.id == agent.id } ?? workspace.currentAgentRow
     }
     private var name: String { row?.lane.title ?? agent.lane?.title ?? "" }
-    private var canSwitch: Bool { agent.kind == .window && workspace.manager.canWrite }
+    static func offersManager(kind: PhoneAgent.Kind, managerWritable: Bool) -> Bool {
+        kind == .window && managerWritable
+    }
+
+    private var canSwitch: Bool { Self.offersManager(kind: agent.kind, managerWritable: workspace.manager.canWrite) }
     private var managerSelected: Bool { canSwitch && agent.showsManager }
     private var conversation: PhoneChat { managerSelected ? workspace.manager : agent.conversation }
     private var ask: Cockpit.BriefDecision? {
@@ -37,14 +43,20 @@ struct PhoneAgentPage: View {
     var body: some View {
         VStack(spacing: 0) {
             bar
+            if writing {
+                PhoneWritingBar(title: PhoneRecipient.words(managerSelected ? "Manager" : name)) { writing = false }
+            }
             PhoneChatView(conversation: conversation, zone: workspace.officeZone, me: workspace.office?.me.id,
                           capture: captureReady, source: .lane(agent.id),
                           refresh: {
                               if managerSelected { await workspace.manager.refresh(.thread) }
                               else { await agent.refresh() }
                           }) {
-                heading
-                if canSwitch { chooseConversation }
+                if !writing {
+                    heading
+                    if let ask { decisionCard(ask) }
+                    if canSwitch { chooseConversation }
+                }
                 if let failure = workspace.agentQuestionsFailure {
                     Text(failure).phoneSans(15).phoneWrap()
                 }
@@ -63,8 +75,8 @@ struct PhoneAgentPage: View {
                     Text(failure).phoneSans(15).foregroundStyle(PhoneColor.warn).phoneWrap()
                 }
                 switch agent.kind {
-                case .loading: if agent.readFailure == nil { ProgressView() }
-                case .session: Text("This agent's chat comes in a later version.").phoneSans(17).phoneWrap()
+                case .loading: if agent.readFailure == nil { PhoneLoading(label: "Reading the agent") }
+                case .session: noChat
                 case .gone: Text("That agent is not there any more.").phoneSans(17).phoneWrap()
                 case .window:
                     if !managerSelected, let notice = conversation.chat.thread?.sub, !notice.isEmpty {
@@ -72,7 +84,7 @@ struct PhoneAgentPage: View {
                     }
                 }
             } footer: {
-                if let ask { decisionCard(ask) }
+                EmptyView()
             }
             .id(managerSelected)
             .onTapGesture { writing = false }
@@ -81,14 +93,10 @@ struct PhoneAgentPage: View {
             })
             if conversation.canWrite {
                 PhoneComposer(conversation: conversation, focused: $writing, capture: capture,
-                              placeholder: managerSelected ? "Ask or tell Morndo anything" : "Message \(name)",
+                              name: managerSelected ? "Manager" : name,
                               identifier: managerSelected ? "manager" : "agent", source: .lane(agent.id), sent: {})
                     .id(managerSelected)
                     .padding(.bottom, writing ? 0 : 6)
-                    .background(alignment: .top) {
-                        LinearGradient(colors: [.clear, PhoneColor.background], startPoint: .top, endPoint: .bottom)
-                            .frame(height: 32).offset(y: -24).allowsHitTesting(false)
-                    }
             }
         }
         .foregroundStyle(PhoneColor.text)
@@ -107,48 +115,71 @@ struct PhoneAgentPage: View {
             if canSwitch && capture == 47 && !agent.showsManager { Task { await agent.selectManager(true) } }
         }
         .onChange(of: conversation.canWrite) { if !conversation.canWrite { writing = false } }
+        // An agent that is not there any more has no page.
+        .onChange(of: agent.kind) { if agent.kind == .gone { dismiss() } }
     }
 
     private var bar: some View {
-        HStack(spacing: 7) {
-            Button { writing = false; dismiss() } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "chevron.left").font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(PhoneColor.white)
-                    Text("Agents").phoneSans(16).foregroundStyle(PhoneColor.muted)
-                }
-                .frame(minHeight: 44)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                back
+                title.fixedSize().padding(.leading, 6)
+                Spacer(minLength: 0)
+                stop
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Back to Agents")
-            .accessibilityIdentifier("agent-back")
-            Text("/").foregroundStyle(PhoneColor.muted).accessibilityHidden(true)
-            Text(verbatim: name).phoneSans(16, weight: 600).phoneWrap()
-            Spacer(minLength: 0)
-            if agent.stopQuestion != nil {
-                Button("Stop") { writing = false; asksToStop = true }
-                    .buttonStyle(.plain)
-                    .phoneSans(15, weight: 500)
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 44)
-                    .background(PhoneColor.surface, in: .rect(cornerRadius: 10))
-                    .disabled(agent.stopping)
+            // At large text the name gets a line of its own.
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    back
+                    Spacer(minLength: 0)
+                    stop
+                }
+                title.padding(.bottom, 8)
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 3)
+        .frame(minHeight: 52)
         .overlay(alignment: .bottom) { Rectangle().fill(PhoneColor.line).frame(height: 1) }
     }
 
+    private var back: some View {
+        Button { writing = false; dismiss() } label: {
+            HStack(spacing: 4) {
+                IconView(name: "left", size: 25).accessibilityHidden(true)
+                Text("Agents").phoneSans(16).fixedSize()
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Back to Agents")
+        .accessibilityIdentifier("agent-back")
+    }
+
+    private var title: some View {
+        Text(verbatim: name).phoneSans(17, weight: 600).foregroundStyle(PhoneColor.white).phoneWrap()
+    }
+
+    @ViewBuilder private var stop: some View {
+        if agent.stopQuestion != nil {
+            Button { writing = false; asksToStop = true } label: {
+                PhoneActionButton(title: "Stop", tone: .quiet, wide: false, small: true).fixedSize()
+            }
+            .buttonStyle(.plain)
+            .disabled(agent.stopping)
+        }
+    }
+
     private var heading: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 8) {
             if let lane = agent.lane {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 7) { metadata(lane) }.fixedSize()
-                    VStack(alignment: .leading, spacing: 6) { metadata(lane) }
+                    HStack(spacing: 6) { metadata(lane) }.fixedSize()
+                    VStack(alignment: .leading, spacing: 4) { metadata(lane) }
                 }
-                if !lane.title.isEmpty {
-                    Text(verbatim: lane.title).phoneSerif(36).foregroundStyle(PhoneColor.white).phoneWrap()
+                // The name is in the bar; a work title of its own stands here.
+                if !lane.title.isEmpty && lane.title != name {
+                    Text(verbatim: lane.title).phoneSerif(32).foregroundStyle(PhoneColor.white).phoneWrap()
                         .accessibilityAddTraits(.isHeader)
                 }
             }
@@ -156,79 +187,109 @@ struct PhoneAgentPage: View {
     }
 
     @ViewBuilder private func metadata(_ lane: Cockpit.LaneView) -> some View {
-        if let project = row?.project, !project.isEmpty {
-            Text(verbatim: project).phoneSans(14, weight: 500)
-                .padding(.horizontal, 11).padding(.vertical, 4)
-                .background(PhoneColor.fill, in: Capsule())
-        }
-        let needsYou = ask != nil && lane.state != .parked
+        let needsYou = ask != nil && lane.state != .parked && lane.state != .bad
         let word = needsYou ? "needs you" : lane.stateWord
         let stateWord = word.prefix(1).uppercased() + word.dropFirst()
         let showsState = !workspace.agentQuestionsPending && !stateWord.isEmpty
+        let project = row?.project ?? ""
+        if !project.isEmpty {
+            Text(verbatim: project).phoneSans(14).foregroundStyle(PhoneColor.muted)
+        }
         if showsState {
-            let tone = needsYou || lane.state == .warn ? PhoneColor.warn : lane.state == .ok ? PhoneColor.ok : PhoneColor.muted
+            let tone = lane.state == .bad ? PhoneColor.bad
+                : needsYou || lane.state == .warn ? PhoneColor.warn
+                : lane.state == .ok ? PhoneColor.ok : PhoneColor.muted
             HStack(spacing: 6) {
-                Circle().fill(tone).frame(width: 7, height: 7).accessibilityHidden(true)
-                Text(verbatim: stateWord).phoneSans(14).foregroundStyle(PhoneColor.muted).phoneWrap()
+                if !project.isEmpty { Text("\u{B7}").foregroundStyle(PhoneColor.muted).accessibilityHidden(true) }
+                Text(verbatim: stateWord).foregroundStyle(tone)
             }
+            .phoneSans(14)
         }
         if let date = lane.openedAt.date, date.timeIntervalSince1970 > 0 {
-            let zone = workspace.officeZone
-            let format = Date.FormatStyle(locale: Locale(identifier: "en_GB"), timeZone: zone).weekday(.wide)
-            HStack(spacing: 7) {
-                if showsState { Text("·").accessibilityHidden(true) }
+            let format = Date.FormatStyle(locale: Locale(identifier: "en_GB"), timeZone: workspace.officeZone)
+                .weekday(.wide)
+            HStack(spacing: 6) {
+                if showsState || !project.isEmpty { Text("\u{B7}").accessibilityHidden(true) }
                 Text("Opened \(date.formatted(format))")
             }
-            .phoneSans(14).foregroundStyle(PhoneColor.muted).phoneWrap()
+            .phoneSans(14).foregroundStyle(PhoneColor.muted)
         }
     }
 
     private var chooseConversation: some View {
-        HStack(spacing: 2) {
-            tab("This agent", manager: false)
-            tab("The Manager", manager: true)
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 4))
+        return layout {
+            segment(name, manager: false)
+            segment("Manager", manager: true)
         }
-        .padding(3)
-        .background(PhoneColor.fill, in: Capsule())
+        .padding(4)
+        .background(PhoneColor.surface,
+                    in: RoundedRectangle(cornerRadius: PhoneRadius.primary, style: .continuous))
     }
 
-    private func tab(_ title: String, manager: Bool) -> some View {
+    private func segment(_ title: String, manager: Bool) -> some View {
         let active = manager == managerSelected
         return Button {
             writing = false
             Task { await agent.selectManager(manager) }
         } label: {
-            Text(title).phoneSans(14, weight: active ? 600 : 500).phoneWrap()
-                .padding(.horizontal, 14).frame(minHeight: 40)
-                .foregroundStyle(active ? PhoneColor.inkForeground : PhoneColor.secondary)
-                .background(active ? PhoneColor.ink : .clear, in: Capsule())
+            Text(title).phoneSans(15, weight: active ? 600 : 500).phoneWrap()
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle(active ? PhoneColor.white : PhoneColor.secondary)
+                .background(active ? PhoneColor.fill : .clear,
+                            in: RoundedRectangle(cornerRadius: PhoneRadius.quiet, style: .continuous))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier(manager ? "agent-segment-manager" : "agent-segment-agent")
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    private func decisionCard(_ ask: Cockpit.BriefDecision) -> some View {
-        HStack(spacing: 12) {
-            IconView(name: "decide", size: 20).foregroundStyle(PhoneColor.secondary)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: ask.title).phoneSans(15, weight: 600).phoneWrap()
-                if let now = workspace.brief.hubTime(at: .now) {
-                    let due = Clock.dueDisplay(ask.dueAt, now: now, zone: workspace.officeZone).label
-                    if !due.isEmpty {
-                        Text(due).phoneSans(13).foregroundStyle(PhoneColor.muted).phoneWrap()
-                    }
-                }
+    private var noChat: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let doing = row?.lane.doing, !doing.isEmpty {
+                Text(verbatim: doing).phoneSerif(19, relativeTo: .body).foregroundStyle(PhoneColor.secondary)
+                    .phoneWrap().padding(.bottom, 10)
             }
-            Spacer(minLength: 0)
-            Button("Open") { writing = false; openDecision(ask.id) }
+            Text("Chat unavailable").phoneSerif(26.5, italic: true).foregroundStyle(PhoneColor.white).phoneWrap()
+                .accessibilityAddTraits(.isHeader)
+            if workspace.manager.canWrite {
+                Text("You can ask the Manager about this agent.").phoneSans(16)
+                    .foregroundStyle(PhoneColor.secondary).phoneWrap()
+                Button { askManager() } label: {
+                    PhoneActionButton(title: "Ask the Manager", tone: .quiet, wide: false)
+                }
                 .buttonStyle(.plain)
-                .phoneSans(15, weight: 500)
-                .padding(.horizontal, 15).frame(minHeight: 44)
-                .background(PhoneColor.fill, in: Capsule())
-                .accessibilityIdentifier("agent-open-decision")
+            } else {
+                Text("This agent's chat comes in a later version.").phoneSans(16)
+                    .foregroundStyle(PhoneColor.secondary).phoneWrap()
+            }
         }
-        .padding(11)
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(PhoneColor.rim))
+        .padding(.top, 12)
+    }
+
+    private func decisionCard(_ ask: Cockpit.BriefDecision) -> some View {
+        Button { writing = false; openDecision(ask.id) } label: {
+            HStack(spacing: 14) {
+                IconView(name: "decide", size: 20).foregroundStyle(PhoneColor.warn).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    let now = workspace.brief.hubTime(at: .now) ?? .now
+                    let due = Clock.dueDisplay(ask.dueAt, now: now, zone: workspace.officeZone).words
+                    Text(due == "No deadline" ? "Decision" : "Decision \u{B7} \(due)")
+                        .phoneSans(13).foregroundStyle(PhoneColor.warn).phoneWrap()
+                    Text(verbatim: ask.title).phoneSans(17, weight: 600).foregroundStyle(PhoneColor.white)
+                        .multilineTextAlignment(.leading).phoneWrap()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                IconView(name: "right", size: 18).foregroundStyle(PhoneColor.secondary).accessibilityHidden(true)
+            }
+            .padding(18)
+            .background(PhoneColor.surface,
+                        in: RoundedRectangle(cornerRadius: PhoneRadius.primary, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("agent-open-decision")
     }
 }

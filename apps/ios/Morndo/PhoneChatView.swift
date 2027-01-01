@@ -9,11 +9,13 @@ struct PhoneChatView<Header: View, Footer: View>: View {
     var selected = true
     var topRequest = 0
     var source: Page? = nil
+    var collapsed = false
     let refresh: () async -> Void
     @ViewBuilder let header: () -> Header
     @ViewBuilder let footer: () -> Footer
     @State private var position = ScrollPosition()
     @State private var preview = PhoneChatPreview()
+    @State private var showsRecords = true
 
     private var chat: ChatModel { conversation.chat }
     private var managerPage: Bool { source == nil }
@@ -23,13 +25,14 @@ struct PhoneChatView<Header: View, Footer: View>: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(spacing: 0) {
-                    VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 18) {
                         header()
                         if conversation.canWrite { transcript }
                         footer()
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(16)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 16)
                     .phoneCaptureReady(capture)
                     Color.clear.frame(height: 0).id("conversation-end")
                 }
@@ -79,25 +82,8 @@ struct PhoneChatView<Header: View, Footer: View>: View {
             Text(failure).phoneSans(15).phoneWrap()
             Button("Try again") { Task { await refresh() } }.frame(minHeight: 44)
         }
-        if managerPage, !conversation.records.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 7) {
-                    Text("Since its last turn").fontWeight(.semibold)
-                    Text("from the records").foregroundStyle(PhoneColor.muted)
-                }
-                .phoneSans(14).phoneWrap()
-                ForEach(Array(conversation.records.enumerated()), id: \.offset) { _, line in
-                    HStack(alignment: .firstTextBaseline, spacing: 9) {
-                        Text("•").foregroundStyle(PhoneColor.muted)
-                        Text(line).phoneWrap()
-                    }.phoneSans(15).foregroundStyle(PhoneColor.prose)
-                }
-            }
-            .padding(.horizontal, 15).padding(.vertical, 13)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(PhoneColor.fill, in: .rect(cornerRadius: 12))
-        }
-        if chat.thread == nil && chat.readFailure == nil { ProgressView() }
+        if managerPage, !conversation.records.isEmpty { records }
+        if chat.thread == nil && chat.readFailure == nil { PhoneLoading(label: "Reading the conversation") }
         if chat.nextCursor != nil {
             Button("Earlier messages") {
                 Task {
@@ -112,36 +98,52 @@ struct PhoneChatView<Header: View, Footer: View>: View {
             .frame(minHeight: 44)
         }
         let newest = conversation.messages.last { $0.author.kind == .person }?.id
-        LazyVStack(alignment: .leading, spacing: 17) {
+        LazyVStack(alignment: .leading, spacing: 18) {
             ForEach(conversation.messages, id: \.id) { message in
                 PhoneChatRow(conversation: conversation, message: message, newestOwn: newest, zone: zone,
-                             showsAuthor: conversation.isAgent, preview: preview, source: source)
+                             preview: preview, source: source, refresh: refresh)
             }
         }
         .scrollTargetLayout()
-        if managerPage && chat.thread != nil && chat.draft.isEmpty {
-            suggestions
-                .opacity(conversation.followNewest ? 1 : 0)
-                .allowsHitTesting(conversation.followNewest)
-                .accessibilityHidden(!conversation.followNewest)
-        }
     }
 
-    private var suggestions: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 7) { choices.fixedSize() }
-            VStack(alignment: .leading, spacing: 7) { choices }
-        }
-    }
+    /// The keyboard leaves no room for them.
+    private var recordsOpen: Bool { showsRecords && !collapsed }
 
-    @ViewBuilder private var choices: some View {
-        ForEach(["What waits for me?", "What is stuck?"], id: \.self) { words in
-            Button { conversation.suggest(words) } label: {
-                Text(words).phoneSans(15).foregroundStyle(PhoneColor.secondary)
-                    .padding(.horizontal, 16).frame(minHeight: 44)
-                    .overlay(Capsule().strokeBorder(PhoneColor.line2))
-            }.buttonStyle(.plain)
+    private var records: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button { showsRecords.toggle() } label: {
+                HStack {
+                    Text("Since the last update").phoneSans(14, weight: 600).phoneWrap()
+                    Spacer(minLength: 8)
+                    PhoneFold(open: recordsOpen)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(recordsOpen ? "Expanded" : "Collapsed")
+            if recordsOpen {
+                ForEach(Array(conversation.records.enumerated()), id: \.offset) { _, line in
+                    Text(line).phoneSerif(17, relativeTo: .body).foregroundStyle(PhoneColor.text).phoneWrap()
+                }
+            }
         }
+        .padding(.horizontal, 16).padding(.vertical, 4)
+        .padding(.bottom, recordsOpen ? 12 : 0)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PhoneColor.surface,
+                    in: RoundedRectangle(cornerRadius: PhoneRadius.primary, style: .continuous))
+    }
+}
+
+/// The plus or minus of something that folds.
+private struct PhoneFold: View {
+    let open: Bool
+
+    var body: some View {
+        Text(open ? "\u{2212}" : "+").phoneSans(20).foregroundStyle(PhoneColor.secondary)
+            .accessibilityHidden(true)
     }
 }
 
@@ -151,27 +153,39 @@ private struct PhoneChatRow: View {
     let message: Cockpit.Message
     let newestOwn: Cockpit.MessageId?
     let zone: TimeZone
-    let showsAuthor: Bool
     let preview: PhoneChatPreview
     let source: Page?
+    let refresh: () async -> Void
+    @ScaledMetric(relativeTo: .body) private var avatar: CGFloat = 31
     private var own: Bool { message.author.kind == .person }
 
     var body: some View {
         VStack(alignment: own ? .trailing : .leading, spacing: 5) {
             if let notes = message.notes, !notes.isEmpty {
                 noteGroup(notes)
-            } else if showsAuthor && !own {
-                HStack(alignment: .top, spacing: 11) {
-                    Text(message.author.name.prefix(1).uppercased()).phoneSans(13, weight: 700)
-                        .foregroundStyle(PhoneColor.inkForeground)
-                        .frame(width: 28, height: 28)
-                        .background(PhoneColor.secondary, in: .rect(cornerRadius: 8))
+            } else if own {
+                if let words = ChatMessageCopy.words(message.text, fileName: message.attachment?.name) {
+                    Text(verbatim: words).phoneSans(16).phoneWrap().lineSpacing(4)
+                        .privacySensitive()
+                        .padding(.horizontal, 16).padding(.vertical, 12)
+                        .background(PhoneColor.field, in: UnevenRoundedRectangle(
+                            topLeadingRadius: 22, bottomLeadingRadius: 22, bottomTrailingRadius: 6,
+                            topTrailingRadius: 22, style: .continuous))
+                        .padding(.leading, 50)
+                }
+                attachment
+                receipt
+            } else {
+                HStack(alignment: .top, spacing: 10) {
+                    Text(message.author.name.prefix(1).uppercased()).phoneSans(13, weight: 600)
+                        .frame(width: avatar, height: avatar)
+                        .background(PhoneColor.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(verbatim: message.author.name).phoneSans(15, weight: 600).phoneWrap()
                             if let time = Clock.hourMinute(message.at, zone: zone) {
-                                Text(time).phoneSans(13).foregroundStyle(PhoneColor.muted).fixedSize()
+                                Text(time).phoneSans(13).foregroundStyle(PhoneColor.muted).monospacedDigit().fixedSize()
                             }
                         }
                         if let words = ChatMessageCopy.words(message.text, fileName: message.attachment?.name) {
@@ -180,20 +194,6 @@ private struct PhoneChatRow: View {
                         attachment
                     }
                 }
-            } else {
-                if let words = ChatMessageCopy.words(message.text, fileName: message.attachment?.name) {
-                    if own {
-                        Text(verbatim: words).phoneSans(16).phoneWrap().lineSpacing(4)
-                            .privacySensitive()
-                            .padding(.horizontal, 15).padding(.vertical, 10)
-                            .background(PhoneColor.fill, in: .rect(cornerRadius: 16))
-                            .padding(.leading, 50)
-                    } else {
-                        PhoneChat.reply(words)
-                    }
-                }
-                attachment
-                receipt
             }
         }
         .frame(maxWidth: .infinity, alignment: own ? .trailing : .leading)
@@ -213,11 +213,14 @@ private struct PhoneChatRow: View {
                 chat.toggleNotes(message.id)
             } label: {
                 HStack {
-                    Image(systemName: open ? "chevron.down" : "chevron.right")
                     Text(message.text).phoneWrap()
+                    Spacer(minLength: 8)
+                    PhoneFold(open: open)
                 }
                 .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .accessibilityValue(open ? "Expanded" : "Collapsed")
             if open {
                 ForEach(Array(ChatMessageCopy.noteSections(notes).enumerated()), id: \.offset) { _, section in
@@ -229,23 +232,34 @@ private struct PhoneChatRow: View {
             }
         }
         .phoneSans(14)
-        .foregroundStyle(PhoneColor.muted)
+        .foregroundStyle(PhoneColor.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var receipt: some View {
-        HStack(spacing: 7) {
-            if !showsAuthor || message.delivery != nil, let time = Clock.hourMinute(message.at, zone: zone) { Text(time) }
-            if let delivery = message.delivery,
-               ChatMessageCopy.showsDelivery(delivery.state, for: message.id, newestOwn: newestOwn) {
+        let delivery = message.delivery.flatMap {
+            ChatMessageCopy.showsDelivery($0.state, for: message.id, newestOwn: newestOwn) ? $0 : nil
+        }
+        return HStack(spacing: 8) {
+            if let time = Clock.hourMinute(message.at, zone: zone) { Text(time).monospacedDigit() }
+            if let delivery {
                 Text(PhoneChat.delivery(delivery.state))
+                    .foregroundStyle(delivery.state == "failed" || PhoneChat.isUnconfirmed(delivery.state)
+                                     ? PhoneColor.warn : PhoneColor.muted)
                 if let title = PhoneChat.retryTitle(for: message) {
-                    Button(title) { Task { await conversation.retry(message, from: source) } }
-                        .disabled(conversation.posting).frame(minHeight: 44)
+                    action(title) { Task { await conversation.retry(message, from: source) } }
+                        .disabled(conversation.posting)
+                } else if let title = PhoneChat.checkTitle(for: message) {
+                    action(title) { Task { await refresh() } }
                 }
             }
         }
         .phoneSans(13, relativeTo: .caption)
         .foregroundStyle(PhoneColor.muted)
+    }
+
+    private func action(_ title: String, _ run: @escaping () -> Void) -> some View {
+        Button(action: run) { PhonePill(title: title) }.buttonStyle(.plain)
     }
 }
 

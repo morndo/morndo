@@ -19,6 +19,7 @@ enum PhoneColor {
     static let sun = color(Ink.sun)
     static let ok = color(Ink.ok)
     static let warn = color(Ink.warn)
+    static let bad = color(Ink.bad)
     static let ink = color(Ink.ink)
     static let inkForeground = color(Ink.inkFg)
     static let artWait = color(Ink.artWait)
@@ -71,6 +72,24 @@ extension View {
 
     func phoneMono(_ size: CGFloat) -> some View {
         modifier(PhoneType(.mono, size: size, weight: 400, relativeTo: .caption))
+    }
+}
+
+/// The shape of a page that is still being read.
+struct PhoneLoading: View {
+    let label: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach([1, 0.86, 0.6], id: \.self) { share in
+                Rectangle().fill(PhoneColor.fill).frame(height: 14)
+                    .scaleEffect(x: share, anchor: .leading)
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement()
+        .accessibilityLabel(label)
     }
 }
 

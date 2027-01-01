@@ -1,13 +1,88 @@
 import SwiftUI
 
+/// Where a composer names who gets the message: the person sees it in every state.
+enum PhoneRecipient: Equatable {
+    /// The empty field says it.
+    case placeholder
+    /// The bar above the page says it while writing.
+    case bar
+    /// A line above the field says it for a draft that hides the placeholder.
+    case line
+
+    static func place(focused: Bool, draft: String) -> Self {
+        if focused { return .bar }
+        return draft.isEmpty ? .placeholder : .line
+    }
+
+    static func words(_ name: String) -> String { "To \(name)" }
+    static func placeholder(_ name: String) -> String { "Message \(name)" }
+}
+
+/// Stands above the page while the keyboard is up.
+struct PhoneWritingBar: View {
+    let title: String
+    var serif = false
+    let done: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if serif {
+                Text(title).phoneSerif(26.5, italic: true).foregroundStyle(PhoneColor.white).phoneWrap()
+                    .accessibilityAddTraits(.isHeader)
+            } else {
+                Text(title).phoneSans(16, weight: 600).foregroundStyle(PhoneColor.white).phoneWrap()
+            }
+            Spacer(minLength: 8)
+            Button(action: done) {
+                Text("Done").phoneSans(16).foregroundStyle(PhoneColor.sun)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("writing-done")
+        }
+        .padding(.horizontal, 22)
+        .frame(minHeight: 48)
+        .background(PhoneColor.background)
+    }
+}
+
+/// Questions the person often asks the Manager. One fills the draft; nothing is sent.
+struct PhonePrompts: View {
+    let conversation: PhoneChat
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { choices.fixedSize() }
+            VStack(alignment: .leading, spacing: 8) { choices }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+    }
+
+    @ViewBuilder private var choices: some View {
+        ForEach(["What waits for me?", "What is stuck?"], id: \.self) { words in
+            Button { conversation.suggest(words) } label: {
+                Text(words).phoneSans(14).foregroundStyle(PhoneColor.secondary)
+                    .padding(.horizontal, 14).frame(minHeight: 44)
+                    .background(PhoneColor.surface,
+                                in: RoundedRectangle(cornerRadius: PhoneRadius.quiet, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
 struct PhoneComposer: View {
     let conversation: PhoneChat
     var focused: FocusState<Bool>.Binding
     let capture: Int?
-    var placeholder = "Ask or tell Morndo anything"
+    var name = "Manager"
     var identifier = "manager"
     var source: Page? = nil
     let sent: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
     private var chat: ChatModel { conversation.chat }
     private var keyboardCapture: Bool { capture == 35 || capture == 37 }
     private var active: Bool { chat.canSend && !conversation.posting }
@@ -24,10 +99,13 @@ struct PhoneComposer: View {
                 }
             }
             .phoneCaptureReady(keyboardCapture && focused.wrappedValue && chat.thread != nil ? capture : nil)
+            .onChange(of: chat.actionFailure) { _, failure in
+                if let failure { AccessibilityNotification.Announcement(failure).post() }
+            }
     }
 
     private var field: some View {
-        VStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 6) {
             if let warning = conversation.draftWarning {
                 Text(warning).phoneSans(14).foregroundStyle(PhoneColor.warn).phoneWrap()
             }
@@ -35,31 +113,29 @@ struct PhoneComposer: View {
                 Text(failure).phoneSans(14).foregroundStyle(PhoneColor.warn)
                     .phoneWrap().accessibilityAddTraits(.isStaticText)
             }
-            Group {
-                if source != nil {
-                    VStack(alignment: .trailing, spacing: 4) {
-                        input
-                        send
-                    }
-                    .padding(5)
-                } else {
-                    HStack(alignment: .bottom, spacing: 6) {
-                        input
-                        send
-                    }
-                }
+            // At the largest text the placeholder is cut off, so the line says it too.
+            let place = PhoneRecipient.place(focused: focused.wrappedValue, draft: chat.draft)
+            if place == .line || (place == .placeholder && typeSize.isAccessibilitySize) {
+                Text(PhoneRecipient.words(name)).phoneSans(14).foregroundStyle(PhoneColor.muted).phoneWrap()
+                    .padding(.leading, 12)
             }
-            .padding(6)
-            .background(PhoneColor.field.opacity(0.94), in: .rect(cornerRadius: 16))
-            .background(.ultraThinMaterial, in: .rect(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(PhoneColor.rim))
-            .shadow(color: .black.opacity(0.45), radius: 18, y: 10)
+            HStack(alignment: .bottom, spacing: 6) {
+                input
+                send
+            }
+            .padding(5)
+            .background(PhoneColor.field,
+                        in: RoundedRectangle(cornerRadius: PhoneRadius.primary, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: PhoneRadius.primary, style: .continuous)
+                .strokeBorder(PhoneColor.rim))
         }
     }
 
     private var input: some View {
         @Bindable var writer = conversation
-        return TextField(placeholder, text: $writer.draft, axis: .vertical)
+        let placeholder = PhoneRecipient.placeholder(name)
+        return TextField(placeholder, text: $writer.draft,
+                         prompt: Text(placeholder).foregroundStyle(PhoneColor.secondary), axis: .vertical)
             .phoneSans(17)
             .lineLimit(1...5)
             .focused(focused)
@@ -84,11 +160,12 @@ struct PhoneComposer: View {
             IconView(name: "arrow-up", size: 20)
                 .foregroundStyle(active ? PhoneColor.inkForeground : PhoneColor.secondary)
                 .frame(width: 44, height: 44)
-                .background(active ? PhoneColor.ink : PhoneColor.fill, in: Circle())
+                .background(active ? PhoneColor.ink : PhoneColor.fill,
+                            in: RoundedRectangle(cornerRadius: PhoneRadius.quiet, style: .continuous))
         }
         .buttonStyle(.plain)
         .disabled(!active)
-        .accessibilityLabel("Send")
+        .accessibilityLabel("Send to \(name)")
         .accessibilityIdentifier("\(identifier)-send")
     }
 }

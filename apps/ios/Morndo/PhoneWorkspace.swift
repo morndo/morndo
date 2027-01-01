@@ -91,6 +91,17 @@ final class PhoneWorkspace {
 
     var agentQuestionsPending: Bool { brief.view == nil && brief.readFailure == nil }
 
+    /// What was just answered, by the agent that asked, until the brief is read again.
+    var agentReceipts: [Cockpit.LaneId: String] {
+        var receipts: [Cockpit.LaneId: String] = [:]
+        for answer in quickAnswers.values {
+            guard let lane = answer.row.laneId, answer.outcome != .uncertain, answer.outcome != .takenBack,
+                  answer.display.state != .open else { continue }
+            receipts[lane] = "Answered: \(answer.label)"
+        }
+        return receipts
+    }
+
     var agentsRoster: Cockpit.SidebarView? {
         // The first Brief read supplies the open decisions that can change a roster row's state.
         agentQuestionsPending ? nil : sidebar.view
