@@ -43,15 +43,19 @@ The folders use mode 0700 and the files use 0600. A save can leave a
 Use a disposable source checkout on Linux or macOS with Git, Rust and
 Cargo 1.100.0. Use a system linker, such as the C toolchain on Linux or
 the Command Line Tools on macOS. With rustup, `rust-toolchain.toml`
-selects the version. Run this from the source root. The commit check
-pins the source and `--locked` uses the versions in `Cargo.lock`.
-`crates/post/Cargo.toml` lists what the program builds with.
+selects the version. Use the full commit hash you were given. It must
+be on `main` of the public repository, which should be the `origin`
+remote in this checkout. Run this from the source root. Continue only
+if the ancestry check succeeds. The `--locked` flag uses the versions
+in `Cargo.lock`. See `crates/post/Cargo.toml` for its dependencies.
 
 ```sh
-commit=cbb23836c5706adbad01aebb578ca93f6411dc6f
-git switch --detach "$commit"
-git rev-parse HEAD
-test "$(git rev-parse HEAD)" = "$commit" &&
+commit='PASTE_THE_FULL_COMMIT_HASH_YOU_WERE_GIVEN'
+git fetch origin main &&
+  git merge-base --is-ancestor "$commit" origin/main &&
+  git switch --detach "$commit" &&
+  git rev-parse HEAD &&
+  test "$(git rev-parse HEAD)" = "$commit" &&
   rustc --version &&
   cargo --version &&
   cargo build --release --locked -j4 -p morndo-post &&
