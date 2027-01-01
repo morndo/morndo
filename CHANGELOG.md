@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.12.0](https://github.com/morndo/morndo/compare/v0.11.0...v0.12.0) (2027-01-01)
+
+
+### Features
+
+* **hub:** take messages from outside for the Manager ([#357](https://github.com/morndo/morndo/issues/357)) ([9388b71](https://github.com/morndo/morndo/commit/9388b719ba319bfaca7a6ae1bf1da128e7bf05aa))
+* **ios:** build and run Morndo on a paired iPhone ([#362](https://github.com/morndo/morndo/issues/362)) ([0d4682e](https://github.com/morndo/morndo/commit/0d4682e657ceeadd841b70e417a4d5d88a617950))
+* open pages the agents write in the app ([#360](https://github.com/morndo/morndo/issues/360)) ([d373fbe](https://github.com/morndo/morndo/commit/d373fbeae34e57dbfc21f0c93778453d9daa91cd))
+* sign in on a sunrise, on the web and the iPhone ([#364](https://github.com/morndo/morndo/issues/364)) ([201ace0](https://github.com/morndo/morndo/commit/201ace03bfb6cb3c6ca983ffa662258a451224a8))
+
+
+### Bug Fixes
+
+* **hub:** use the machine's time zone when none is set ([#358](https://github.com/morndo/morndo/issues/358)) ([41c4902](https://github.com/morndo/morndo/commit/41c4902ea12b4dd7c401a1035a7493b2f7964cae))
+* **protocol:** hide a key that stands behind an underscore ([#363](https://github.com/morndo/morndo/issues/363)) ([e878df7](https://github.com/morndo/morndo/commit/e878df7826fd177ebfef2b92387c57dc359f7fb1))
+* **protocol:** redact keys in time proportional to the text ([#361](https://github.com/morndo/morndo/issues/361)) ([88fd7de](https://github.com/morndo/morndo/commit/88fd7dee42a9faada844a2269d377da618a082a8))
+
 ## [0.11.0](https://github.com/morndo/morndo/compare/v0.10.0...v0.11.0) (2026-12-31)
 
 
