@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { holdsKeyShape, PAGE_HTML_MAX, redactKeyMaterial, redactText } from "@morndo/protocol";
 import { Failure } from "./commands.ts";
+import { hiddenCharacter, privateMatcher } from "./privacy.ts";
 
 export const DAY = 86_400_000;
 export const validId = (id: unknown): id is string => typeof id === "string" && /^[\da-f]{16}$/i.test(id);
@@ -43,13 +44,6 @@ function postJson<T>(raw: string, parse: (value: Record<string, unknown>) => T):
   catch { throw new Failure("post JSON invalid"); }
 }
 
-export function letters(raw: string): Letter[] {
-  return postJson(raw, ({ letters }) => {
-    if (!Array.isArray(letters) || !letters.every(l => l && validLetter(l))) throw new Error();
-    return letters;
-  });
-}
-
 export function opened(raw: string, ref: string): OpenLetter {
   return postJson(raw, ({ letter }) => {
     const l = letter as Letter;
@@ -59,10 +53,14 @@ export function opened(raw: string, ref: string): OpenLetter {
   });
 }
 
-export function notices(raw: string): string[] {
-  return postJson(raw, ({ notices }) => {
-    if (!Array.isArray(notices) || !notices.every(n => typeof n?.message === "string")) throw new Error();
-    return notices.map(n => n.message as string);
+export function historyPage(raw: string): { letters: Letter[]; notices: { id: string; time: number; message: string }[]; next: string | null } {
+  return postJson(raw, ({ letters, notices, next }) => {
+    if (!Array.isArray(letters) || !letters.every(l => l && validLetter(l)) ||
+        !Array.isArray(notices) || !notices.every(n => validDigest(n?.id) && Number.isSafeInteger(n.time) && typeof n.message === "string") ||
+        (next !== null && (typeof next !== "string" || !next || next.length > 128))) {
+      throw new Error();
+    }
+    return { letters, notices, next };
   });
 }
 
@@ -103,17 +101,7 @@ export function parts(text: string): string[] {
 }
 
 export function guard(home: string, credentials: { manager: string; outside: string; words: string[] }) {
-  // Compare phrases both with a space at a line break and with the break removed
-  // so a word split by a wrapped line is still caught.
-  const lineBreak = /[\r\n\v\f\x85\u2028\u2029]+/;
-  const fold = (text: string) => text.toLowerCase().replace(/\s+/gu, " ");
-  const words = credentials.words.map(fold);
-  const privateHit = (value: string) => {
-    if (!words.length) return false;
-    const spaced = fold(value);
-    const joined = fold(value.split(lineBreak).map(line => line.trim()).join(""));
-    return words.some(word => spaced.includes(word) || joined.includes(word));
-  };
+  const privateHit = privateMatcher(credentials.words);
   const redact = (value: string, page = false) => {
     const scrubbed = value.replaceAll(credentials.manager, "[redacted]").replaceAll(credentials.outside, "[redacted]");
     const cleaned = page ? redactText(scrubbed, home) : redactKeyMaterial(scrubbed);
@@ -124,13 +112,15 @@ export function guard(home: string, credentials: { manager: string; outside: str
       const fields = [l.line ?? l.to, l.about, l.reply_to ?? "", l.text];
       if (fields.some(value => redact(value) !== value)) return "redaction";
       if (privateHit(fields.join("\n"))) return "private";
-      // The decision's literal blocks accept tabs and newlines, but refuse other C0 controls and DEL.
-      if (fields.some(value => Array.from(value).some(c => c < " " && c !== "\t" && c !== "\n" || c === "\x7f"))) return "display";
+      if (fields.some(value => Array.from(value).some(hiddenCharacter))) return "display";
       return null;
     },
-    visible: (value: string) => privateHit(value) ? "[redacted]" : redact(value, true),
+    visible: (value: string) => privateHit(value) ? "[redacted]"
+      : Array.from(redact(value, true), c => hiddenCharacter(c) ? "\\u{" + c.codePointAt(0)!.toString(16) + "}" : c).join(""),
   };
 }
+
+export const SEND_LABEL = "Send it";
 
 export function brief(l: OpenLetter, due: number) {
   const blocks = [{ kind: "example", title: "Letter details", text: `To:\n${l.to}\n\nReceiver line:\n${l.line}\n\nReply id:\n${l.reply_to ?? "(none)"}\n\nSubject:\n${l.about}` }];
@@ -146,7 +136,7 @@ export function brief(l: OpenLetter, due: number) {
   blocks.push({ kind: "example", title: "Letter text", text: "Text:\n" + piece });
   return {
     topic: topicOf(reference(l)), headline: "Choose option B for the outgoing letter", due, minutes: 5, recommend: "B",
-    options: [{ key: "A", label: "Send it" }, { key: "B", label: "Do not send" }],
+    options: [{ key: "A", label: SEND_LABEL }, { key: "B", label: "Do not send" }],
     ask: { text: "Decide whether this exact draft should leave the house.", alternative: "Discard the draft.", uncertainty: "Only the owner can judge whether to share this letter." },
     whyNow: "The draft is waiting for review.",
     why: { text: "Keep the draft inside the house unless the owner approves sending it.", assumptions: [], downside: "The recipient may miss information if the draft is discarded." },
@@ -163,27 +153,35 @@ export function brief(l: OpenLetter, due: number) {
   };
 }
 
-export function page(history: Letter[], visible: (value: string) => string): string {
+export function lettersPage(visible: (value: string) => string) {
   const entities: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;" };
   const escape = (value: string) => visible(value).replace(/[&<>]/g, c => entities[c]!);
   const head = "<!doctype html><meta charset=utf-8><title>Letters</title><h1>Letters</h1>";
-  const recent = history.filter(l => l.time * 1000 > Date.now() - 30 * DAY)
-    .sort((a, b) => b.time - a.time || reference(a).localeCompare(reference(b)));
   const rows: { html: string; bytes: number }[] = [];
+  const cutoff = Date.now() - 30 * DAY;
   let bytes = Buffer.byteLength(head);
-  for (const l of recent) {
-    const words = l.text === null ? `[Unopened letter, ${l.bytes} bytes]` : escape(l.text);
-    const subject = l.about === null ? "" : `Subject: ${escape(l.about)}\n`;
-    const html = `<article><p>${new Date(l.time * 1000).toISOString()} · ${l.direction} · ${l.state}</p>`
-      + `<pre>\nFrom: ${escape(l.from)}\nTo: ${escape(l.to)}\n${subject}\n${words}</pre></article>\n`;
-    const size = Buffer.byteLength(html);
-    if (bytes + size > PAGE_HTML_MAX) break;
-    rows.push({ html, bytes: size });
-    bytes += size;
-  }
-  const omitted = () => `<p>${recent.length - rows.length} older letters omitted.</p>`;
-  if (rows.length < recent.length) {
-    while (bytes + Buffer.byteLength(omitted()) > PAGE_HTML_MAX) bytes -= rows.pop()!.bytes;
-  }
-  return head + rows.map(row => row.html).join("") + (rows.length < recent.length ? omitted() : "");
+  let count = 0;
+  return {
+    add(l: Letter, external: boolean) {
+      if (l.time * 1000 <= cutoff) return;
+      if (count++ > rows.length) return;
+      const label = external ? (l.state === "held" ? "held without release" : "sent without release") : l.state;
+      const words = l.text === null ? `[Unopened letter, ${l.bytes} bytes]` : escape(l.text);
+      const subject = l.about === null ? "" : `Subject: ${escape(l.about)}\n`;
+      const html = `<article><p>${new Date(l.time * 1000).toISOString()} · ${l.direction} · ${label}</p>`
+        + `<pre>\nFrom: ${escape(l.from)}\nTo: ${escape(l.to)}\n${subject}\n${words}</pre></article>\n`;
+      const size = Buffer.byteLength(html);
+      if (bytes + size <= PAGE_HTML_MAX) {
+        rows.push({ html, bytes: size });
+        bytes += size;
+      }
+    },
+    html() {
+      const omitted = () => `<p>${count - rows.length} older letters omitted.</p>`;
+      if (rows.length < count) {
+        while (bytes + Buffer.byteLength(omitted()) > PAGE_HTML_MAX) bytes -= rows.pop()!.bytes;
+      }
+      return head + rows.map(row => row.html).join("") + (rows.length < count ? omitted() : "");
+    },
+  };
 }

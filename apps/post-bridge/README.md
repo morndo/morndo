@@ -5,13 +5,16 @@ letters go to the Manager's regular outside digest. The bridge asks the
 owner about each eligible outgoing draft and recommends B. The owner
 chooses A to send the exact draft shown in the decision. A draft can be
 discarded after B, an answer in words, expiry, withdrawal, or a failed
-content or privacy check. A decision is due after one day and expires
-under the hub's usual decision rules.
+content or privacy check. A decision is due one day after the hub files it and expires
+under the hub's usual decision rules. During a filing outage the draft
+waits and the Manager gets one notice. A settled decision still counts
+if the owner chose the first version's A, **Send it**. Taking the answer
+back, withdrawal and decline prevent release.
 
-Use a hub that reports post bridge decision API version 2 from
+Use a hub that reports post bridge decision API version 3 from
 `morndo-decide list --capabilities --json`. The bridge requires
-`postBridgeDecisionVersion: 2` and the `answer.byOwner` field on answered
-decisions. A stock 0.12.0 hub and earlier bridge preview builds lack
+`postBridgeDecisionVersion: 3`, first-version filing lookup, and the
+owner provenance, shown label and version on answers. A stock 0.12.0 hub and earlier bridge preview builds lack
 this version. Use the board and decide commands from this checkout.
 The hub also needs a fleet and a Manager lane that can receive decisions
 and the outside digest.
@@ -72,8 +75,9 @@ node apps/post-bridge/src/main.ts "$cfg/settings.json"
 ```
 
 Use one settings directory and one bridge per home. Put one private word
-or phrase per line. Matching ignores case, and the bridge checks line
-breaks both as spaces and as wrapping inside a word. The settings file,
+or phrase per line. Matching applies Unicode NFKC and full case
+folding, then ignores whitespace. Each place can be wrapped or spaced
+independently, even inside a word. The settings file,
 credential files and word list must be regular files owned by the bridge
 user with mode 0600. The bridge keeps its lock and checkpoints beside the
 settings. A letter is identified by its sender and id. The hub uses the
@@ -116,7 +120,8 @@ MORNDO_POST_HOME="$bridge_home" "$bridge_post" start
 
 The bridge runs one inbox check. The post program drains its own bounded
 mailbox pages and keeps its continuation for future checks. The bridge
-opens up to 32 unopened letters in a pass. It also picks up letters
+uses paged local history and opens up to 32 letters per pass. It tries
+previously failed opens after fresh letters. It also picks up letters
 already opened by hand or by an interrupted pass. It checkpoints a
 sender/id pair only after the outside door accepts every part. The
 owner's decision shows the receiver's full line. A draft without a
@@ -135,12 +140,12 @@ saved line is discarded and has to be composed again.
 | 78 | Treat the inbox as having no further work. The bridge does not long-poll. |
 
 Post records incoming refusals and held-quota warnings in history. The
-bridge uses those states for the same fixed notices and keeps the text
-of the post diagnostics out of the Manager's digest. A sealed outgoing
+bridge issues one fixed notice per history notice ID and keeps the
+post diagnostics out of the Manager's digest. A sealed outgoing
 letter that is still held gets a single fixed waiting notice. An inbox
 check or open has a 50-second child deadline. The other children have
-an eight-second deadline, and each child has a 12 MiB output ceiling.
-A history response beyond that ceiling fails the pass.
+an eight-second deadline, and each child has a 12 MiB output ceiling. Local history pages hold at
+most 128 letters.
 
 ## Limits
 
@@ -156,14 +161,24 @@ A history response beyond that ceiling fails the pass.
   an approved release, the post CLI can retry its mailbox handoff.
 - Privacy checks cover the protocol's key-material patterns and the
   configured private words. They cannot recognize every sensitive fact
-  or deliberate disguise. Drafts with terminal control characters that
-  the brief renderer refuses are discarded with a fixed notice. The
+  or deliberate disguise. The bridge's display rule in
+  `src/privacy.ts` refuses controls, format characters, unassigned
+  characters, invisible characters and nonstandard blanks. Space,
+  tabs, line breaks and visible emoji characters are allowed. The
+  same approval rule runs before filing and before release. The post
+  program's `crates/post/src/text.rs` sanitizer handles terminal output. The
   `letters` page applies the protocol's display redaction and hides fields
   that match the private list. A failed transfer can leave the last
   published page visible. Under the hub's 4 MiB limit, the page keeps the
   newest letters and counts the older letters it omits. Unopened letters
   show size and state.
-- Anyone who can control the bridge user, its executables, credentials,
-  settings, or home can act with that access. The Manager's outside
+- The same user on this machine can use `morndo-post release` without
+  the owner's answer. Give composing agents a different OS user and
+  keep the draft home private to the bridge user. When mail leaves
+  without a recorded bridge release attempt, the Manager gets one
+  notice and the page says “sent without release”. An interrupted
+  approved release attempt can be indistinguishable from a separate
+  release in the same interval. Anyone who controls the bridge
+  executables, credentials, settings, or home can act with that access. The Manager's outside
   digest and the owner page retain their own copies in the hub. Backups
   and previously delivered letters have their own retention.

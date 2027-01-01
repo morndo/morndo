@@ -5,10 +5,26 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { CommandFailure, commands, credentials, Failure, settings, Stop } from "./commands.ts";
-import { brief, DAY, digestOf, guard, hash, keyOf, letters, notices, opened, page, parts, reference, sender, topicOf, validDecision, validDigest } from "./letters.ts";
+import {
+  brief, DAY, digestOf, guard, hash, historyPage, keyOf, lettersPage, opened, parts,
+  reference, SEND_LABEL, sender, topicOf, validDecision, validDigest, type Letter, type OpenLetter,
+} from "./letters.ts";
 
-type Entry = { digest: string; due: number; decision?: string; finished?: boolean; reject?: "redaction" | "private" | "display" | "decision" };
-type Decision = { id: string; version: number; status: string; topic: string; answer: null | { byOwner: boolean; kind: string; key?: string }; brief: ReturnType<typeof brief> };
+type Entry = {
+  digest: string;
+  due?: number;
+  decision?: string;
+  finished?: boolean;
+  releaseStarted?: boolean;
+  filingNotified?: boolean;
+  reject?: "redaction" | "private" | "display" | "decision" | undefined;
+};
+type Decision = {
+  id: string; version: number; status: string; topic: string;
+  answer: null | { byOwner: boolean; version: number | null; kind: string; key?: string; label?: string };
+  brief: ReturnType<typeof brief>;
+};
+type Filing = { id: string; due: number };
 const closed = (request: Decision) => ["withdrawn", "expired", "settled", "declined"].includes(request.status);
 const notice = {
   private: "An outgoing letter was discarded by the private word rule.",
@@ -35,6 +51,17 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
       throw error;
     }
   };
+  async function* history() {
+    let after: string | null = null;
+    do {
+      const cursor: string[] = after === null ? [] : ["--after", after];
+      const page = historyPage(await post(["history", "--json", "--limit", "128", ...cursor]));
+      if (page.next !== null && (page.next === after || page.letters.length === 0)) throw new Failure("post history cursor invalid");
+      after = page.next;
+      yield page;
+    } while (after !== null);
+  }
+
   try {
     const status = JSON.parse(await post(["status", "--json"])) as { stopped?: boolean; drafts?: boolean; joined?: boolean };
     if (status.stopped === true) return;
@@ -43,164 +70,262 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
     const filtering = guard(config.home, keys);
     const decide = (args: string[], input?: string) => run("decide", args, input, keys.manager);
     const capabilities = JSON.parse(await decide(["list", "--capabilities", "--json"])) as { postBridgeDecisionVersion?: number };
-    if (capabilities?.postBridgeDecisionVersion !== 2) throw new Failure("The hub needs post bridge decision support.");
-    const tell = (key: string, from: string, input: string) => run("board", ["tell", "--from", from, "--key", key, "-"], input, keys.outside);
-    const conditions = new Set<Condition>();
-    const history = async () => {
-      const raw = await post(["history", "--json"]);
-      for (const note of notices(raw)) {
-        if (note.startsWith("REFUSED a letter:")) conditions.add(note === "REFUSED a letter: the held quota is full" ? "full" : "refused");
-      }
-      return letters(raw);
-    };
+    if (capabilities?.postBridgeDecisionVersion !== 3) throw new Failure("The hub needs post bridge decision support.");
+    const tell = (key: string, from: string, input: string) => run(
+      "board", ["tell", "--from=" + from, "--key=" + key, "--", "-"], input, keys.outside,
+    );
+
     const show = async (id: string): Promise<Decision> => {
       const value = JSON.parse(await decide(["show", id, "--json"])) as Decision;
       if (value?.id !== id || !value.brief || typeof value.version !== "number" || typeof value.status !== "string") {
         throw new Failure("decision JSON invalid");
       }
-      if (value.answer !== null && typeof value.answer?.byOwner !== "boolean") {
+      if (value.answer !== null && (typeof value.answer?.byOwner !== "boolean" ||
+          (value.answer.byOwner && !Number.isSafeInteger(value.answer.version)))) {
         throw new Failure("The hub needs post bridge decision support.");
       }
       return value;
+    };
+    const recover = async (ref: string): Promise<Filing | null> => {
+      const { filing } = JSON.parse(await decide(["list", "--letter-topic=" + topicOf(ref), "--json"])) as { filing: Filing | null };
+      if (filing !== null && (!validDecision(filing?.id) || !Number.isSafeInteger(filing.due))) {
+        throw new Failure("first decision filing invalid");
+      }
+      return filing;
+    };
+    const settle = async (request: Decision | undefined) => {
+      if (request && !closed(request)) await decide(["settle", request.id]);
     };
 
     const read = state.prepare("SELECT value FROM bridge WHERE id = ?");
     const write = state.prepare("INSERT INTO bridge (id,value) VALUES (?,?) ON CONFLICT (id) DO UPDATE SET value=excluded.value");
     const remove = state.prepare("DELETE FROM bridge WHERE id = ?");
     const get = (id: string) => read.get(id)?.value as string | undefined;
-    const put = (ref: string, entry: Entry) => write.run("out/" + ref, JSON.stringify(entry));
-    const recover = async (ref: string) => {
-      const values = JSON.parse(await decide(["list", "--json"])) as { id: string; topic: string }[];
-      const matches = values.filter(item => item.topic === topicOf(ref));
-      if (matches.length > 1 || (matches[0] && !validDecision(matches[0].id))) throw new Failure("decision recovery ambiguous");
-      return matches[0]?.id;
+    const entryFor = (ref: string): Entry | undefined => {
+      const raw = get("out/" + ref);
+      return raw ? JSON.parse(raw) as Entry : undefined;
     };
+    const put = (ref: string, entry: Entry) => write.run("out/" + ref, JSON.stringify(entry));
 
-    const drafts = letters(await post(["drafts", "--json"]));
-    const before = await history();
-    const byRef = new Map(before.filter(l => l.direction === "outgoing").map(l => [reference(l), l]));
-    for (const draft of drafts) byRef.set(reference(draft), draft);
+    const conditions = new Set<Condition>();
     let incomplete = false;
-    const attempt = async (label: string, work: () => Promise<void>) => {
-      try { await work(); }
+    const attempt = async (label: string, work: () => Promise<void>): Promise<boolean> => {
+      try { await work(); return true; }
       catch (err) {
         if (err instanceof Stop || err instanceof HomeStopped) throw err;
         if (err instanceof CommandFailure && err.message.startsWith("post ")) {
-          if (err.code === 67) { conditions.add("refused"); return; }
-          if (err.code === 75 || err.code === 77) { conditions.add("full"); return; }
-          if (err.code === 78 || (err.code === 66 && /^post (read|release|discard) /.test(err.message))) return;
+          if (err.code === 67) { conditions.add("refused"); return false; }
+          if (err.code === 75 || err.code === 77) { conditions.add("full"); return false; }
+          if (err.code === 78 || (err.code === 66 && /^post (read|release|discard) /.test(err.message))) return false;
         }
         incomplete = true;
         console.error(label + " " + (err instanceof Failure ? err.message : "invalid response or state"));
+        return false;
       }
     };
-    const tracked = state.prepare("SELECT substr(id, 5) AS ref FROM bridge WHERE id LIKE 'out/%'").all();
-    const draftRefs = new Set([...tracked.map(row => String(row.ref)), ...drafts.map(reference)]);
-    for (const ref of draftRefs) {
-      await attempt(keyOf(ref), async () => {
-        const letter = byRef.get(ref);
-        const saved = get("out/" + ref);
-        const id = letter?.id;
-        let entry = saved ? JSON.parse(saved) as Entry : undefined;
-        if (!letter || !id) {
-          if (entry?.decision && !entry.finished && validDecision(entry.decision) && !closed(await show(entry.decision))) {
-            await decide(["settle", entry.decision]);
+
+    const external = (letter: Letter) => letter.direction === "outgoing" &&
+      (letter.state === "sent" || letter.state === "held") && !entryFor(reference(letter))?.releaseStarted;
+
+    const outgoing = async (letter: OpenLetter) => {
+      const ref = reference(letter);
+      const key = "letter:" + keyOf(ref);
+      let entry = entryFor(ref);
+      const left = letter.state === "held" || letter.state === "sent";
+      if (left) {
+        if (external(letter) && letter.state === "sent" && !get("external/" + ref)) {
+          await tell(key + ":external", "Post bridge", "An outgoing letter was sent without a bridge release.");
+          write.run("external/" + ref, String(letter.time));
+        }
+        if (entry?.finished || letter.state === "held" && !external(letter)) return;
+        const id = entry?.decision ?? (entry ? (await recover(ref))?.id : undefined);
+        if (id) await settle(await show(id));
+        if (entry) put(ref, { ...entry, finished: true });
+        return;
+      }
+      if (entry?.finished || (!entry && letter.state !== "draft")) return;
+      const previous = entry;
+      if (!entry) {
+        if (!validDigest(letter.digest)) throw new Failure("draft digest invalid");
+        entry = { digest: letter.digest };
+        put(ref, entry);
+      }
+      if (!validDigest(entry.digest) || (entry.decision !== undefined && !validDecision(entry.decision))) {
+        throw new Failure("bridge state invalid");
+      }
+      if (letter.state === "draft" && entry.releaseStarted) {
+        // A previous attempt did not seal the draft. A fresh authorization is required to try again.
+        entry.releaseStarted = false;
+        put(ref, entry);
+      }
+      const matching = letter.line !== null && letter.digest === entry.digest && digestOf(letter) === entry.digest;
+      if (!entry.decision) {
+        const found = previous ? await recover(ref) : null;
+        if (found) {
+          entry.decision = found.id;
+          entry.due = found.due;
+          put(ref, entry);
+        }
+      }
+      if (!entry.decision && !entry.reject) {
+        entry.reject = filtering.rule(letter) ?? (!matching || letter.state !== "draft" ? "decision" : undefined);
+        if (!entry.reject) {
+          try {
+            // The hub sets due using its clock when the first filing commits.
+            const id = (await decide(["new", "-", "--json"], JSON.stringify(brief(letter, Date.now() + DAY)))).trim();
+            const found = await recover(ref);
+            if (!validDecision(id) || found?.id !== id) throw new Failure("decision filing invalid");
+            put(ref, { ...entry, decision: id, due: found.due });
+          } catch (error) {
+            if (error instanceof Stop) throw error;
+            if (!entry.filingNotified) {
+              await tell(key + ":filing", "Post bridge", "An outgoing letter is waiting for its owner decision to be filed.");
+              put(ref, { ...entry, filingNotified: true });
+            }
+            throw error;
           }
-          remove.run("out/" + ref);
           return;
         }
-        if (entry?.finished) return;
-        if (letter.text === null) throw new Failure("outgoing letter content missing");
-        if (!entry) {
-          if (!validDigest(letter.digest)) throw new Failure("draft digest invalid");
-          entry = { digest: letter.digest, due: Date.now() + DAY };
-          const rule = filtering.rule(letter);
-          if (rule) entry.reject = rule;
-          else if (!letter.line || digestOf(letter) !== entry.digest) entry.reject = "decision";
-          put(ref, entry);
-        }
-        if (!validDigest(entry.digest) || (entry.decision !== undefined && !validDecision(entry.decision))) throw new Failure("bridge state invalid");
-        const matching = letter.line !== null && letter.digest === entry.digest && digestOf(letter) === entry.digest;
-        if (!entry.decision && !entry.reject) {
-          // A lost response from new can leave an already-filed decision under this draft's unique topic.
-          const recovered = saved ? await recover(ref) : undefined;
-          if (recovered) entry.decision = recovered;
-          if (!entry.decision && (!matching || letter.state !== "draft" || Date.now() >= entry.due)) entry.reject = "decision";
-          if (!entry.decision && !entry.reject) {
-            const rule = filtering.rule(letter);
-            if (rule) entry.reject = rule;
-            else {
-              const result = (await decide(["new", "-", "--json"], JSON.stringify(brief(letter, entry.due)))).trim();
-              if (!validDecision(result)) throw new Failure("decision id invalid");
-              entry.decision = result;
-              put(ref, entry);
-              return;
+      }
+
+      const request = entry.decision ? await show(entry.decision) : undefined;
+      if (!entry.reject) {
+        const expected = brief(letter, entry.due ?? 0);
+        const intact = matching && request?.version === 1 && request.topic === expected.topic &&
+          request.brief.due === entry.due && isDeepStrictEqual(request.brief.blocks, expected.blocks) &&
+          isDeepStrictEqual(request.brief.options, expected.options);
+        const answer = request?.answer;
+        if (letter.state === "draft" && intact && request && (request.status === "open" || request.status === "settled")) {
+          if (request.status === "open" && answer?.byOwner !== true) return;
+          const approved = answer?.byOwner === true && answer.version === 1 && answer.kind === "option" &&
+            answer.key === "A" && answer.label === SEND_LABEL;
+          entry.reject = approved ? guard(config.home, credentials(config)).rule(letter) ?? undefined : "decision";
+          if (approved && !entry.reject) {
+            entry.releaseStarted = true;
+            put(ref, entry);
+            try { await post(["release", "--json", "--", letter.id, entry.digest]); }
+            catch (err) {
+              if (!(err instanceof CommandFailure) || err.code !== 68) throw err;
+              entry.releaseStarted = false;
+              entry.reject = "decision";
             }
           }
-          put(ref, entry);
-        }
-        // Already released letters are immutable and may still be awaiting a mailbox receipt.
-        const request = entry.decision ? await show(entry.decision) : undefined;
-        if (letter.state === "held") return;
-        if (letter.state !== "sent" && !entry.reject) {
-          const expected = brief(letter, entry.due);
-          const intact = matching && request?.version === 1 && request.topic === expected.topic &&
-            request.brief.due === entry.due && isDeepStrictEqual(request.brief.blocks, expected.blocks) &&
-            isDeepStrictEqual(request.brief.options, expected.options);
-          if (letter.state === "draft" && intact && request && !closed(request)) {
-            if (request.status !== "open" || request.answer?.byOwner !== true) return;
-            if (request.answer.kind === "option" && request.answer.key === "A") {
-              // show is the last child before release. Part A checks the same digest again under the home lock.
-              try { await post(["release", id, entry.digest, "--json"]); }
-              catch (err) {
-                if (!(err instanceof CommandFailure) || err.code !== 68) throw err;
-                entry.reject = "decision";
-              }
-            } else entry.reject = "decision";
-          } else entry.reject = "decision";
-          if (entry.reject) put(ref, entry);
-        }
-        if (entry.reject && letter.state !== "sent") {
-          await post(["discard", id]);
-          await tell("letter:" + keyOf(ref) + ":discard", "Post bridge", notice[entry.reject]);
-        }
-        if (entry.decision && request && !closed(request)) await decide(["settle", entry.decision]);
-        // Keep the pairing through the history window, including discarded drafts.
-        put(ref, { ...entry, finished: true });
-      });
-    }
+        } else entry.reject = "decision";
+      }
+
+      if (entry.reject) {
+        put(ref, entry);
+        await post(["discard", "--", letter.id]);
+        await tell(key + ":discard", "Post bridge", notice[entry.reject]);
+      }
+      await settle(request);
+      put(ref, { ...entry, finished: true });
+    };
 
     let fetched = false;
     await attempt("inbox", async () => {
       await post(["list", "--json"]);
       fetched = true;
     });
+
+    state.exec("CREATE TEMP TABLE live (id TEXT PRIMARY KEY); CREATE TEMP TABLE waiting (id TEXT PRIMARY KEY)");
+    const seen = state.prepare("INSERT OR IGNORE INTO live VALUES (?)");
+    const wait = state.prepare("INSERT OR IGNORE INTO waiting VALUES (?)");
     let opens = 0;
-    const inbox = (await history()).filter(l => l.direction === "incoming" && (l.state === "new" || l.state === "read"));
-    const pending = [...inbox.filter(l => l.state === "read"), ...inbox.filter(l => l.state === "new")];
-    for (const letter of pending) {
-      const ref = reference(letter);
-      const checkpoint = "in/" + ref;
-      if (get(checkpoint)) continue;
-      if (letter.text === null && (!fetched || opens >= 32)) continue;
+    let tries = 0;
+    const open = async (ref: string) => {
+      tries++;
+      const deferred = "deferred/" + ref;
+      let mail: OpenLetter | undefined;
+      if (await attempt(keyOf(ref), async () => { mail = opened(await post(["read", "--json", "--", ref]), ref); })) {
+        remove.run(deferred);
+        opens++;
+      } else write.run(deferred, String(Date.now()));
+      return mail;
+    };
+    const deliver = async (mail: OpenLetter) => {
+      const ref = reference(mail);
       await attempt(keyOf(ref), async () => {
-        let mail = letter;
-        if (mail.text === null) {
-          opens++;
-          mail = opened(await post(["read", ref, "--json"]), ref);
-        }
-        if (mail.text === null) throw new Failure("opened letter content missing");
         for (const [index, text] of parts(mail.text).entries()) {
           await tell(`letter:${keyOf(ref)}:${index + 1}`, sender(mail.from), text);
         }
-        write.run(checkpoint, String(mail.time));
+        write.run("in/" + ref, String(mail.time));
       });
+    };
+    const cutoff = Math.floor(Date.now() / 1000) - 30 * DAY / 1000;
+    for await (const batch of history()) {
+      for (const item of batch.notices) {
+        if (!item.message.startsWith("REFUSED a letter:") || get("notice/" + item.id)) continue;
+        await attempt("post notice", async () => {
+          const condition = item.message === "REFUSED a letter: the held quota is full" ? "full" : "refused";
+          await tell(`letter:${keyOf(item.id)}:notice`, "Post bridge", healthNotice[condition]);
+          write.run("notice/" + item.id, String(item.time));
+        });
+      }
+      for (const letter of batch.letters) {
+        if (letter.time <= cutoff) continue;
+        const ref = reference(letter);
+        if (letter.direction === "outgoing" && letter.text !== null) {
+          seen.run("out/" + ref);
+          const outgoingLetter: OpenLetter = letter;
+          await attempt(keyOf(ref), () => outgoing(outgoingLetter));
+        } else if (letter.direction === "incoming" && !get("in/" + ref)) {
+          if (letter.text !== null && letter.state === "read") await deliver(letter);
+          else if (letter.state === "new" && get("deferred/" + ref)) wait.run("deferred/" + ref);
+          else if (letter.state === "new" && fetched && opens < 32 && tries < 64) {
+            const mail = await open(ref);
+            if (mail) await deliver(mail);
+          }
+        }
+      }
     }
-    state.prepare("DELETE FROM bridge WHERE id LIKE 'in/%' AND CAST(value AS INTEGER) <= ?")
-      .run(Math.floor(Date.now() / 1000) - 30 * DAY / 1000);
+    if (fetched && opens < 32 && tries < 64) {
+      const deferred = state.prepare("SELECT waiting.id FROM waiting JOIN bridge USING(id) ORDER BY CAST(value AS INTEGER), id LIMIT 64").all();
+      for (const row of deferred) {
+        if (opens >= 32 || tries >= 64) break;
+        const mail = await open(String(row.id).slice("deferred/".length));
+        if (mail) await deliver(mail);
+      }
+    }
 
-    const latest = await history();
-    if (latest.some(l => l.direction === "outgoing" && l.state === "held")) conditions.add("held");
+    // Recover orphaned filings even if a restatement changed the public topic.
+    const missing = state.prepare(`SELECT bridge.id FROM bridge LEFT JOIN live USING(id)
+      WHERE bridge.id LIKE 'out/%' AND live.id IS NULL AND bridge.id > ? ORDER BY bridge.id LIMIT 128`);
+    let after = "";
+    for (;;) {
+      const rows = missing.all(after);
+      if (!rows.length) break;
+      for (const row of rows) {
+        after = String(row.id);
+        const ref = after.slice("out/".length);
+        await attempt(keyOf(ref), async () => {
+          const entry = entryFor(ref)!;
+          if (!entry.finished) {
+            const id = entry.decision ?? (await recover(ref))?.id;
+            if (id) await settle(await show(id));
+          }
+          remove.run("out/" + ref);
+        });
+      }
+    }
+    state.prepare(`DELETE FROM bridge WHERE (id LIKE 'in/%' OR id LIKE 'notice/%' OR id LIKE 'external/%')
+      AND CAST(value AS INTEGER) <= ?`).run(cutoff);
+    state.prepare("DELETE FROM bridge WHERE id LIKE 'deferred/%' AND CAST(value AS INTEGER) <= ?").run(cutoff * 1000);
+
+    const page = lettersPage(filtering.visible);
+    for await (const batch of history()) {
+      for (const letter of batch.letters) {
+        if (letter.direction === "outgoing" && letter.state === "draft") {
+          const ref = reference(letter);
+          const entry = entryFor(ref);
+          // The local home still has an unsealed draft after the attempt.
+          // A separate release after this observation needs its own notice.
+          if (entry?.releaseStarted) put(ref, { ...entry, releaseStarted: false });
+        }
+        if (letter.direction === "outgoing" && letter.state === "held" && !external(letter)) conditions.add("held");
+        page.add(letter, external(letter));
+      }
+    }
     for (const condition of Object.keys(healthNotice) as Condition[]) {
       const id = "health/" + condition;
       const saved = get(id);
@@ -215,7 +340,7 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
         if (!conditions.has(condition) && fetched && !incomplete) remove.run(id);
       });
     }
-    const html = page(latest, filtering.visible);
+    const html = page.html();
     const digest = hash(html);
     if (get("page") !== digest) {
       await run("board", ["page", "put", "letters", "-", "--title", "Letters"], html, keys.manager);

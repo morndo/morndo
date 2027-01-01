@@ -48,6 +48,8 @@ accepts every part. Opened letters without that checkpoint are retried.
 The hub keeps the door keys for the 30-day letter window. The draft
 digest binds the receiver's full line, and the bridge checks it against
 the filed version and the current home before
-an authenticated owner choice of A releases it. The bridge checks its
+an authenticated owner choice of the filed version's “Send it” releases
+it. The bridge audits letters sent without a recorded bridge attempt and
+builds the cockpit page from bounded history pages. The bridge checks its
 local stop file on each pass and leaves the home stopped until explicitly
 started.

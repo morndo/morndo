@@ -13,15 +13,16 @@ const subject = "Pots";
 const fakeLine = receiver + "#" + "2".repeat(26);
 const trace: [number, ...string[]][] = [
   [0, "status", "--json"], [0, "list", "--json"], [0, "history", "--json"],
+  [0, "history", "--json", "--limit", "2"], [0, "history", "--json", "--limit", "2", "--after", "$cursor"],
   [0, "stop"], [0, "status", "--json"], [0, "history", "--json"], [70, "list", "--json"],
-  [70, "read", "$reference", "--json"], [0, "start"],
+  [70, "read", "--json", "--", "$reference"], [0, "start"],
   [65, "read", "sample-invalid-reference", "--json"], [66, "read", "0".repeat(16), "--json"],
-  [0, "read", "$reference", "--json"], [0, "read", "$reference", "--json"], [0, "list", "--json"],
-  [0, "read", "--json"], [0, "drafts", "--json"], [68, "release", "$draft", "$wrong", "--json"],
-  [0, "release", "$draft", "$digest", "--json"], [0, "release", "$draft", "$digest", "--json"],
+  [0, "read", "--json", "--", "$reference"], [0, "read", "--json", "--", "$reference"], [0, "list", "--json"],
+  [0, "read", "--json"], [0, "drafts", "--json"], [68, "release", "--json", "--", "$draft", "$wrong"],
+  [0, "release", "--json", "--", "$draft", "$digest"], [0, "release", "--json", "--", "$draft", "$digest"],
   [67, "discard", "$draft"], [0, "discard", "$discard"], [0, "discard", "$discard"],
   [0, "drafts", "--json"], [0, "history", "--json"], [0, "stop"], [0, "status", "--json"],
-  [70, "release", "$draft", "$digest", "--json"], [0, "start"], [0, "status", "--json"],
+  [70, "release", "--json", "--", "$draft", "$digest"], [0, "start"], [0, "status", "--json"],
 ];
 const digestOf = (line: string, text: string, reply: string | null, about: string) =>
   createHash("sha256").update(JSON.stringify([line, about, reply, text])).digest("hex");
@@ -42,7 +43,11 @@ function normalized(value: unknown, names: Variables): unknown {
   }
   if (value !== null && typeof value === "object") {
     return Object.fromEntries(Object.entries(value).map(([key, item]) => {
-      if (key === "time") {
+      if (key === "next" && item !== null) {
+        assert.match(item, /^\d+\/[^/]+\/[a-f0-9]{16}$/);
+        return [key, "$cursor"];
+      }
+      if (key === "time" || (key === "unanswered_since" && item !== null)) {
         assert(Number.isInteger(item) && item > 0);
         return [key, "$time"];
       }
@@ -63,15 +68,40 @@ async function sample(run: Program, names: Variables) {
     $digest: digestOf(names.$line, outgoing, names.$reply, subject),
   };
   const observations = [];
+  let cursor: string | null = null;
+  let opened = false;
+  const pagedRows: { id: string; from: string; time: number }[] = [];
   for (const [index, [expected, ...args]] of trace.entries()) {
-    const { code, stdout } = await run(args.map(arg => values[arg as keyof typeof values] ?? arg));
+    const { code, stdout } = await run(args.map(arg => arg === "$cursor" ? cursor! : values[arg as keyof typeof values] ?? arg));
     assert.equal(code, expected, `post ${args[0]} at step ${index + 1}`);
     const value = args.includes("--json") && code === 0 ? JSON.parse(stdout) : null;
-    if (args[0] === "history" && index < 6) {
+    if (args[0] === "read" && value?.letter) opened = true;
+    if (args[0] === "history" && !opened) {
       const row = value.letters.find((l: { id: string }) => l.id === names.$incoming);
-      assert.equal(row.about, null);
-      assert.equal(row.text, null);
-      assert.equal(row.bytes, Buffer.byteLength(incoming));
+      if (row) {
+        assert.equal(row.about, null);
+        assert.equal(row.text, null);
+        assert.equal(row.bytes, Buffer.byteLength(incoming));
+      }
+      if (args.includes("--limit")) {
+        assert(value.letters.length <= 2);
+        for (const l of value.letters) {
+          const previous = pagedRows.at(-1);
+          assert(!previous || previous.time > l.time || previous.time === l.time &&
+            (previous.from < l.from || previous.from === l.from && previous.id < l.id));
+          pagedRows.push(l);
+        }
+        cursor = value.next;
+        if (!args.includes("--after")) {
+          assert(typeof cursor === "string");
+          continue;
+        }
+        assert.equal(cursor, null);
+        assert.equal(new Set(pagedRows.map(row => row.id)).size, 3);
+        // Generated ids can sort differently at the same second. Compare the
+        // whole traversal after checking each program's page boundaries.
+        value.letters = pagedRows;
+      }
     }
     if (args[0] === "drafts" && value.letters.length) {
       const draft = value.letters.find((l: { id: string }) => l.id === names.$draft);
