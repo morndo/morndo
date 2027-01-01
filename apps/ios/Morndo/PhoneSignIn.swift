@@ -20,6 +20,9 @@ struct SignInForm {
         return result + [.button, .address]
     }
 
+    /// The white laid over the page behind the address field; its hint has to stay readable on it.
+    static let fieldTint = 0.1
+
     static func button(busy: Bool, checking: Bool) -> String {
         if busy { return "Waiting for your passkey…" }
         return checking ? "Try again" : "Sign in with your passkey"
@@ -145,7 +148,9 @@ struct PhoneSignIn: View {
 
     @ViewBuilder private var address: some View {
         if form.showsField {
-            TextField("Hub address", text: $session.addressText)
+            TextField(text: $session.addressText, prompt: Text("Hub address").foregroundStyle(PhoneColor.secondary)) {
+                Text("Hub address")
+            }
                 .textContentType(.URL)
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
@@ -153,7 +158,7 @@ struct PhoneSignIn: View {
                 .phoneSans(16)
                 .padding(.horizontal, 16).padding(.vertical, 10)
                 .frame(minHeight: 44)
-                .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background(.white.opacity(SignInForm.fieldTint), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .focused($focused)
                 // A known address means the person asked to change it: the keyboard comes with the field.
                 .onAppear { if form.host != nil { focused = true } }

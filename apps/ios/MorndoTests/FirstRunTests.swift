@@ -33,6 +33,28 @@ import Testing
         #expect(PhoneSession.greetingDuration(presentSignIn: true) == .milliseconds(900))
     }
 
+    @Test func theAddressHintIsReadableInItsField() {
+        let (page, hint) = (Tokens.Color.bg, Tokens.Color.text2)
+        func linear(_ channel: Double) -> Double {
+            let value: Double = channel / 255
+            if value <= 0.04045 { return value / 12.92 }
+            return pow((value + 0.055) / 1.055, 2.4)
+        }
+        func luminance(_ red: Double, _ green: Double, _ blue: Double) -> Double {
+            let r: Double = 0.2126 * linear(red)
+            let g: Double = 0.7152 * linear(green)
+            let b: Double = 0.0722 * linear(blue)
+            return r + g + b
+        }
+        let tint: Double = SignInForm.fieldTint
+        func lit(_ channel: Double) -> Double { channel + (255 - channel) * tint }
+        let behind: Double = luminance(lit(page.red), lit(page.green), lit(page.blue))
+        let words: Double = luminance(hint.red, hint.green, hint.blue)
+        let ratio: Double = (words + 0.05) / (behind + 0.05)
+        #expect(hint.alpha == 1)
+        #expect(ratio >= 4.5)
+    }
+
     #if DEBUG
     @Test func aJourneyClearsOnlyItsFirstLaunchAddress() throws {
         let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
