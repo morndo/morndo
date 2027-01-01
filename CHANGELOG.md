@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.13.0](https://github.com/morndo/morndo/compare/v0.12.0...v0.13.0) (2027-01-01)
+
+
+### Features
+
+* **post:** carry letters to the Manager and the owner ([#368](https://github.com/morndo/morndo/issues/368)) ([ba98388](https://github.com/morndo/morndo/commit/ba98388dd7dc51f79abd7a014f12929d2d378b76))
+* **post:** send sealed letters between two houses ([#366](https://github.com/morndo/morndo/issues/366)) ([0634e22](https://github.com/morndo/morndo/commit/0634e223884c6cca196874ba78640c142f15ad3a))
+
+
+### Bug Fixes
+
+* **hub:** keep an open question as it was filed ([#367](https://github.com/morndo/morndo/issues/367)) ([b2cc868](https://github.com/morndo/morndo/commit/b2cc8682031ad66192bfc8b44af8f228570439ae))
+
 ## [0.12.0](https://github.com/morndo/morndo/compare/v0.11.0...v0.12.0) (2027-01-01)
 
 
