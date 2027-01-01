@@ -139,8 +139,9 @@ saved line is discarded and has to be composed again.
 | 75, 77 | Leave remaining work in post and send one fixed limit notice for the continuing condition. |
 | 78 | Treat the inbox as having no further work. The bridge does not long-poll. |
 
-Post records incoming refusals and held-quota warnings in history. The
-bridge issues one fixed notice per history notice ID and keeps the
+Post records incoming refusals, held-quota warnings and missing letters
+in history. The bridge issues up to 16 fixed notices per pass, one per
+history notice ID, and keeps the
 post diagnostics out of the Manager's digest. A sealed outgoing
 letter that is still held gets a single fixed waiting notice. An inbox
 check or open has a 50-second child deadline. The other children have

@@ -642,11 +642,14 @@ it("reports a second refusal even while the first remains in history", async () 
   await good();
   await good();
   expect(await messages()).toHaveLength(1);
-  save({ letters: [], notices: [note, note] });
+  const missing = { ...note, message: "2 letter(s) from larch@fern are missing" };
+  save({ letters: [], notices: [note, note, missing] });
   await good();
   await good();
-  expect(await messages()).toEqual(Array.from({ length: 2 }, () =>
-    expect.objectContaining({ text: "The letter home or mailbox refused an operation." })));
+  const delivered = await messages();
+  expect(delivered).toHaveLength(3);
+  expect(delivered.filter(item => (item as { text: string }).text === "The letter home or mailbox refused an operation.")).toHaveLength(2);
+  expect(delivered).toContainEqual(expect.objectContaining({ text: "The letter home reported missing letters." }));
 });
 
 async function settle(id: string) {

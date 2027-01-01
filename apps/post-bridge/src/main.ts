@@ -254,11 +254,16 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
     };
     const cutoff = Math.floor(Date.now() / 1000) - 30 * DAY / 1000;
     for await (const batch of history()) {
+      let noticeAttempts = 0;
       for (const item of batch.notices) {
-        if (!item.message.startsWith("REFUSED a letter:") || get("notice/" + item.id)) continue;
+        if (get("notice/" + item.id)) continue;
+        if (noticeAttempts++ >= 16) break;
         await attempt("post notice", async () => {
-          const condition = item.message === "REFUSED a letter: the held quota is full" ? "full" : "refused";
-          await tell(`letter:${keyOf(item.id)}:notice`, "Post bridge", healthNotice[condition]);
+          const text = item.message === "REFUSED a letter: the held quota is full" ? healthNotice.full
+            : item.message.startsWith("REFUSED a letter:") ? healthNotice.refused
+              : item.message.endsWith(" are missing") ? "The letter home reported missing letters."
+                : "The letter home reported a delivery notice.";
+          await tell(`letter:${keyOf(item.id)}:notice`, "Post bridge", text);
           write.run("notice/" + item.id, String(item.time));
         });
       }
