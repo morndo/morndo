@@ -5,6 +5,7 @@ pub struct Fail {
     pub code: u8,
     pub why: String,
     pub join_refused: bool,
+    pub retry_at: Option<u64>,
 }
 
 impl Fail {
@@ -13,7 +14,17 @@ impl Fail {
             code,
             why: why.into(),
             join_refused: false,
+            retry_at: None,
         }
+    }
+
+    pub fn limited(retry_at: u64) -> Self {
+        let mut error = Self::new(
+            77,
+            format!("the mailbox's daily limit was reached; retry at Unix time {retry_at}"),
+        );
+        error.retry_at = Some(retry_at);
+        error
     }
 
     pub fn input(why: &str) -> Self {

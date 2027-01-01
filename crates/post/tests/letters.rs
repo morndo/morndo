@@ -225,6 +225,7 @@ fn mailbox_enforces_a_sliding_day_and_counts_a_retried_send_once() {
     fs::write(&clock, (NOW - 3600).to_string()).unwrap();
     assert_eq!(p.a.run(&["send", "bob@lab", "still held"]).code, Some(77));
     fs::write(&clock, (NOW + DAY).to_string()).unwrap();
+    p.a.clock(NOW + DAY);
     p.a.run(&["list"]).ok();
     p.b.run(&["list"]).ok();
     assert_eq!(

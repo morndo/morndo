@@ -101,6 +101,7 @@ fn release_reports_its_own_receipt_with_later_letters_waiting() {
     assert_eq!(release(&p.a, &first).code, Some(77));
     assert_eq!(release(&p.a, &second).code, Some(77));
     std::fs::write(clock, (NOW + DAY).to_string()).unwrap();
+    p.a.clock(NOW + DAY);
     release(&p.a, &first).ok();
     assert_eq!(release(&p.a, &second).code, Some(77));
 }
@@ -722,4 +723,64 @@ fn randomized_receipts_survive_paging_failures_and_restarts_in_sender_order() {
         assert!(p.b.json(&["read"])["letter"].is_null(), "seed {seed}");
         assert_eq!(shown, expected, "seed {seed}");
     }
+}
+
+#[test]
+fn a_full_pair_keeps_other_letters_moving() {
+    let _test = isolate();
+    let p = pair();
+    let c = Home::new();
+    p.mail.admit(&c, "sedge@lab", &p.proxy.url, false);
+    p.a.add(&c);
+    c.add(&p.a);
+    let clock = p.mail.store.join("clock");
+    std::fs::write(&clock, NOW.to_string()).unwrap();
+    p.a.clock(NOW);
+    for _ in 0..20 {
+        p.a.send("bob@lab", "waiting for reed");
+    }
+    assert_eq!(
+        p.a.run(&["send", "bob@lab", "still waiting"]).code,
+        Some(77)
+    );
+    let before = p.proxy.bytes().len();
+    p.a.run(&["list"]).ok();
+    assert!(!String::from_utf8_lossy(&p.proxy.bytes()[before..]).contains("/send"));
+
+    std::fs::write(&clock, (NOW + DAY).to_string()).unwrap();
+    p.a.clock(NOW + DAY);
+    p.a.send("sedge@lab", "another route");
+    assert_eq!(p.a.state()["outbox"].as_array().unwrap().len(), 1);
+    assert_eq!(c.json(&["read"])["letter"]["text"], "another route");
+}
+
+#[test]
+fn a_full_pair_does_not_spend_writes_and_receipts_can_drain_it() {
+    let _test = isolate();
+    let p = pair();
+    let clock = p.mail.store.join("clock");
+    std::fs::write(&clock, NOW.to_string()).unwrap();
+    for _ in 0..20 {
+        p.a.send("bob@lab", "queued");
+    }
+    let next = NOW + DAY;
+    std::fs::write(&clock, next.to_string()).unwrap();
+    assert_eq!(p.a.run(&["send", "bob@lab", "waiting"]).code, Some(75));
+    std::fs::write(&clock, (next + 1).to_string()).unwrap();
+    let before = p.proxy.bytes().len();
+    p.a.run(&["list"]).ok();
+    assert_eq!(
+        String::from_utf8_lossy(&p.proxy.bytes()[before..])
+            .matches("/send")
+            .count(),
+        1
+    );
+    let path = p.mail.store.join("mailbox.json");
+    let mut store: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_ne!(store["accounts"]["alice@lab"]["writes"]["day"], next / DAY);
+    store["accounts"]["bob@lab"]["writes"] = json!({"day": next / DAY, "count": 512});
+    std::fs::write(&path, serde_json::to_vec(&store).unwrap()).unwrap();
+    assert_eq!(p.b.json(&["list"])["letters"].as_array().unwrap().len(), 20);
+    p.a.run(&["list"]).ok();
+    assert!(p.a.state()["outbox"].as_array().unwrap().is_empty());
 }

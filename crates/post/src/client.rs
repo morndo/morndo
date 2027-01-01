@@ -262,11 +262,18 @@ fn flush(home: &Home, state: &mut State) -> Result<BTreeMap<String, Fail>> {
             );
             continue;
         }
-        let request = Send {
-            token: state.token.clone(),
-            envelope: envelope.clone(),
+        // The saved outbox time is the earliest retry. The keeper assigns arrival time.
+        let result = if envelope.time > state.now {
+            Err(Fail::limited(envelope.time))
+        } else {
+            let mut request = Send {
+                token: state.token.clone(),
+                envelope: envelope.clone(),
+            };
+            request.envelope.time = 0;
+            call::<Value>(&state.url, "/send", &request)
         };
-        match call::<Value>(&state.url, "/send", &request) {
+        match result {
             Ok(_) => {
                 crash_point("sent");
                 state
@@ -286,6 +293,17 @@ fn flush(home: &Home, state: &mut State) -> Result<BTreeMap<String, Fail>> {
             }
             Err(e) if e.code == 70 => return Err(e),
             Err(e) => {
+                if let Some(retry) = e.retry_at
+                    && retry > state.now
+                    && retry != envelope.time
+                    && let Some(saved) = state
+                        .outbox
+                        .iter_mut()
+                        .find(|saved| saved.id == envelope.id)
+                {
+                    saved.time = retry;
+                    home.save(state)?;
+                }
                 blocked.insert(envelope.to, e.code);
                 kept.insert(envelope.id, e);
             }

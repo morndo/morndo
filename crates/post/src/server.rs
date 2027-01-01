@@ -301,46 +301,26 @@ impl Data {
         accepted()
     }
 
-    fn send(&mut self, r: Send) -> Reply {
+    fn send(&mut self, r: Send) -> std::result::Result<bool, Reply> {
         let mut envelope = r.envelope;
-        if let Err(e) = self.active(&envelope.from, &r.token) {
-            return e;
-        }
+        self.active(&envelope.from, &r.token)?;
         if envelope.body.len() > MAX_SEALED {
-            return refuse(
+            return Err(refuse(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "sealed envelope is too large",
-            );
+            ));
         }
         if !envelope.shape_ok() || seal::message(&envelope).is_none() {
-            return refuse(StatusCode::BAD_REQUEST, "invalid envelope");
+            return Err(refuse(StatusCode::BAD_REQUEST, "invalid envelope"));
         }
-        let sender = self
-            .accounts
-            .get_mut(&envelope.from)
-            .expect("authenticated address");
-        if !sender.writes.take(self.now, WRITES_PER_DAY) {
-            return write_limited(self.now);
+        let seen = self.seen.get(&envelope.from);
+        if seen.is_some_and(|ids| ids.contains_key(&envelope.id)) {
+            return Ok(false);
         }
-        if self
-            .seen
-            .get(&envelope.from)
-            .is_some_and(|ids| ids.contains_key(&envelope.id))
-        {
-            return accepted();
-        }
-        let queued = self
-            .accounts
-            .values()
-            .flat_map(|a| &a.queue)
-            .filter(|e| e.from == envelope.from)
-            .count();
-        let Some(account) = self.accounts.get_mut(&envelope.to) else {
-            return denied();
+        let Some(receiver) = self.accounts.get(&envelope.to) else {
+            return Err(denied());
         };
-        let mut recent: Vec<_> = self
-            .seen
-            .get(&envelope.from)
+        let mut recent: Vec<_> = seen
             .into_iter()
             .flat_map(|ids| ids.values())
             .filter(|time| time.saturating_add(DAY) > self.now)
@@ -348,13 +328,27 @@ impl Data {
             .collect();
         if recent.len() >= LETTERS_PER_DAY {
             recent.sort_unstable();
-            return limited(self.now, recent[0].saturating_add(DAY));
+            return Err(limited(self.now, recent[0].saturating_add(DAY)));
         }
-        if queued >= QUEUED_PER_SENDER {
-            return refuse(
+        if receiver
+            .queue
+            .iter()
+            .filter(|e| e.from == envelope.from)
+            .count()
+            >= QUEUED_PER_PAIR
+            || self.accounts.values().map(|a| a.queue.len()).sum::<usize>() >= MAX_QUEUED
+        {
+            return Err(refuse(
                 StatusCode::INSUFFICIENT_STORAGE,
-                "the sender's queue is full",
-            );
+                "the letter queue is full",
+            ));
+        }
+        let sender = self
+            .accounts
+            .get_mut(&envelope.from)
+            .expect("authenticated address");
+        if !sender.writes.take(self.now, WRITES_PER_DAY) {
+            return Err(write_limited(self.now));
         }
         self.seen
             .entry(envelope.from.clone())
@@ -363,25 +357,23 @@ impl Data {
         self.next_n += 1;
         envelope.n = self.next_n;
         envelope.time = self.now;
-        account.queue.push(envelope);
-        accepted()
+        self.accounts
+            .get_mut(&envelope.to)
+            .expect("checked receiver")
+            .queue
+            .push(envelope);
+        Ok(true)
     }
 
-    fn ack(&mut self, r: Ack) -> Reply {
-        let now = self.now;
-        match self.active(&r.name, &r.token) {
-            Ok(account) => {
-                if r.ns.len() > PAGE_ROWS {
-                    return refuse(StatusCode::BAD_REQUEST, "too many receipts");
-                }
-                if !account.writes.take(now, WRITES_PER_DAY) {
-                    return write_limited(now);
-                }
-                account.queue.retain(|e| !r.ns.contains(&e.n));
-            }
-            Err(e) => return e,
+    fn ack(&mut self, r: Ack) -> std::result::Result<bool, Reply> {
+        let account = self.active(&r.name, &r.token)?;
+        if r.ns.len() > PAGE_ROWS {
+            return Err(refuse(StatusCode::BAD_REQUEST, "too many receipts"));
         }
-        accepted()
+        // Receipts free room, even after the day's allowance for other writes is spent.
+        let before = account.queue.len();
+        account.queue.retain(|e| !r.ns.contains(&e.n));
+        Ok(account.queue.len() != before)
     }
 
     fn advance(&mut self) -> bool {
@@ -779,13 +771,20 @@ async fn handle(State(mailbox): State<Arc<Mailbox>>, request: Request) -> Respon
     let is_send = path == "/send";
     let done = tokio::task::spawn_blocking(move || {
         transaction(&store, |data| {
+            if matches!(path.as_str(), "/send" | "/ack") {
+                let changed = if is_send {
+                    parse(&body).and_then(|r| data.send(r))
+                } else {
+                    parse(&body).and_then(|r| data.ack(r))
+                };
+                return changed
+                    .map_or_else(|reply| (reply, false), |changed| (accepted(), changed));
+            }
             let reply = match path.as_str() {
                 "/join" => parse(&body).map(|r| data.join(r)),
                 "/key" => parse(&body).map(|r| data.key(r)),
                 "/claim" => parse(&body).map(|r| data.claim(r)),
                 "/keys" => parse(&body).map(|r| data.keys(r)),
-                "/send" => parse(&body).map(|r| data.send(r)),
-                "/ack" => parse(&body).map(|r| data.ack(r)),
                 "/status" => parse::<Fetch>(&body).map(|r| {
                     data.active(&r.name, &r.token)
                         .map_or_else(|e| e, |_| accepted())

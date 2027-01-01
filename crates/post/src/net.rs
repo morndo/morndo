@@ -71,10 +71,7 @@ pub fn call<T: DeserializeOwned>(url: &str, path: &str, body: &impl Serialize) -
                 .ok()
                 .and_then(|v| v["retry_at"].as_u64())
                 .ok_or_else(down)?;
-            Err(Fail::new(
-                77,
-                format!("the mailbox's daily limit was reached; retry at Unix time {retry}"),
-            ))
+            Err(Fail::limited(retry))
         }
         503 if serde_json::from_slice::<serde_json::Value>(&bytes)
             .is_ok_and(|v| v["error"] == "mailbox stopped") =>
