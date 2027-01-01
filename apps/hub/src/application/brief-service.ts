@@ -3,7 +3,7 @@
 // service sights (`tracking: "hub"`, or the list item a `ref` names). The audit records the id, version, asker and
 // token, never the text. A refusal is a log line of its codes, not an audit row.
 import {
-  HUB_TTL_MS, KEEP_SETTLED_MS,
+  HUB_TTL_MS, KEEP_SETTLED_MS, OWNER_ID,
   BRIEF_REF, briefAcceptsChoice, briefPictures, briefQuestionScore, decidedChoice, isTaskBrief, zonedClock,
   type Asker, type BoardActor, type BriefProblem, type FiledBrief,
 } from "@morndo/domain";
@@ -64,7 +64,7 @@ export type BriefSummary = {
   resolution: string | null;
 };
 export type BriefDetail = Omit<BriefSummary, "answer"> & {
-  answer: (NonNullable<BriefAnswer> & { version?: number }) | null;
+  answer: (NonNullable<BriefAnswer> & { version?: number; byOwner: boolean }) | null;
   brief: FiledBrief;
   picturesRemoved?: true;
 };
@@ -146,7 +146,16 @@ export class BriefService {
     const who = filer(actor);
     if (!who) return { ok: false, problem: "not_allowed" };
     const { draft, problems } = body.kind === "markdown" ? parseBriefMarkdown(body.text, hubTimeZone(this.#store).zone) : { draft: body.value, problems: [] as BriefProblem[] };
-    return this.#accept(draft, problems, body.pictures, who, dry, null, again);
+    const file = () => this.#accept(draft, problems, body.pictures, who, dry, null, again);
+    const topic = (draft as { topic?: unknown } | null)?.topic;
+    if (dry || who.kind !== "manager" || typeof topic !== "string" || !/^Letter 1-[\da-f]{16}$/i.test(topic)) return file();
+    // The post bridge's topic identifies one draft. Match the first version so a
+    // lost filing receipt can still be recovered after the decision is restated.
+    return this.#store.transaction(() => {
+      const id = this.#store.firstLetterBrief(topic, who.name, this.#now() - 30 * 86_400_000);
+      const row = id ? this.#store.brief(id) : null;
+      return row ? { ok: "filed" as const, id: row.id, version: row.version, warnings: [] } : file();
+    }, "immediate");
   }
 
   restate(id: string, body: Filing, actor: BoardActor, dry: boolean): FileResult | { ok: false; problem: "unknown" | "not_allowed" | "not_open" } {
@@ -250,7 +259,11 @@ export class BriefService {
     const summary = this.#summary(row, board);
     const visible = board.items.find(item => item.id === row.id)?.decision;
     const saved = visible ?? (row.state === "settled" ? this.#store.decision(row.id) : null);
-    const answer = saved?.briefVersion === row.version ? { ...saved.choice, version: row.version } : summary.answer;
+    const endpoint = saved?.endpointId ? this.#store.endpoint(saved.endpointId) : null;
+    // Transcript choices have no authenticated endpoint. Legacy owner devices have no person id.
+    const byOwner = saved?.via === "here" && endpoint !== null && (endpoint.personId ?? OWNER_ID) === OWNER_ID;
+    const answer = saved?.briefVersion === row.version ? { ...saved.choice, version: row.version, byOwner }
+      : summary.answer && { ...summary.answer, byOwner: false };
     return { ok: true, request: { ...summary, answer, brief: row.brief,
       ...(removed ? { picturesRemoved: true as const } : {}) } };
   }

@@ -1407,6 +1407,13 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
     const r = this.db.prepare("SELECT * FROM decision_briefs WHERE id = ? ORDER BY version DESC LIMIT 1").get(id) as Row | undefined;
     return r ? briefFrom(r) : null;
   }
+  firstLetterBrief(topic: string, manager: string, since: number): string | undefined {
+    const row = this.db.prepare(`SELECT id FROM decision_briefs
+      WHERE version = 1 AND ref IS NULL AND filed_by_kind = 'manager' AND filed_by_name = ?
+        AND filed_at > ? AND json_extract(brief, '$.topic') = ?
+      ORDER BY filed_at LIMIT 1`).get(manager, since, topic) as { id: string } | undefined;
+    return row?.id;
+  }
   currentBriefs(): BriefRecord[] {
     return (this.db.prepare(`SELECT * FROM decision_briefs AS b
       WHERE version = (SELECT MAX(version) FROM decision_briefs WHERE id = b.id) ORDER BY filed_at`).all() as Row[]).map(briefFrom);
