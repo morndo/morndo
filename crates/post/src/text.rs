@@ -3,6 +3,27 @@
 use std::iter::Peekable;
 use std::str::Chars;
 
+use icu_properties::props::{DefaultIgnorableCodePoint, GeneralCategory};
+use icu_properties::{CodePointMapData, CodePointSetData};
+
+pub fn visible(s: &str, body: bool) -> bool {
+    let ignorable = CodePointSetData::new::<DefaultIgnorableCodePoint>();
+    let category = CodePointMapData::<GeneralCategory>::new();
+    s.chars().all(|c| {
+        (body && matches!(c, '\n' | '\t'))
+            || (!ignorable.contains(c)
+                && !matches!(
+                    category.get(c),
+                    GeneralCategory::Control
+                        | GeneralCategory::Format
+                        | GeneralCategory::LineSeparator
+                        | GeneralCategory::ParagraphSeparator
+                )
+                // These blank glyphs are outside the default ignorable property.
+                && !matches!(c, '\u{2800}' | '\u{1d159}'))
+    })
+}
+
 /// Removes terminal codes, control characters and direction marks. In one line, a
 /// newline or tab becomes a space.
 pub fn clean(s: &str, keep_lines: bool) -> String {

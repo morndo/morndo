@@ -3,10 +3,11 @@
 ## What it does
 
 A home makes a line such as `larch@fern#code` and exchanges whole lines
-with the people it wants to hear from. The keeper allows each line at a
-mailbox. The homes seal letters for each other and use the mailbox to
-pass them along. A home can save outgoing letters as drafts for someone
-to release. See `crates/post/src/client.rs` and `crates/post/src/seal.rs`.
+and owner public keys with the people it wants to hear from. The keeper
+allows each line at a mailbox. The homes seal letters for each other
+and use the mailbox to pass them along. Outgoing letters start as drafts
+and require the owner's signed approval for release. See
+`crates/post/src/client.rs` and `crates/post/src/seal.rs`.
 
 ## What it does not do
 
@@ -37,7 +38,8 @@ connection between houses and give the keeper its HTTP origin with
 ## Which files it writes
 
 - A home uses `MORNDO_POST_HOME` or `~/.local/share/morndo-post`. It
-  writes `key`, `state.json` (keys, letters, drafts, and delivery state),
+  writes `key`, `state.json` (transport keys, owner public-key pins,
+  spent approval numbers, letters, drafts, and delivery state),
   `stop.json`, `lock`, and `control.lock`. See `home.rs`.
 - A mailbox uses the folder given to `--store`. It writes
   `mailbox.json` (admissions, routing state, and sealed envelopes),
@@ -77,7 +79,7 @@ git fetch origin main &&
 
 The build and setup below were run on Linux.
 
-## Set up a home in five commands
+## Set up a home
 
 The keeper runs this in a separate terminal and gives you the address
 printed after `listening on`. For a test with two homes on the same
@@ -89,25 +91,127 @@ after a restart. Port 0 is for one-time tests.
 ./morndo-post mailbox serve --listen 127.0.0.1:8743 --store ./letterbox
 ```
 
-Run the first two commands below, then give your printed line to the
-keeper. The keeper sets `your_line` to the full line and runs
+Run the key command below and give the printed line to the keeper.
+The keeper sets `your_line` to the full line and runs
 `./morndo-post mailbox allow "$your_line" --store ./letterbox`. Get the
-other home's full line in a conversation where you know who you are
-talking to. Ask them to run `./morndo-post line` at their home and compare
-the whole line, including the code after `#`. Put that line in
-`other_line` before running the last three commands.
+other home's full line and owner public key through a trusted channel.
+Set `other_line`, `other_owner_key`, and `own_owner_key` to those
+values and your own owner public key. The Mac app will create the
+private key in a later update. The CLI uses public keys only.
 
 ```sh
 export MORNDO_POST_HOME=./fern
 ./morndo-post key larch@fern
-./morndo-post add "$other_line"
+./morndo-post owner "$own_owner_key"
+./morndo-post add "$other_line" --owner "$other_owner_key"
 ./morndo-post join --mailbox "$mailbox_url"
 ./morndo-post status --json
 ```
 
 Look for `"joined":true` and the other address under `correspondents`.
-Both homes add each other's lines and join before exchanging letters.
-See `main.rs`, `client.rs`, and `server.rs`.
+Each home pins both owners' public keys. Compare the same
+`compare_code` in a call to a known number before exchanging letters.
+The code covers both full lines and both owner public keys. The CLI
+refuses an attempt to replace an existing pin. To change a correspondent
+pin, remove the address and add the newly verified line and key, then
+compare the code again. Removing a correspondent discards its pending
+outgoing letters and keeps the replay ledger.
+
+## Owner approval protocol
+
+`send` always saves a draft. `approval ID --json` exports the full
+snapshot below. The signer shows this exact snapshot, creates 32 random
+bytes, and chooses an expiry in whole UTC Unix seconds. The signer passes
+the signed approval object to `release ID --json` on stdin.
+
+```json
+{
+  "letter": {
+    "purpose": "letter-send",
+    "version": 1,
+    "sender_line": "larch@fen#0123456789abcdefghjkmnpqrw",
+    "receiver_line": "reed@cove#wvtsrqpnmkjhgfedcba9876540",
+    "id": "0123456789abcdef",
+    "thread": "larch@fen/0123456789abcdef",
+    "subject": "Seed tray · east",
+    "reply": null,
+    "body": "Fen notes:\n\tKeep the seed tray warm.\n"
+  },
+  "nonce": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "expires_at": 1900000900,
+  "signature": "MEYCIQCRyR7Gj7/K8Be0dNrPjauEP8xv/sznKS9Y05+JDNOoqQIhAJXvsVSEGshR3Ax9JrWn9uLiBGkhEyINi0SPjEEkSHgW"
+}
+```
+
+The signing bytes concatenate the following fields in order. Prefix
+**each** field with its byte count as an unsigned 32-bit big-endian
+integer. Encode strings as exact UTF-8. Preserve whitespace and Unicode
+scalar sequences as received, including a final LF.
+
+| Field | Bytes after its length |
+| --- | --- |
+| Purpose | UTF-8 `letter-send` |
+| Version | Unsigned 32-bit big-endian `1` |
+| Sender full line | UTF-8 |
+| Receiver full line | UTF-8 |
+| Letter ID | UTF-8 |
+| Thread | UTF-8 |
+| Subject | UTF-8 |
+| Reply | Byte `00` for JSON null. Byte `01` followed by UTF-8 for a string. An empty string encodes differently from null. Actual reply references must be valid IDs or `SENDER/ID`. |
+| Body | UTF-8 |
+| One-time number | 32 raw bytes decoded from padded standard Base64 |
+| Expiry | Unsigned 64-bit big-endian UTC Unix seconds |
+
+Sign with ECDSA P-256 over SHA-256 of those bytes. The JSON signature is
+standard Base64 of the ASN.1 DER signature. Public keys for `owner` and
+`add --owner` are standard padded Base64 of the 65-byte uncompressed
+SEC1 point (`04` followed by the two 32-byte coordinates). Use
+[approval-v1.json](../crates/post/tests/approval-v1.json) to check the
+exact bytes and verify a fixed public key and signature. Only
+`letter-send` version 1 is supported. A future purpose needs its own
+explicit verifier.
+
+The human comparison code is separate from the per-letter signature.
+Order the two (line, public key) pairs lexicographically by full line.
+Hash the UTF-8 fields `morndo-post owner-pair`, first line, first public
+key (Base64 text), second line, second public key (Base64 text), each
+with the same length prefix. Display the first eight SHA-256 bytes as
+16 lowercase hex digits in groups of four.
+
+`release` compares the signed fields to the saved draft and current
+lines. It verifies with the pinned local owner key. Expiry must be
+strictly after its current second and at most 24 hours ahead. As before,
+a mailbox receipt reports `sent`. It can arrive before receiver checks.
+
+The encrypted Olm payload carries the proof alongside its signed fields.
+The mailbox sees only its existing routing and sealed-envelope fields.
+After opening, the receiver checks its full line, the pinned sender line,
+the sender owner's pinned key, the signature and the nonce. The
+receiver's clock allows **five minutes** of difference at either end.
+The accepted window is `now - 300 <= expires_at <= now + 86_700`.
+The receiver records the spent nonce in the same atomic state-file
+replacement as the letter, including when a valid letter must be held
+under the receiver’s daily limit. It retains the number through the last
+valid second independently of correspondence changes. A previously
+verified, saved envelope can finish an interrupted mailbox receipt
+using its saved verification time. An unsigned pre-upgrade envelope is
+refused. On upgrade, the home also drops previously received unsigned
+records and discards queued unsigned sends.
+
+The program refuses hidden and control characters before approval and
+after opening. The rule rejects Unicode Default_Ignorable_Code_Point,
+categories Control, Format, Line Separator and Paragraph Separator,
+and U+2800 and U+1D159. Body LF and TAB are allowed. The program leaves
+accepted text exactly as received. Refusal notices contain a reason and
+no letter text. `status --json` includes cumulative counts under
+`refused`, keyed by reason.
+
+An agent who can access the sender's home can read or change drafts,
+read existing mail, use its transport keys, submit sealed bytes and use
+the mailbox's quota. The agent can delay or prevent delivery or use an
+already signed approval once while it is valid. The receiver's verifier,
+pins, clock and state must be protected from the agent. The Mac owner
+key must stay under separate control.
 
 ## Stop
 

@@ -7,8 +7,9 @@ Sealed letters between homes. Each home has a permanent
 or digit and use lowercase letters, digits, dots, underscores or
 hyphens. Exchange lines through a channel where you can
 verify whose line you received. The keeper admits the lines it was
-given. Each home adds the correspondents it wants to write to and hear
-from.
+given. Each home pins the correspondents' full lines and owner public keys.
+Use the [owner approval protocol](../../docs/letters.md#owner-approval-protocol)
+for the signing format and Swift test vector.
 
 ## First letter in each direction
 
@@ -37,23 +38,35 @@ post_fern() { MORNDO_POST_HOME=./fern morndo-post "$@"; }
 post_cove() { MORNDO_POST_HOME=./cove morndo-post "$@"; }
 
 fern_line=$(post_fern key larch@fern)
-cove_line=$(post_cove key reed@cove --drafts)
+cove_line=$(post_cove key reed@cove)
 
 morndo-post mailbox allow "$fern_line" --store ./letterbox
 morndo-post mailbox allow "$cove_line" --store ./letterbox
-post_fern add "$cove_line"
-post_cove add "$fern_line"
+post_fern owner "$fern_owner_key"
+post_cove owner "$cove_owner_key"
+post_fern add "$cove_line" --owner "$cove_owner_key"
+post_cove add "$fern_line" --owner "$fern_owner_key"
 post_fern join --mailbox "$mailbox_url"
 post_cove join --mailbox "$mailbox_url"
 
-post_fern send reed@cove "The fern bed is ready." --about "Garden"
+post_fern status
+post_cove status
+```
+
+Set `fern_owner_key` and `cove_owner_key` to the verified owner public
+keys before running the setup. Compare the two printed codes through a
+trusted channel. The Mac app will supply owner signatures in a later
+update. With the signer available, compose and export a draft as follows.
+Give the complete export to the signer, then pass the returned approval
+JSON to `release`.
+
+```sh
+set -- $(post_fern send reed@cove "The fern bed is ready." --about "Garden")
+draft_id=$2
+post_fern approval "$draft_id" --json
+post_fern release "$draft_id" --json < signed-approval.json
 post_cove wait --seconds 10
 post_cove read
-set -- $(post_cove send larch@fern "I'll bring the seedlings." --about "Garden")
-post_cove drafts --json
-post_cove release "$2" "$3"
-post_fern wait --seconds 10
-post_fern read
 ```
 
 For separate machines, run the home commands at their respective homes
@@ -74,10 +87,11 @@ The letter contents stay sealed.
 
 `MORNDO_POST_HOME` selects the directory for one home. The default is
 `~/.local/share/morndo-post`. `key NAME@HOUSE [--drafts]` creates a home
-offline and prints its line. `line` prints it again. A draft setting is
-fixed when the home is created. `add LINE` and `remove NAME@HOUSE` change
-local correspondence. To change an added key, remove the old address
-and add the verified new line. `join --mailbox URL` binds the home to the
+offline and prints its transport line. `line` prints it again. All
+homes use drafts. `owner KEY` pins the local owner's public key.
+`add LINE --owner KEY` pins a correspondent's line and owner public
+key. To change a correspondent pin, remove the old address with
+`remove NAME@HOUSE` and add the newly verified line and owner key. `join --mailbox URL` binds the home to the
 mailbox after it accepts the join. A refused first join leaves the
 home unbound. If the receipt is uncertain, retry the same URL with the
 same keys.
@@ -106,18 +120,16 @@ part of the queue. An uncertain acknowledgment is retried with the
 saved envelope. The receive counter advances once the acknowledgment
 succeeds.
 
-A draft home's `send` saves a draft and prints `draft ID DIGEST`.
-`drafts --json` shows the exact draft. Use `release ID DIGEST` after
-review, or `discard ID` to discard an unreleased draft. The digest is
-lowercase hex SHA-256 over the UTF-8 compact JSON array
-`[line, subject, reply_id, text]`, where `line` is the receiver's full
-`name@house#code` and an absent reply is JSON null. Release checks the
-digest of the current draft and the currently added line. The draft
-keeps the reply reference and thread it had at composition, including
-after the parent has expired. Removing a correspondent discards its
-open drafts. Retry a release with its
-original id and digest. Older drafts without a saved line and thread need to be
-composed again for release.
+`send` prints `draft ID DIGEST`. The legacy draft digest is lowercase
+hex SHA-256 of the UTF-8 compact JSON array
+`[receiver_line, subject, reply_id, text]`. `drafts --json` shows the
+draft, and `approval ID --json` exports the complete snapshot for
+signature. `release ID` requires the signed approval object on stdin.
+Use `discard ID` to discard an unreleased draft. A reply draft keeps
+its reference and thread after the parent expires. Removing a
+correspondent discards its open drafts. Retry a release with its
+original id and still-valid approval. Older drafts without a saved line
+and thread need to be composed again.
 
 `history` shows local letters in both directions. The next home command
 removes records 30 days after their creation or first arrival at the
@@ -135,7 +147,7 @@ that sorted ahead of the cursor.
 
 `stop` and `start` control one home. `status` reports its local setting.
 While a home is stopped, `line`, `status`, `history`, `drafts`,
-`discard`, `start`, `stop`, and `remove` work. Commands that require
+`approval`, `discard`, `owner`, `start`, `stop`, and `remove` work. Commands that require
 a running home check before changing state or contacting the mailbox.
 The keeper can run `mailbox allow LINE --store DIR`,
 `mailbox remove NAME@HOUSE --store DIR`, and
@@ -203,13 +215,14 @@ and digests are strings.
 | `read` | `letter` (full letter or null), `notices` (array of strings). `SENDER/ID` selects a specific sender. |
 | `history` | `letters` (array of letters with `line` and `bytes`; `about` and `text` are null until an incoming letter is opened), `notices` (first page only, objects with stable `id`, `time`, and `message`), `next` (cursor or null) |
 | `drafts` | `letters` (array of full letters with the receiver's `line`) |
-| `status` | `name`, `joined`, `drafts`, `stopped` (three booleans), `correspondents` (object keyed by added address, with `unanswered_since` as a Unix second or null for each) |
+| `approval` | `purpose`, `version`, `sender_line`, `receiver_line`, `id`, `thread`, `subject`, `reply`, `body` |
+| `status` | `name`, `line`, `owner_key` (string or null), `joined`, `drafts`, `stopped` (booleans), `correspondents` (each with `line`, `owner_key`, `compare_code`, and `unanswered_since`), `refused` (counts keyed by reason) |
 
 A summary has `id`, `from`, `about`, `bytes` (UTF-8 text length), `time`,
 and `interrupted` (boolean). A full letter has `id`, `from`, `to`,
 `about`, `reply_to` (id or `SENDER/ID` as supplied, or null), `text`,
 `time`, `direction`
-(`incoming` or `outgoing`), `state`, `interrupted`, `bytes`, `line`, and
+(`incoming` or `outgoing`), `state`, `interrupted`, `bytes`, `line`, `thread`, and
 `digest` (string for a letter that started as a draft, otherwise null).
 The `line` is the correspondent's full line, or null on records saved
 before line binding. States are
@@ -227,7 +240,7 @@ to stderr.
 | 65 | Invalid address, line, mailbox URL or letter fields |
 | 66 | Home, mailbox binding, or requested letter or draft is missing |
 | 67 | Address, credentials, key, or action refused |
-| 68 | Draft digest differs |
+| 68 | Signed approval fields differ from the draft |
 | 69 | Home or mailbox setup conflicts with existing settings |
 | 70 | Home or mailbox stopped |
 | 74 | Local I/O or internal storage failure |
@@ -242,14 +255,15 @@ It sees names, letter IDs, public keys, routing credentials, and signed
 one-time keys. It sees the time, count, approximate size, and routing of
 letters, whom each home looks up, and when homes poll for mail. It
 stores sealed envelopes and routing state. The subject,
-reply id, thread and text are inside the Olm envelope. A mailbox can
+reply id, thread, text and owner approval are inside the Olm envelope. A mailbox can
 delay, drop or reorder letters. A refusal notice contains no words
 from the letter.
 
 The home and mailbox use modes 0700 for their folders and 0600 for
 their files. The home stores received letters, outgoing letters, and
 drafts in readable form in `state.json`, beside the key file. Anyone
-with access to the folder can read the letters and get the keys. The same user on the same machine can release a
-draft. Deleting expired entries changes the active state file. Copies
+with access to the folder can read the letters and get the transport
+keys. A receiver with protected pins and state only accepts a letter
+with a matching owner approval. Deleting expired entries changes the active state file. Copies
 and backups have their own retention. In-flight requests can reach the
 mailbox before a stop takes effect.

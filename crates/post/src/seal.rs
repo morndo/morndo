@@ -7,12 +7,13 @@ use sha2::{Digest, Sha256};
 use vodozemac::olm::{Account, OlmMessage, Session, SessionConfig};
 use vodozemac::{Curve25519PublicKey, Ed25519PublicKey, Ed25519Signature};
 
+use crate::approval::{self, CLOCK_SKEW, Fields, Proof, Refusal};
 use crate::clock;
 use crate::fail::{Fail, Result};
 use crate::home::{Content, Direction, Home, Letter, Peer, Shown, State};
 use crate::wire::*;
 
-use crate::limits::{MAX_ABOUT, MAX_SEALED, MAX_TEXT, PAD_STEP, SESSIONS_KEPT};
+use crate::limits::{MAX_SEALED, PAD_STEP, SESSIONS_KEPT};
 
 /// Everything about a message that the mailbox must not see or change.
 #[derive(Serialize, Deserialize)]
@@ -25,6 +26,7 @@ pub struct Inner {
     pub reply_to: Option<String>,
     pub about: String,
     pub text: String,
+    pub approval: Option<Proof>,
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -141,7 +143,7 @@ pub fn seal(home: &Home, peer: &mut Peer, inner: &Inner) -> Result<(usize, Strin
 
 pub enum Outcome {
     Taken(Box<Incoming>),
-    Refused(String),
+    Refused(Refusal),
 }
 
 pub struct Incoming {
@@ -149,6 +151,8 @@ pub struct Incoming {
     peer: Peer,
     letter: Letter,
     missing: u64,
+    nonce: String,
+    until: u64,
 }
 
 impl Incoming {
@@ -164,6 +168,7 @@ impl Incoming {
         if clock::admit(state.rates.entry(from).or_default(), state.now).is_err() {
             self.letter.state = Shown::Held;
         }
+        state.spent_approvals.insert(self.nonce, self.until);
         state.letters.push(self.letter);
     }
 }
@@ -178,17 +183,17 @@ pub fn take_in(
     line: String,
 ) -> Result<Outcome> {
     use Outcome::{Refused, Taken};
-    let no = |why: &str| Ok(Refused(why.to_owned()));
+    let no = |code, why| Ok(Refused(Refusal::new(code, why)));
     let from = envelope.from.as_str();
     if state
         .letters
         .iter()
         .any(|l| l.direction == Direction::Incoming && l.from == from && l.id == envelope.id)
     {
-        return no("a repeat of a letter already received");
+        return no("letter_repeat", "a repeat of a letter already received");
     }
     let Some(message) = message(envelope) else {
-        return no("it cannot be decoded");
+        return no("envelope_encoding", "it cannot be decoded");
     };
 
     let mut account = None;
@@ -213,7 +218,7 @@ pub fn take_in(
         && let OlmMessage::PreKey(m) = &message
     {
         let Ok(curve) = Curve25519PublicKey::from_base64(&peer.curve) else {
-            return no("the sender's key is not valid");
+            return no("sender_key", "the sender's key is not valid");
         };
         let mut copy = home.account(&state.account)?;
         if let Ok(made) = copy.create_inbound_session(SessionConfig::version_1(), curve, m) {
@@ -223,31 +228,93 @@ pub fn take_in(
     }
     let Some((at, session, plain)) = opened else {
         return no(
+            "envelope_open",
             "it does not open with that sender's key (changed on the way, repeated, or not from them)",
         );
     };
     let Some(inner) = unpad(&plain) else {
-        return no("what was sealed is not a message");
+        return no("letter_encoding", "what was sealed is not a message");
     };
     if inner.from != from {
-        return no("the sender sealed inside it is another one");
+        return no(
+            "letter_sender",
+            "the sender sealed inside it is another one",
+        );
     }
     if inner.to != state.name {
-        return no("it was sealed for another address");
+        return no("letter_receiver", "it was sealed for another address");
     }
     if inner.id != envelope.id {
-        return no("it was moved to another message's place");
+        return no("letter_id", "it was moved to another message's place");
     }
-    if !valid_ref(&inner.thread)
-        || inner.reply_to.as_deref().is_some_and(|id| !valid_ref(id))
-        || inner.text.is_empty()
-        || inner.text.len() > MAX_TEXT
-        || inner.about.len() > MAX_ABOUT
-    {
-        return no("the sealed letter has invalid fields");
+    if !approval::visible(&inner.about, inner.reply_to.as_deref(), &inner.text) {
+        return no(
+            "approval_text",
+            "the letter has hidden or control characters",
+        );
+    }
+    if !approval::valid(
+        &inner.thread,
+        &inner.about,
+        inner.reply_to.as_deref(),
+        &inner.text,
+    ) {
+        return no("letter_fields", "the sealed letter has invalid fields");
+    }
+    let Some(proof) = &inner.approval else {
+        return Ok(Refused(Refusal::MISSING));
+    };
+    let receiver_line = home.full_line(state)?;
+    if proof.sender_line != line {
+        return no(
+            "approval_sender",
+            "the signed sender line differs from the pinned line",
+        );
+    }
+    if proof.receiver_line != receiver_line {
+        return no(
+            "approval_receiver",
+            "the signed receiver line differs from this home",
+        );
+    }
+    let Some(owner_key) = state
+        .owner_keys
+        .get(from)
+        .filter(|_| state.owner_key.is_some())
+    else {
+        return Ok(Refused(Refusal::UNPINNED));
+    };
+    let fields = Fields {
+        purpose: proof.purpose.clone(),
+        version: proof.version,
+        sender_line: proof.sender_line.clone(),
+        receiver_line: proof.receiver_line.clone(),
+        id: inner.id.clone(),
+        thread: inner.thread.clone(),
+        subject: inner.about.clone(),
+        reply: inner.reply_to.clone(),
+        body: inner.text.clone(),
+    };
+    // A verified, durable envelope can finish a receipt after the approval expires.
+    let verified_at = state
+        .pending_verified
+        .get(from)
+        .copied()
+        .unwrap_or(state.now);
+    if let Err(reason) = proof.verify(&fields, owner_key, verified_at, CLOCK_SKEW) {
+        return Ok(Refused(reason));
+    }
+    if state.spent_approvals.contains_key(&proof.nonce) {
+        return no(
+            "approval_replay",
+            "the owner approval number was already used",
+        );
     }
     if inner.seq <= peer.received {
-        return no("it is older than what that sender already delivered");
+        return no(
+            "letter_sequence",
+            "it is older than what that sender already delivered",
+        );
     }
     let missing = inner.seq - peer.received - 1;
     let sealed = home.keep_session(&session);
@@ -270,6 +337,8 @@ pub fn take_in(
         account: account.map(|a| home.keep_account(&a)),
         peer,
         missing,
+        nonce: proof.nonce.clone(),
+        until: proof.expires_at.saturating_add(CLOCK_SKEW),
         letter: Letter {
             id: envelope.id.clone(),
             from: from.to_owned(),
@@ -286,6 +355,7 @@ pub fn take_in(
             digest: None,
             line: Some(line),
             thread: Some(inner.thread),
+            owner_approved: true,
         },
     })))
 }

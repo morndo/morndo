@@ -53,3 +53,26 @@ it. The bridge audits letters sent without a recorded bridge attempt and
 builds the cockpit page from bounded history pages. The bridge checks its
 local stop file on each pass and leaves the home stopped until explicitly
 started.
+
+## Owner signatures for letters
+
+Every new send creates a draft. A release verifies a P-256 owner
+signature over the entire letter snapshot, both transport lines, a
+one-time number and an expiry. The receiving home verifies the sealed
+approval against its own pins and clock before accepting the letter.
+It commits the spent number and delivery together. The keeper continues
+to route opaque envelopes using the existing request and size limits.
+
+Each home pins its own owner public key and pairs each correspondent
+line with the correspondent's owner public key. Both owners compare a
+code that includes both lines and keys. The signing key belongs on the
+owner's Mac, outside the home. The program and its JSON contract are
+documented in [Letters between houses](../letters.md#owner-approval-protocol).
+The bridge, hub and Mac signer require follow-up changes to carry this
+approval through the decision flow. The older bridge release flow
+described above cannot release letters through the upgraded program.
+
+Someone with the sender's home can still read drafts, extract transport
+keys, consume quota and deliver an already approved letter once. Protect
+the receiving home's verifier, clock, pins and replay state from that
+agent.

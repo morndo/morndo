@@ -1,123 +1,30 @@
 mod common;
 
-use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::io::Read;
+use std::process::Command;
 use std::{env, fs};
 
 use base64::{Engine, prelude::BASE64_STANDARD as B64};
+use common::approval::{Signer, nonce, pipe};
 use common::{Home, Mailbox, post};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use vodozemac::Curve25519PublicKey;
-use vodozemac::olm::{Account, AccountPickle, SessionConfig};
+use vodozemac::olm::{Account, AccountPickle, Session, SessionConfig, SessionPickle};
 
 const NOW: u64 = 1_900_000_000;
 const ID: &str = "0123456789abcdef";
 const OTHER_ID: &str = "fedcba9876543210";
 const BODY: &str = "Saffron seedlings\n\tunder the east window.";
 
-fn pipe(mut command: Command, input: &[u8]) -> std::process::Output {
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    // A stopped or older program may refuse before reading stdin.
-    let _ = child.stdin.take().unwrap().write_all(input);
-    child.wait_with_output().unwrap()
-}
-
-fn openssl(args: &[&str], input: &[u8]) -> Vec<u8> {
-    let mut cmd = Command::new("openssl");
-    cmd.args(args);
-    let output = pipe(cmd, input);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output.stdout
-}
-
-struct Signer {
-    key: Vec<u8>,
-    public: String,
-}
-
-impl Signer {
-    fn new() -> Self {
-        let key = openssl(
-            &[
-                "genpkey",
-                "-algorithm",
-                "EC",
-                "-pkeyopt",
-                "ec_paramgen_curve:prime256v1",
-            ],
-            &[],
-        );
-        let der = openssl(&["pkey", "-pubout", "-outform", "DER"], &key);
-        let public = B64.encode(&der[der.len() - 65..]);
-        Self { key, public }
-    }
-
-    fn sign(&self, letter: Value, nonce: &str, expires_at: u64) -> Value {
-        let hash = Sha256::digest(signing_bytes(&letter, nonce, expires_at));
-        let path = common::tmp("approval-hash").join("input");
-        fs::write(&path, hash).unwrap();
-        let signature = openssl(
-            &[
-                "pkeyutl",
-                "-sign",
-                "-inkey",
-                "/dev/stdin",
-                "-pkeyopt",
-                "digest:sha256",
-                "-in",
-                path.to_str().unwrap(),
-            ],
-            &self.key,
-        );
-        json!({"letter": letter, "nonce": nonce, "expires_at": expires_at, "signature": B64.encode(signature)})
-    }
-}
-
-// This encoder is independent of the program. Keep it aligned with the documented vector.
-fn signing_bytes(letter: &Value, nonce: &str, expires_at: u64) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    let mut field = |data: &[u8]| {
-        bytes.extend_from_slice(&(data.len() as u32).to_be_bytes());
-        bytes.extend_from_slice(data);
-    };
-    let string = |name: &str| letter[name].as_str().unwrap().as_bytes();
-    field(string("purpose"));
-    field(&(letter["version"].as_u64().unwrap() as u32).to_be_bytes());
-    for name in ["sender_line", "receiver_line", "id", "thread", "subject"] {
-        field(string(name));
-    }
-    let mut reply = vec![u8::from(!letter["reply"].is_null())];
-    if let Some(value) = letter["reply"].as_str() {
-        reply.extend(value.as_bytes());
-    }
-    field(&reply);
-    field(string("body"));
-    field(&B64.decode(nonce).unwrap());
-    field(&expires_at.to_be_bytes());
-    bytes
-}
-
-fn nonce() -> String {
-    let mut bytes = [0; 32];
-    getrandom::fill(&mut bytes).unwrap();
-    B64.encode(bytes)
-}
-
 fn set_pin(home: &Home, name: &str, line: Option<&str>, key: Option<&str>) {
     let mut state = home.state();
     if let Some(line) = line {
         state["allowed"][name] = json!(line.split_once('#').unwrap().1);
-        state["owner_keys"][name] = json!(key);
+        if let Some(key) = key {
+            state["owner_keys"][name] = json!(key);
+        } else {
+            state["owner_keys"].as_object_mut().unwrap().remove(name);
+        }
     } else {
         state["owner_key"] = json!(key);
     }
@@ -247,20 +154,26 @@ fn alternate_post_process() {
         &json!({"from": state["name"], "token": state["token"], "name": "reed@cove"}),
     )
     .unwrap();
-    let (status, identity) = post(&format!("{url}/key"), &lookup);
-    assert_eq!(status, 200);
-    let identity: Value = serde_json::from_slice(&identity).unwrap();
-    let (status, one_time) = post(&format!("{url}/claim"), &lookup);
-    assert_eq!(status, 200);
-    let one_time: Value = serde_json::from_slice(&one_time).unwrap();
-    let curve = |value: &Value| Curve25519PublicKey::from_base64(value.as_str().unwrap()).unwrap();
-    let mut session = account
-        .create_outbound_session(
-            SessionConfig::version_1(),
-            curve(&identity["curve"]),
-            curve(&one_time["key"]),
-        )
-        .unwrap();
+    let session_file = dir.join("alternate-session");
+    let mut session = if let Ok(pickle) = fs::read_to_string(&session_file) {
+        Session::from_pickle(SessionPickle::from_encrypted(&pickle, &key).unwrap())
+    } else {
+        let (status, identity) = post(&format!("{url}/key"), &lookup);
+        assert_eq!(status, 200);
+        let identity: Value = serde_json::from_slice(&identity).unwrap();
+        let (status, one_time) = post(&format!("{url}/claim"), &lookup);
+        assert_eq!(status, 200);
+        let one_time: Value = serde_json::from_slice(&one_time).unwrap();
+        let curve =
+            |value: &Value| Curve25519PublicKey::from_base64(value.as_str().unwrap()).unwrap();
+        account
+            .create_outbound_session(
+                SessionConfig::version_1(),
+                curve(&identity["curve"]),
+                curve(&one_time["key"]),
+            )
+            .unwrap()
+    };
     let mut padded = (bytes.len() as u32).to_le_bytes().to_vec();
     padded.extend(bytes);
     padded.resize(padded.len().div_ceil(1024) * 1024, 0);
@@ -275,6 +188,7 @@ fn alternate_post_process() {
         .0,
         200
     );
+    fs::write(session_file, session.pickle().encrypt(&key)).unwrap();
 }
 
 fn attack(change: &str, expected: &str) {
@@ -313,6 +227,8 @@ fn attack(change: &str, expected: &str) {
         "reply" => inner["reply_to"] = Value::Null,
         "body" => inner["text"] = json!("rejected marker changed"),
         "thread" => inner["thread"] = json!(OTHER_ID),
+        "inner_sender" => inner["from"] = json!("reed@cove"),
+        "inner_receiver" => inner["to"] = json!("larch@fen"),
         "unpinned" => set_pin(&f.b, "larch@fen", Some(&f.a.line()), None),
         _ => {}
     }
@@ -333,6 +249,8 @@ refusals! {
     wrong_owner: "owner" => "approval_signature",
     wrong_sender_line: "sender" => "approval_sender",
     wrong_receiver_line: "receiver" => "approval_receiver",
+    wrong_sealed_sender_address: "inner_sender" => "letter_sender",
+    wrong_sealed_receiver_address: "inner_receiver" => "letter_receiver",
     edited_subject: "subject" => "approval_signature",
     edited_reply: "reply" => "approval_signature",
     edited_body: "body" => "approval_signature",
@@ -439,16 +357,19 @@ fn send_is_always_a_draft_and_release_verifies_the_full_snapshot() {
 
 #[test]
 fn pin_changes_are_refused_and_the_comparison_is_symmetric() {
-    let f = Fixture::new();
-    for (a, b, own, peer) in [
-        (&f.a, &f.b, &f.signer, &f.receiver),
-        (&f.b, &f.a, &f.receiver, &f.signer),
-    ] {
-        a.run(&["owner", &own.public]).ok();
-        a.run(&["add", &b.line(), "--owner", &peer.public]).ok();
+    let (a, b) = (Home::new(), Home::new());
+    a.run(&["key", "larch@fen"]).ok();
+    b.run(&["key", "reed@cove"]).ok();
+    let (a_line, b_line) = (a.line(), b.line());
+    for (home, other, other_line) in [(&a, &b, &b_line), (&b, &a, &a_line)] {
+        let own = home.owner_key();
+        let peer = other.owner_key();
+        assert_eq!(home.json(&["status"])["owner_key"], Value::Null);
+        home.run(&["owner", own]).ok();
+        home.run(&["add", other_line, "--owner", peer]).ok();
         for denied in [
-            a.run(&["owner", &peer.public]),
-            a.run(&["add", &b.line(), "--owner", &own.public]),
+            home.run(&["owner", peer]),
+            home.run(&["add", other_line, "--owner", own]),
         ] {
             assert_eq!(denied.code, Some(67));
             assert!(
@@ -458,20 +379,59 @@ fn pin_changes_are_refused_and_the_comparison_is_symmetric() {
             );
         }
     }
-    let a = f.a.json(&["status"]);
-    let b = f.b.json(&["status"]);
-    assert_eq!(a["owner_key"], f.signer.public);
-    assert_eq!(b["owner_key"], f.receiver.public);
-    let peer = &a["correspondents"]["reed@cove"];
-    assert_eq!(peer["line"], f.b.line());
-    assert_eq!(peer["owner_key"], f.receiver.public);
+    let a_status = a.json(&["status"]);
+    let b_status = b.json(&["status"]);
+    assert_eq!(a_status["owner_key"], a.owner_key());
+    assert_eq!(b_status["owner_key"], b.owner_key());
+    let peer = &a_status["correspondents"]["reed@cove"];
+    assert_eq!(peer["line"], b_line);
+    assert_eq!(peer["owner_key"], b.owner_key());
     let code = peer["compare_code"].as_str().unwrap();
-    assert_eq!(code, b["correspondents"]["larch@fen"]["compare_code"]);
-    set_pin(&f.a, "", None, Some(&Signer::new().public));
+    assert_eq!(
+        code,
+        b_status["correspondents"]["larch@fen"]["compare_code"]
+    );
+    set_pin(&a, "", None, Some(&Signer::new().public));
     assert_ne!(
-        f.a.json(&["status"])["correspondents"]["reed@cove"]["compare_code"],
+        a.json(&["status"])["correspondents"]["reed@cove"]["compare_code"],
         code
     );
+}
+
+#[test]
+fn legacy_local_mail_is_hidden_and_unsigned_outbox_is_dropped() {
+    let f = Fixture::new();
+    let mut sender = f.a.state();
+    let mut receiver = f.b.state();
+    for state in [&mut sender, &mut receiver] {
+        state.as_object_mut().unwrap().remove("signed_letters");
+    }
+    let letter = |incoming| {
+        json!({
+            "id": ID, "from": "larch@fen", "to": "reed@cove", "time": NOW,
+            "direction": if incoming { "incoming" } else { "outgoing" },
+            "about": "Earlier note", "text": "old garden notes", "reply_to": null,
+            "state": if incoming { "new" } else { "held" }, "interrupted": false, "digest": null
+        })
+    };
+    sender["letters"] = json!([letter(false)]);
+    receiver["letters"] = json!([letter(true)]);
+    sender["outbox"] =
+        json!([{"id": ID, "from": "larch@fen", "to": "reed@cove", "kind": 0, "body": "YQ=="}]);
+    for (home, state) in [(&f.a, sender), (&f.b, receiver)] {
+        fs::write(
+            home.0.join("state.json"),
+            serde_json::to_vec(&state).unwrap(),
+        )
+        .unwrap();
+    }
+    let before = fs::read(f.mail.store.join("mailbox.json")).unwrap();
+    assert_eq!(f.b.json(&["history"])["letters"], json!([]));
+    assert_eq!(f.b.json(&["read"])["letter"], Value::Null);
+    f.a.run(&["list"]).ok();
+    assert_eq!(f.a.state()["outbox"], json!([]));
+    assert_eq!(f.a.json(&["history"])["letters"][0]["state"], "discarded");
+    assert_eq!(fs::read(f.mail.store.join("mailbox.json")).unwrap(), before);
 }
 
 #[test]
@@ -486,6 +446,8 @@ fn unsafe_fields_refuse_before_signing_and_maximum_signed_text_fits() {
         let rejected = f.a.run(&args);
         assert_eq!(rejected.code, Some(65), "{args:?} {}", rejected.all());
     }
+    let overflow = "x".repeat(8193);
+    assert_eq!(f.a.run(&["send", "reed@cove", &overflow]).code, Some(65));
     let text = "\t\n\\\"".repeat(2048);
     let subject = "\\\"".repeat(100);
     let draft = f.a.json(&["send", "reed@cove", &text, "--about", &subject]);
@@ -504,4 +466,43 @@ fn unsafe_fields_refuse_before_signing_and_maximum_signed_text_fits() {
     let letter = f.b.json(&["read"]);
     assert_eq!(letter["letter"]["text"], text);
     assert_eq!(letter["letter"]["about"], subject);
+}
+
+#[test]
+fn maximum_signed_payload_with_full_reply_fits_and_stays_sealed() {
+    let (mail, proxy) = common::Proxy::start();
+    let (a, b) = (Home::new(), Home::new());
+    let sender = format!("{}@fen", "l".repeat(60));
+    let receiver = format!("{}@cove", "r".repeat(59));
+    mail.admit(&a, &sender, &proxy.url, false);
+    mail.admit(&b, &receiver, &proxy.url, false);
+    a.add(&b);
+    b.add(&a);
+    b.send(&sender, "Seed tray");
+    let opened = a.json(&["read"]);
+    let reply = format!("{}/{}", receiver, opened["letter"]["id"].as_str().unwrap());
+    // Quotes and backslashes use the largest JSON expansion of allowed scalars.
+    let text = "\\".repeat(8192);
+    let subject = "\"".repeat(200);
+    let draft = a.json(&[
+        "send", &receiver, &text, "--about", &subject, "--reply", &reply,
+    ]);
+    let id = draft["id"].as_str().unwrap();
+    let proof = a.proof(id);
+    a.release(id, &proof).ok();
+    for field in ["nonce", "signature"] {
+        let marker = proof[field].as_str().unwrap();
+        assert!(!common::finds(&proxy.bytes(), marker));
+        assert!(
+            !fs::read(mail.store.join("mailbox.json"))
+                .unwrap()
+                .windows(marker.len())
+                .any(|part| part == marker.as_bytes())
+        );
+    }
+    let letter = b.json(&["read"]);
+    assert_eq!(letter["letter"]["text"], text);
+    assert_eq!(letter["letter"]["about"], subject);
+    assert_eq!(letter["letter"]["reply_to"], reply);
+    assert_eq!(letter["letter"]["thread"], reply);
 }

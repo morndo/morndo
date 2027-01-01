@@ -17,7 +17,7 @@ fn stored(mail: &Mailbox) -> Vec<u8> {
 #[test]
 fn a_talk_leaves_no_marker_at_the_mailbox() {
     let p = pair();
-    p.a.run(&[
+    p.a.transmit(&[
         "send",
         "bob@lab",
         &format!("please note {TEXT} now"),
@@ -32,10 +32,11 @@ fn a_talk_leaves_no_marker_at_the_mailbox() {
         assert!(!finds(&waiting, marker), "{marker} in the store");
     }
     assert!(p.b.read().contains(TEXT));
-    p.b.run(&["send", "alice@lab", TEXT, "--about", SUBJECT])
+    p.b.transmit(&["send", "alice@lab", TEXT, "--about", SUBJECT])
         .ok();
     assert!(p.a.read().contains(SUBJECT));
-    p.a.run(&["send", "bob@lab", TEXT, "--about", SUBJECT]).ok();
+    p.a.transmit(&["send", "bob@lab", TEXT, "--about", SUBJECT])
+        .ok();
     for marker in [SUBJECT, TEXT] {
         assert!(!finds(&p.proxy.bytes(), marker), "{marker} on the wire");
         assert!(!finds(&stored(&p.mail), marker), "{marker} in the store");

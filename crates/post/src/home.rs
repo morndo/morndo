@@ -82,6 +82,8 @@ pub struct Letter {
     pub line: Option<String>,
     #[serde(default)]
     pub thread: Option<String>,
+    #[serde(default)]
+    pub owner_approved: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -106,7 +108,17 @@ pub struct State {
     pub mailbox: String,
     pub registered: bool,
     pub account: String,
-    pub drafts: bool,
+    #[serde(default)]
+    pub owner_key: Option<String>,
+    #[serde(default)]
+    pub owner_keys: BTreeMap<String, String>,
+    /// An independent replay ledger, retained through the last valid second.
+    #[serde(default)]
+    pub spent_approvals: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub refused: BTreeMap<String, u64>,
+    #[serde(default)]
+    signed_letters: bool,
     pub allowed: BTreeMap<String, String>,
     pub peers: BTreeMap<String, Peer>,
     // Sealed and saved, waiting for the mailbox's receipt.
@@ -116,6 +128,9 @@ pub struct State {
     /// The oldest deferred envelope per sender, including receipts awaiting acknowledgment.
     #[serde(default)]
     pub pending: BTreeMap<String, Envelope>,
+    /// First successful approval check for the envelope awaiting its receipt.
+    #[serde(default)]
+    pub pending_verified: BTreeMap<String, u64>,
     pub threads: BTreeMap<String, String>,
     pub notices: Vec<Notice>,
     pub now: u64,
@@ -124,7 +139,7 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(name: &str, drafts: bool, account: String) -> State {
+    pub fn new(name: &str, account: String) -> State {
         State {
             name: name.into(),
             url: String::new(),
@@ -133,13 +148,18 @@ impl State {
             mailbox: String::new(),
             registered: false,
             account,
-            drafts,
+            owner_key: None,
+            owner_keys: BTreeMap::new(),
+            spent_approvals: BTreeMap::new(),
+            refused: BTreeMap::new(),
+            signed_letters: true,
             allowed: BTreeMap::new(),
             peers: BTreeMap::new(),
             outbox: Vec::new(),
             letters: Vec::new(),
             rates: BTreeMap::new(),
             pending: BTreeMap::new(),
+            pending_verified: BTreeMap::new(),
             threads: BTreeMap::new(),
             notices: Vec::new(),
             now: clock::now(),
@@ -154,9 +174,11 @@ impl State {
             self.notices.len(),
             self.threads.len(),
             self.outbox.len(),
+            self.spent_approvals.len(),
         );
         let keep = |time: u64| time.saturating_add(RETENTION) > self.now;
         self.letters.retain(|letter| keep(letter.time));
+        self.spent_approvals.retain(|_, until| *until >= self.now);
         self.pending.retain(|_, envelope| {
             let retained = keep(envelope.time);
             if !retained {
@@ -164,6 +186,8 @@ impl State {
             }
             retained
         });
+        self.pending_verified
+            .retain(|sender, _| self.pending.contains_key(sender));
         self.notices.retain(|notice| keep(notice.time));
         self.threads
             .retain(|id, _| self.letters.iter().any(|letter| &letter.id == id));
@@ -187,7 +211,34 @@ impl State {
                     self.notices.len(),
                     self.threads.len(),
                     self.outbox.len(),
+                    self.spent_approvals.len(),
                 )
+    }
+
+    pub fn drop_legacy_mail(&mut self) -> bool {
+        if self.signed_letters {
+            return false;
+        }
+        self.signed_letters = true;
+        self.letters
+            .retain(|letter| letter.direction == Direction::Outgoing || letter.owner_approved);
+        self.outbox.retain(|envelope| {
+            self.letters.iter().any(|letter| {
+                letter.direction == Direction::Outgoing
+                    && letter.owner_approved
+                    && letter.from == envelope.from
+                    && letter.id == envelope.id
+            })
+        });
+        for letter in &mut self.letters {
+            if letter.direction == Direction::Outgoing
+                && letter.state == Shown::Held
+                && !letter.owner_approved
+            {
+                letter.state = Shown::Discarded;
+            }
+        }
+        true
     }
 
     pub fn note(&mut self, sender: &str, message: impl Into<String>) -> bool {
@@ -361,14 +412,25 @@ impl Home {
         let mut state: Option<State> = fsutil::load(&self.dir.join("state.json")).map_err(io)?;
         if let Some(state) = &mut state {
             let now = clock::now().max(state.now);
-            if now != state.now {
+            let legacy = state.drop_legacy_mail();
+            let pruned = now != state.now && {
                 state.now = now;
-                if state.prune() {
-                    self.save(state)?;
-                }
+                state.prune()
+            };
+            if legacy || pruned {
+                self.save(state)?;
             }
         }
         Ok(state)
+    }
+
+    pub fn full_line(&self, state: &State) -> Result<String> {
+        let account = self.account(&state.account)?;
+        let code = crate::seal::line_code(
+            &account.curve25519_key().to_base64(),
+            &account.ed25519_key().to_base64(),
+        )?;
+        Ok(format!("{}#{code}", state.name))
     }
 
     pub fn state(&self) -> Result<State> {

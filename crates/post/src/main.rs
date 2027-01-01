@@ -1,5 +1,6 @@
 //! Sealed letters between homes.
 
+mod approval;
 mod client;
 mod clock;
 mod fail;
@@ -30,6 +31,7 @@ enum Command {
     /// Make a home offline and print its line.
     Key {
         name: String,
+        /// Accepted for compatibility. Every home uses drafts.
         #[arg(long)]
         drafts: bool,
         #[arg(long)]
@@ -40,8 +42,14 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Remember a correspondent's line.
-    Add { line: String },
+    /// Pin a correspondent's line and owner public key.
+    Add {
+        line: String,
+        #[arg(long)]
+        owner: String,
+    },
+    /// Pin this home's owner public key.
+    Owner { key: String },
     /// Stop accepting and sending letters for this correspondent.
     Remove { name: String },
     /// Register the home at a mailbox.
@@ -49,7 +57,7 @@ enum Command {
         #[arg(long)]
         mailbox: String,
     },
-    /// Send a letter or save it as a draft. Omit text to use stdin.
+    /// Save a letter as a draft. Omit text to use stdin.
     Send {
         to: String,
         text: Option<String>,
@@ -94,10 +102,15 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Release the reviewed draft.
+    /// Export the complete letter for owner approval.
+    Approval {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Release a draft with its signed approval on stdin.
     Release {
         id: String,
-        digest: String,
         #[arg(long)]
         json: bool,
     },
@@ -152,9 +165,10 @@ enum Mailbox {
 
 fn run(command: Command) -> Result<()> {
     match command {
-        Command::Key { name, drafts, json } => client::key(&name, drafts, json),
+        Command::Key { name, json, .. } => client::key(&name, json),
         Command::Line { json } => client::line(json),
-        Command::Add { line } => client::add(&line),
+        Command::Add { line, owner } => client::add(&line, &owner),
+        Command::Owner { key } => client::owner(&key),
         Command::Remove { name } => client::remove(&name),
         Command::Join { mailbox } => client::join(&mailbox),
         Command::Send {
@@ -169,7 +183,8 @@ fn run(command: Command) -> Result<()> {
         Command::Wait { seconds, json } => client::wait(seconds, json),
         Command::History { json, limit, after } => client::history(json, limit, after.as_deref()),
         Command::Drafts { json } => client::drafts(json),
-        Command::Release { id, digest, json } => client::release(&id, &digest, json),
+        Command::Approval { id, json } => client::approval(&id, json),
+        Command::Release { id, json } => client::release(&id, json),
         Command::Discard { id } => client::discard(&id),
         Command::Stop => client::stop(true),
         Command::Start => client::stop(false),

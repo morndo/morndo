@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use serde_json::Value;
+
+pub mod approval;
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_morndo-post");
 
@@ -134,11 +136,11 @@ impl Ran {
     }
 }
 
-pub struct Home(pub PathBuf);
+pub struct Home(pub PathBuf, approval::Signer);
 
 impl Home {
     pub fn new() -> Home {
-        Home(tmp("home").join("post"))
+        Home(tmp("home").join("post"), approval::Signer::new())
     }
     pub fn cmd(&self, args: &[&str]) -> Command {
         let mut c = Command::new(BIN);
@@ -165,7 +167,9 @@ impl Home {
         if drafts {
             args.push("--drafts");
         }
-        self.run(&args).ok().out.trim().to_owned()
+        let line = self.run(&args).ok().out.trim().to_owned();
+        self.run(&["owner", self.owner_key()]).ok();
+        line
     }
     pub fn join(&self, url: &str) -> Ran {
         self.run(&["join", "--mailbox", url]).ok()
@@ -173,8 +177,12 @@ impl Home {
     pub fn line(&self) -> String {
         self.run(&["line"]).ok().out.trim().to_owned()
     }
+    pub fn owner_key(&self) -> &str {
+        &self.1.public
+    }
     pub fn add(&self, other: &Home) {
-        self.run(&["add", &other.line()]).ok();
+        self.run(&["add", &other.line(), "--owner", other.owner_key()])
+            .ok();
     }
     pub fn json(&self, args: &[&str]) -> Value {
         let mut args = args.to_vec();
@@ -187,8 +195,70 @@ impl Home {
     pub fn state(&self) -> Value {
         serde_json::from_slice(&fs::read(self.0.join("state.json")).unwrap()).unwrap()
     }
+    pub fn proof(&self, id: &str) -> Value {
+        let letter = self.json(&["approval", id]);
+        let now = fs::read_to_string(self.0.with_extension("clock"))
+            .ok()
+            .and_then(|time| time.trim().parse::<u64>().ok())
+            .unwrap_or_else(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs()
+            })
+            .max(self.state()["now"].as_u64().unwrap());
+        self.1.sign(letter, &approval::nonce(), now + 86_390)
+    }
+    pub fn release(&self, id: &str, proof: &Value) -> Ran {
+        Ran::from(approval::pipe(
+            self.cmd(&["release", id]),
+            &serde_json::to_vec(proof).unwrap(),
+        ))
+    }
+    pub fn release_latest(&self) -> Ran {
+        let draft = self.json(&["drafts"]);
+        let id = draft["letters"][0]["id"].as_str().unwrap();
+        self.release(id, &self.proof(id))
+    }
+    pub fn spawn_release(&self, args: &[&str], crash_at: Option<&str>) -> Child {
+        let draft = self.run(args).ok();
+        let id = draft.out.split_whitespace().nth(1).unwrap();
+        let proof = self.proof(id);
+        let mut command = self.cmd(&["release", id]);
+        if let Some(point) = crash_at {
+            command.env("POST_CRASH_AT", point);
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&serde_json::to_vec(&proof).unwrap())
+            .unwrap();
+        child
+    }
+    pub fn crash_release(&self, point: &str, args: &[&str]) -> Ran {
+        Ran::from(
+            self.spawn_release(args, Some(point))
+                .wait_with_output()
+                .unwrap(),
+        )
+    }
+    pub fn transmit(&self, args: &[&str]) -> Ran {
+        let draft = self.run(args);
+        if draft.code != Some(0) {
+            return draft;
+        }
+        let id = draft.out.split_whitespace().nth(1).unwrap();
+        self.release(id, &self.proof(id))
+    }
     pub fn send(&self, to: &str, text: &str) -> Ran {
-        self.run(&["send", to, text]).ok()
+        self.transmit(&["send", to, text]).ok()
     }
     /// Opens the oldest unread message and returns what was printed.
     pub fn read(&self) -> String {

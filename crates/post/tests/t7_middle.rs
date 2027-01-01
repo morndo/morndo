@@ -76,7 +76,7 @@ fn with_no_lines_neither_end_sends_or_reads() {
     let (a, b) = m.homes();
     for (from, address, forged) in [(&a, "bob@lab", &m.as_bob), (&b, "alice@lab", &m.as_alice)] {
         assert_eq!(
-            from.run(&["send", address, "unapproved letter"]).code,
+            from.transmit(&["send", address, "unapproved letter"]).code,
             Some(67)
         );
         assert!(forged.read().is_empty());
@@ -123,7 +123,7 @@ fn with_both_lines_a_lying_mailbox_is_refused_at_first_contact() {
     a.add(&b);
     b.add(&a);
     for (home, address, other) in [(&a, "bob@lab", &m.as_bob), (&b, "alice@lab", &m.as_alice)] {
-        let sent = home.run(&["send", address, "genuine draft"]);
+        let sent = home.transmit(&["send", address, "genuine draft"]);
         assert_eq!(sent.code, Some(67));
         assert!(sent.err.contains("key"));
         assert!(other.read().is_empty());
@@ -150,9 +150,12 @@ fn each_end_needs_its_own_line() {
     let m = Middle::start();
     let (a, b) = m.homes();
     b.add(&a);
-    assert_eq!(a.run(&["send", "bob@lab", "missing line"]).code, Some(67));
     assert_eq!(
-        b.run(&["send", "alice@lab", "mismatched line"]).code,
+        a.transmit(&["send", "bob@lab", "missing line"]).code,
+        Some(67)
+    );
+    assert_eq!(
+        b.transmit(&["send", "alice@lab", "mismatched line"]).code,
         Some(67)
     );
     assert!(m.as_bob.read().is_empty());
@@ -184,7 +187,7 @@ fn a_key_swapped_after_the_first_contact() {
             }
         }
     });
-    let sent = p.a.run(&["send", "bob@lab", "second"]);
+    let sent = p.a.transmit(&["send", "bob@lab", "second"]);
     assert_eq!(sent.code, Some(67));
     let got = p.b.run(&["list"]).ok();
     assert!(
@@ -220,18 +223,42 @@ fn shortened_altered_or_misaddressed_lines_cannot_authorize_sending() {
         format!("{address}#{}", code.to_ascii_uppercase()),
         format!("{address}#{code}#{code}"),
     ] {
-        assert_eq!(p.a.run(&["add", &line]).code, Some(65));
+        assert_eq!(
+            p.a.run(&["add", &line, "--owner", p.b.owner_key()]).code,
+            Some(65)
+        );
     }
     assert_eq!(
-        p.a.run(&["add", &format!("{address}#{altered}")]).code,
+        p.a.run(&[
+            "add",
+            &format!("{address}#{altered}"),
+            "--owner",
+            p.b.owner_key()
+        ])
+        .code,
         Some(67)
     );
     p.a.run(&["remove", address]).ok();
-    p.a.run(&["add", &format!("{address}#{altered}")]).ok();
-    assert_eq!(p.a.run(&["send", address, "key differs"]).code, Some(67));
-    p.a.run(&["add", &format!("bop@lab#{code}")]).ok();
+    p.a.run(&[
+        "add",
+        &format!("{address}#{altered}"),
+        "--owner",
+        p.b.owner_key(),
+    ])
+    .ok();
     assert_eq!(
-        p.a.run(&["send", "bop@lab", "address differs"]).code,
+        p.a.transmit(&["send", address, "key differs"]).code,
+        Some(67)
+    );
+    p.a.run(&[
+        "add",
+        &format!("bop@lab#{code}"),
+        "--owner",
+        p.b.owner_key(),
+    ])
+    .ok();
+    assert_eq!(
+        p.a.transmit(&["send", "bop@lab", "address differs"]).code,
         Some(67)
     );
     assert!(p.b.read().is_empty());
