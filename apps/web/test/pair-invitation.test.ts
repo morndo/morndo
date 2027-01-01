@@ -148,7 +148,7 @@ describe("the pair page, the member's page and the Devices page", () => {
       await page.getByRole("button", { name: "Revoke…" }).nth(1).click();
       const look = (name: string) => page.getByRole("button", { name, exact: true }).evaluate(button => {
         const light = (rgb: number[]) => rgb.slice(0, 3).map(v => v / 255).map(v => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
-          .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+          .reduce((sum, v, i) => sum + v * ([0.2126, 0.7152, 0.0722][i] ?? 0), 0);
         const parts = (colour: string) => (colour.match(/[\d.]+/g) ?? []).map(Number);
         const ratio = (a: string, b: string) => {
           const [hi = 0, lo = 0] = [light(parts(a)), light(parts(b))].sort((x, y) => y - x);
