@@ -50,6 +50,9 @@ What a lane may do is the hub's rule, not the prompt's: a worker token can't ass
 says, and the record keeps who changed what. The prompt is there so the agents keep the board true without being
 told each time.
 
+The hub reserves `d-<number>` ids for filed briefs. When asking a question with
+`[buttons <id>]` alone, use an id outside that range.
+
 ## Pages inside Morndo
 
 File one UTF-8 HTML document from a file or from stdin.
