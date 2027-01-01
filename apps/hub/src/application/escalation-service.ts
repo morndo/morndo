@@ -505,11 +505,29 @@ export class EscalationService {
       this.#store.replaceDecisionIf(id, expected.at, { ...expected, delivery: { state: "uncertain", at: null } }, expected.briefVersion);
       log.warn(`answer to ${id} may have reached the manager (typed, never seen taken): it stays answered and is never typed again`);
     } else if (view.state === "given_up") {
+      const saved = this.#settledBriefAnswer(id, expected);
+      if (saved) {
+        // Settlement can cancel the queue's copy before the Manager sees it.
+        // The authenticated answer to the settled brief remains the owner's.
+        const { delivery: _delivery, ...answer } = saved;
+        this.#store.replaceDecisionIf(id, saved.at, answer, saved.briefVersion);
+        const live = this.#x.get(id)?.decision;
+        if (live && sameDecision(live, expected)) delete live.delivery;
+        return;
+      }
       this.#x.withdraw(id, expected);
       this.#store.dropDecisionIf(id, expected.at, expected.briefVersion);
       log.warn(`answer to ${id} not delivered (${view.why ?? "given up"}): the ask is open again`);
     }
   }
+  #settledBriefAnswer(id: string, expected: Decision): Decision | null {
+    if (expected.briefVersion === undefined) return null;
+    const brief = this.#store.brief(id);
+    if (brief?.state !== "settled" || brief.version !== expected.briefVersion) return null;
+    const saved = this.#store.decision(id);
+    return sameDecision(saved, expected) ? saved : null;
+  }
+
   // The ask is still the one this row was queued for, and it holds no Decision: take this one, at the row's own time.
   #takeInDoubt(id: string, row: ManagerDeliveryRow, expected: Decision, queued: boolean) {
     const e = this.#x.get(id);
@@ -984,15 +1002,21 @@ export class EscalationService {
     const now = this.#now();
     for (const [k, t] of this.#seen) if (now - t > REQUEST_TTL_MS) this.#seen.delete(k);
     const key = `${a.session.id}:${requestId}`;
-    // A repeat of an answer the queue gave up, never typed: it reached no one, and its ask is open again (E13). Answering
-    // again is a new request (#29's not_delivered; ruling 82).
     if (seen !== undefined && (isBriefId(id) || this.#briefOf.has(id))) {
       this.poll();
       const current = this.#x.get(id);
       if (current && seen !== this.#version(current)) return { ok: false, problem: "changed", item: this.#view(id, a.endpoint.id) };
     }
     const givenUp = this.#queue?.byRequest(a.endpoint.id, requestId) ?? null;
-    if (givenUp?.kind === "answer" && givenUp.escalationId === id && givenUp.state === "given_up") return { ok: false, problem: "not_delivered", item: this.#view(id, a.endpoint.id) };
+    if (givenUp?.kind === "answer" && givenUp.escalationId === id && givenUp.state === "given_up") {
+      const saved = this.#settledBriefAnswer(id, decisionOf(givenUp));
+      if (saved && saved.delivery === undefined) {
+        this.poll();
+        return { ok: true, item: this.#view(id, a.endpoint.id) };
+      }
+      // An answer given up and no longer kept must be answered with a new request (E13).
+      return { ok: false, problem: "not_delivered", item: this.#view(id, a.endpoint.id) };
+    }
     if (this.#seen.has(key)) return { ok: true, item: this.#view(id, a.endpoint.id) };
     if (this.#inFlight.has(id)) return { ok: false, problem: "in_progress", item: this.#view(id, a.endpoint.id) };
     this.#inFlight.set(id, null);

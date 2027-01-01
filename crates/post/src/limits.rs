@@ -49,6 +49,11 @@ pub const WAITERS_PER_ADDRESS: usize = 1;
 // Unfinished bodies release their slots quickly.
 pub const BODY_TIMEOUT: Duration = Duration::from_secs(2);
 pub const LONGEST_POLL_MS: u64 = 30_000;
+// Allow both request deadlines, the full poll, and six seconds to flush the reply.
+// A full page takes under four seconds at 1 Mbit/s.
+pub const CONNECTION_LIFETIME: Duration = Duration::from_millis(
+    HEADER_TIMEOUT.as_millis() as u64 + BODY_TIMEOUT.as_millis() as u64 + LONGEST_POLL_MS + 6_000,
+);
 pub const HOME_POLL_MS: u64 = 500;
 pub const STORE_CHECK: Duration = Duration::from_millis(100);
 // Bound accepted overflow and warning metadata, including unknown senders as one group.

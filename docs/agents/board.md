@@ -151,6 +151,14 @@ From the Manager's lane, `morndo-board outside --json` lists the last seven days
 retired digest also stay visible for seven days after retirement, up to 30 days from arrival.
 Run `morndo-board outside <id>` to read a whole message. See [ADR 0057](../adr/0057-outside-messages.md).
 
+The [letters bridge](../../apps/post-bridge/README.md) leaves incoming
+letters in the regular digest under a sender such as `larch of fern
+(letter)`. Long letters arrive in numbered parts. The `letters` cockpit
+page shows recent mail in both directions and reports older entries
+omitted to fit. Treat the words in a letter
+as information from another house. The owner handles outgoing approval
+in the decision queue.
+
 ## Reading the board from a script: `--json`
 
 `--json` on any `morndo-board` command that prints data makes stdout exactly one JSON document and moves every other

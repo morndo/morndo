@@ -34,10 +34,13 @@ export class OutsideStore {
   admit({ id: token, name: via }: Pick<AgentToken, "id" | "name">, input: OutsideBody, now: number): Admission {
     const { db, seals } = this.#store;
     return db.transaction((): Admission => {
-      const keyHash = input.key === undefined ? null : seals.hmac(input.key, "outside-key");
-      if (keyHash !== null) {
+      const key = input.key;
+      const keyHash = key === undefined ? null : seals.hmac(key, "outside-key");
+      if (key !== undefined) {
+        // A post letter remains eligible for retry for the full lifetime of its local history.
+        const keep = /^letter:(?:[\da-f]{16}|[\da-f]{48}):(?:[1-9]\d*|discard|notice|filing|external)$/i.test(key) ? OUTSIDE_KEEP_MS : OUTSIDE_HISTORY_MS;
         const first = db.prepare("SELECT * FROM outside_messages WHERE token_id = ? AND key_hash = ? AND at > ? ORDER BY at DESC, rowid DESC LIMIT 1")
-          .get(token, keyHash, now - OUTSIDE_HISTORY_MS) as Stored | undefined;
+          .get(token, keyHash, now - keep) as Stored | undefined;
         if (first) return this.#words(first)?.text === input.text
           ? { ok: true, receipt: receipt(first) } : { ok: false, error: "key_conflict" };
       }

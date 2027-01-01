@@ -124,10 +124,10 @@ pub struct Ack {
     pub ns: Vec<u64>,
 }
 
-/// `name@house`, plain lower-case letters, digits and `. _ -`.
+/// `name@house`, lower-case ASCII alphanumeric first, then letters, digits or `. _ -`.
 pub fn valid_address(a: &str) -> bool {
     let part = |p: &str| {
-        !p.is_empty()
+        p.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
             && p.bytes()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c))
     };

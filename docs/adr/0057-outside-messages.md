@@ -15,8 +15,10 @@ authenticated token's name. A supplied `from` is only the sender's own
 word. The hub seals it with the text and the authenticated
 token's name before returning the id and effective urgency. Digests and
 history show the token behind a sender claim, and JSON history calls it
-`via`. The key belongs to one token for seven days. The record sealer
-keys its hash before storage.
+`via`. The key belongs to one token for seven days. The letters bridge's
+part, discard and notice keys last 30 days, the home's history window.
+The bridge derives each letter's key from its sender and id. The record
+sealer keys each hash before storage.
 The same text returns the first receipt. Different text under that key
 gets a conflict. After six urgent messages in the preceding hour, the hub
 accepts further submissions as regular messages and says why. A token with

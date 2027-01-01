@@ -454,3 +454,57 @@ fn an_expired_staged_receipt_does_not_restore_an_old_letter() {
             .is_empty()
     );
 }
+
+#[test]
+fn history_pages_keep_a_stable_sender_cursor_and_hide_unopened_words() {
+    let Pair {
+        a: receiver,
+        b: sender,
+        mail: _mail,
+        proxy: _proxy,
+    } = draft_pair();
+    for text in ["First sample.", "Second sample.", "Third sample."] {
+        sender.run(&["send", "alder@fern", text]).ok();
+    }
+    receiver.run(&["list"]).ok();
+    let path = receiver.0.join("state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let at = state["letters"][0]["time"].clone();
+    let notice = json!({"time": at, "message": "REFUSED a letter: sample", "reported": true});
+    state["notices"] = json!([notice, notice]);
+    fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let first: Value = serde_json::from_str(
+        &receiver
+            .run(&["history", "--json", "--limit", "2"])
+            .ok()
+            .out,
+    )
+    .unwrap();
+    let rows = first["letters"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|l| l["text"].is_null()));
+    assert!(first["notices"][0]["id"].is_string());
+    assert_ne!(first["notices"][0]["id"], first["notices"][1]["id"]);
+    let cursor = first["next"].as_str().unwrap();
+    let second: Value = serde_json::from_str(
+        &receiver
+            .run(&["history", "--json", "--limit", "2", "--after", cursor])
+            .ok()
+            .out,
+    )
+    .unwrap();
+    assert_eq!(second["letters"].as_array().unwrap().len(), 1);
+    assert!(second["next"].is_null());
+    assert_eq!(second["notices"], json!([]));
+    assert!(rows.iter().all(|l| l["id"] != second["letters"][0]["id"]));
+}
+
+#[test]
+fn a_new_line_starts_each_address_part_with_a_letter_or_digit() {
+    for name in ["_fern@cove", "fern@-cove", ".fern@cove"] {
+        let home = Home::new();
+        assert_eq!(home.run(&["key", "--", name]).code, Some(65));
+    }
+    let home = Home::new();
+    home.run(&["key", "0fern@cove-2"]).ok();
+}

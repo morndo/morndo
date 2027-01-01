@@ -3,7 +3,7 @@
 // service sights (`tracking: "hub"`, or the list item a `ref` names). The audit records the id, version, asker and
 // token, never the text. A refusal is a log line of its codes, not an audit row.
 import {
-  HUB_TTL_MS, KEEP_SETTLED_MS,
+  HUB_TTL_MS, KEEP_SETTLED_MS, OWNER_ID,
   BRIEF_REF, briefAcceptsChoice, briefPictures, briefQuestionScore, decidedChoice, isTaskBrief, zonedClock,
   type Asker, type BoardActor, type BriefProblem, type FiledBrief,
 } from "@morndo/domain";
@@ -19,6 +19,8 @@ export type Filing = ({ kind: "markdown"; text: string } | { kind: "json"; value
 const MAX_OPEN = 20;
 const WHY_CAP = 300;
 const EARLIER_ANSWER_MS = 180 * 86_400_000;
+const DAY = 86_400_000;
+const LETTER_TOPIC = /^Letter 1-(?:[\da-f]{16}|[\da-f]{48})$/i;
 const SAME_QUESTION = 0.6;
 // C0 controls and DEL, except tab and newline. Checked by code point so the pattern is not a control-character regex.
 const hasControl = (text: string) => {
@@ -64,7 +66,7 @@ export type BriefSummary = {
   resolution: string | null;
 };
 export type BriefDetail = Omit<BriefSummary, "answer"> & {
-  answer: (NonNullable<BriefAnswer> & { version?: number }) | null;
+  answer: (NonNullable<BriefAnswer> & { version?: number; byOwner: boolean }) | null;
   brief: FiledBrief;
   picturesRemoved?: true;
 };
@@ -146,7 +148,23 @@ export class BriefService {
     const who = filer(actor);
     if (!who) return { ok: false, problem: "not_allowed" };
     const { draft, problems } = body.kind === "markdown" ? parseBriefMarkdown(body.text, hubTimeZone(this.#store).zone) : { draft: body.value, problems: [] as BriefProblem[] };
-    return this.#accept(draft, problems, body.pictures, who, dry, null, again);
+    const topic = (draft as { topic?: unknown } | null)?.topic;
+    if (dry || who.kind !== "manager" || typeof topic !== "string" || !LETTER_TOPIC.test(topic)) {
+      return this.#accept(draft, problems, body.pictures, who, dry, null, again);
+    }
+    // The reserved topic identifies one draft. A retry finds the first filing
+    // even after a restatement. The hub's clock sets the first review deadline.
+    return this.#store.transaction(() => {
+      const row = this.#store.firstLetterBrief(topic, who.name, this.#now() - 30 * DAY);
+      return row ? { ok: "filed" as const, id: row.id, version: 1, warnings: [] }
+        : this.#accept({ ...(draft as object), due: this.#now() + DAY }, problems, body.pictures, who, dry, null, again);
+    }, "immediate");
+  }
+
+  firstLetterFiling(actor: BoardActor, topic: string): { id: string; due: number } | null {
+    const who = filer(actor);
+    return who?.kind === "manager" && LETTER_TOPIC.test(topic)
+      ? this.#store.firstLetterBrief(topic, who.name, this.#now() - 30 * DAY) : null;
   }
 
   restate(id: string, body: Filing, actor: BoardActor, dry: boolean): FileResult | { ok: false; problem: "unknown" | "not_allowed" | "not_open" } {
@@ -250,7 +268,11 @@ export class BriefService {
     const summary = this.#summary(row, board);
     const visible = board.items.find(item => item.id === row.id)?.decision;
     const saved = visible ?? (row.state === "settled" ? this.#store.decision(row.id) : null);
-    const answer = saved?.briefVersion === row.version ? { ...saved.choice, version: row.version } : summary.answer;
+    const endpoint = saved?.endpointId ? this.#store.endpoint(saved.endpointId) : null;
+    // Transcript choices have no authenticated endpoint. Legacy owner devices have no person id.
+    const byOwner = saved?.via === "here" && endpoint !== null && (endpoint.personId ?? OWNER_ID) === OWNER_ID;
+    const answer = saved?.briefVersion === row.version ? { ...saved.choice, version: row.version, byOwner }
+      : summary.answer && { ...summary.answer, byOwner: false };
     return { ok: true, request: { ...summary, answer, brief: row.brief,
       ...(removed ? { picturesRemoved: true as const } : {}) } };
   }

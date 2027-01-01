@@ -1943,7 +1943,7 @@ export const CONTROLS: Control[] = [
     find: "    if (last.state === \"given_up\" && last.ask === ask) return { notice: NOT_DELIVERED };\n", replace: "",
     run: ["apps/hub/test/escalation-queue.test.ts"], expect: "Not delivered: the answer never reached the manager" },
   { id: "fc12-given-up-repeat-requeued", task: "fc12", file: "apps/hub/src/application/escalation-service.ts",
-    find: "    if (givenUp?.kind === \"answer\" && givenUp.escalationId === id && givenUp.state === \"given_up\") return { ok: false, problem: \"not_delivered\", item: this.#view(id, a.endpoint.id) };\n", replace: "",
+    find: "      return { ok: false, problem: \"not_delivered\", item: this.#view(id, a.endpoint.id) };\n", replace: "",
     run: ["apps/hub/test/escalation-queue.test.ts"], expect: "not_delivered" },
   { id: "fc12-inbox-leftover-queued", task: "fc12", file: "apps/hub/src/application/escalation-service.ts",
     find: "      this.#x.uncertain(d.id, d.decision);\n", replace: "",

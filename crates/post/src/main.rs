@@ -82,6 +82,12 @@ enum Command {
     History {
         #[arg(long)]
         json: bool,
+        /// Return at most this many letters, from 1 to 128.
+        #[arg(long, requires = "json")]
+        limit: Option<usize>,
+        /// Continue after the cursor returned by the previous page.
+        #[arg(long, requires = "limit")]
+        after: Option<String>,
     },
     /// Show drafts awaiting release.
     Drafts {
@@ -161,7 +167,7 @@ fn run(command: Command) -> Result<()> {
         Command::List { json } => client::list(json),
         Command::Read { id, json } => client::read(id.as_deref(), json),
         Command::Wait { seconds, json } => client::wait(seconds, json),
-        Command::History { json } => client::history(json),
+        Command::History { json, limit, after } => client::history(json, limit, after.as_deref()),
         Command::Drafts { json } => client::drafts(json),
         Command::Release { id, digest, json } => client::release(&id, &digest, json),
         Command::Discard { id } => client::discard(&id),

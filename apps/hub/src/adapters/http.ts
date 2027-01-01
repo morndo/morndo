@@ -781,6 +781,9 @@ export function startHttp(p: {
       return;
     }
     if (path === "/api/agent/decisions" && method === "GET") {
+      if (q.get("capabilities") === "1") return json(res, 200, { postBridgeDecisionVersion: 3 });
+      const letterTopic = q.get("letter_topic");
+      if (letterTopic !== null) return json(res, 200, { filing: briefs.firstLetterFiling(actor, letterTopic) });
       const listed = briefs.list(actor, { open: q.get("open") === "1", drafts: q.get("drafts") === "1" });
       return listed.ok ? json(res, 200, { requests: listed.requests }) : json(res, briefStatus(listed.problem), { error: listed.problem });
     }

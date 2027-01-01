@@ -40,3 +40,16 @@ home directory gives access to its letters and keys.
 The relay in ADR 0055 serves signed documents and owner-approved
 questions for other makers. Letters have their own program and store
 because they use a different trust relationship and delivery contract.
+
+The [post bridge](../../apps/post-bridge/README.md) joins a draft home to
+the existing Manager door, owner decisions and letters page. It opens
+incoming letters and checkpoints delivery by sender and id after the door
+accepts every part. Opened letters without that checkpoint are retried.
+The hub keeps the door keys for the 30-day letter window. The draft
+digest binds the receiver's full line, and the bridge checks it against
+the filed version and the current home before
+an authenticated owner choice of the filed version's “Send it” releases
+it. The bridge audits letters sent without a recorded bridge attempt and
+builds the cockpit page from bounded history pages. The bridge checks its
+local stop file on each pass and leaves the home stopped until explicitly
+started.

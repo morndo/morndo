@@ -870,12 +870,17 @@ pub fn serve(listen: &str, store: PathBuf, origin: Option<&str>) -> Result<()> {
         let app = Router::new().fallback(handle).with_state(mailbox);
         writeln!(std::io::stdout(), "listening on {bound}").map_err(store_error)?;
         std::io::stdout().flush().map_err(store_error)?;
-        serve_connections(listener, app, CONNECTIONS).await;
+        serve_connections(listener, app, CONNECTIONS, CONNECTION_LIFETIME).await;
         Ok(())
     })
 }
 
-async fn serve_connections(listener: tokio::net::TcpListener, app: Router, limit: usize) {
+async fn serve_connections(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    limit: usize,
+    lifetime: Duration,
+) {
     let connections = Arc::new(Semaphore::new(limit));
     let waiting = Arc::new(Mutex::new(VecDeque::<Arc<Notify>>::new()));
     // Hyper's HTTP/1 Builder uses the supplied timer for incomplete headers.
@@ -888,6 +893,7 @@ async fn serve_connections(listener: tokio::net::TcpListener, app: Router, limit
             tokio::time::sleep(STORE_CHECK).await;
             continue;
         };
+        let deadline = tokio::time::Instant::now() + lifetime;
         let permit = match connections.clone().try_acquire_owned() {
             Ok(permit) => permit,
             Err(_) => {
@@ -926,7 +932,7 @@ async fn serve_connections(listener: tokio::net::TcpListener, app: Router, limit
             tokio::select! {
                 biased;
                 _ = cancel.notified() => {},
-                _ = connection => {},
+                _ = tokio::time::timeout_at(deadline, connection) => {},
             }
             waiting
                 .lock()
@@ -943,6 +949,67 @@ mod tests {
     use std::net::TcpStream;
 
     #[test]
+    fn a_connection_with_an_unread_reply_releases_its_slot() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let replying = Arc::new(Notify::new());
+                let app = Router::new()
+                    .route("/ready", axum::routing::get(|| async { "ready" }))
+                    .fallback({
+                        let replying = replying.clone();
+                        move || async move {
+                            replying.notify_one();
+                            // Exceed the loopback buffers so the reply cannot finish.
+                            vec![0u8; 16 * 1024 * 1024]
+                        }
+                    });
+                let lifetime = Duration::from_millis(250);
+                let server = tokio::spawn(serve_connections(listener, app, 1, lifetime));
+                let _slow = tokio::task::spawn_blocking(move || {
+                    let mut slow = TcpStream::connect(addr).unwrap();
+                    slow.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                        .unwrap();
+                    slow
+                })
+                .await
+                .unwrap();
+                tokio::time::timeout(Duration::from_secs(2), replying.notified())
+                    .await
+                    .expect("the unread request reached the handler");
+
+                tokio::task::spawn_blocking(move || {
+                    let until = Instant::now() + Duration::from_secs(2);
+                    loop {
+                        let mut client = TcpStream::connect(addr).unwrap();
+                        client.set_read_timeout(Some(lifetime)).unwrap();
+                        let mut reply = Vec::new();
+                        if client
+                            .write_all(b"GET /ready HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                            .is_ok()
+                            && client.read_to_end(&mut reply).is_ok()
+                            && reply.starts_with(b"HTTP/1.1 200")
+                        {
+                            break;
+                        }
+                        assert!(
+                            Instant::now() < until,
+                            "an unread reply must give up its connection slot"
+                        );
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                })
+                .await
+                .unwrap();
+                server.abort();
+            });
+    }
+
+    #[test]
     fn new_connection_replaces_oldest_incomplete_headers_at_capacity() {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -953,7 +1020,7 @@ mod tests {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let addr = listener.local_addr().unwrap();
                 let app = Router::new().fallback(|| async { "ready" });
-                let server = tokio::spawn(serve_connections(listener, app, 2));
+                let server = tokio::spawn(serve_connections(listener, app, 2, CONNECTION_LIFETIME));
                 tokio::task::spawn_blocking(move || {
                     let mut oldest = TcpStream::connect(addr).unwrap();
                     let _newer = TcpStream::connect(addr).unwrap();

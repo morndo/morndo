@@ -259,7 +259,9 @@ pub fn take_in(
     }
     peer.sessions.truncate(SESSIONS_KEPT);
     peer.received = inner.seq;
-    let confirms_sending = at == Some(0) && matches!(message, OlmMessage::Normal(_));
+    // A normal message means the peer has received on this session, even
+    // when it is no longer our sending session.
+    let confirms_sending = at.is_some() && matches!(message, OlmMessage::Normal(_));
     let replaces_sending = at.is_none() && !sending_answered;
     if !peer.receive_only && (confirms_sending || replaces_sending) {
         peer.unanswered = None;
