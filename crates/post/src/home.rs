@@ -91,6 +91,8 @@ pub struct Notice {
     pub reported: bool,
     #[serde(default)]
     pub sender: String,
+    #[serde(default)]
+    pub missing: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -145,7 +147,14 @@ impl State {
         }
     }
 
-    pub fn prune(&mut self) {
+    pub fn prune(&mut self) -> bool {
+        let before = (
+            self.letters.len(),
+            self.pending.len(),
+            self.notices.len(),
+            self.threads.len(),
+            self.outbox.len(),
+        );
         let keep = |time: u64| time.saturating_add(RETENTION) > self.now;
         self.letters.retain(|letter| keep(letter.time));
         self.pending.retain(|_, envelope| {
@@ -163,32 +172,73 @@ impl State {
                 .iter()
                 .any(|l| l.from == e.from && l.id == e.id)
         });
+        let mut rates_changed = false;
         self.rates.retain(|_, times| {
+            let before = times.len();
             times.retain(|time| time.saturating_add(DAY) > self.now);
+            rates_changed |= times.len() != before || times.is_empty();
             !times.is_empty()
         });
+        rates_changed
+            || before
+                != (
+                    self.letters.len(),
+                    self.pending.len(),
+                    self.notices.len(),
+                    self.threads.len(),
+                    self.outbox.len(),
+                )
     }
 
-    pub fn note(&mut self, sender: &str, message: impl Into<String>) {
+    pub fn note(&mut self, sender: &str, message: impl Into<String>) -> bool {
         let sender = if self.allowed.contains_key(sender) {
             sender
         } else {
             ""
         };
-        if self.notices.len() >= (MAX_ADDRESSES + 1) * NOTICES_PER_SENDER
-            || self.notices.iter().filter(|n| n.sender == sender).count() >= NOTICES_PER_SENDER
+        let ordinary = || self.notices.iter().filter(|n| n.missing == 0);
+        if ordinary().count() >= (MAX_ADDRESSES + 1) * NOTICES_PER_SENDER
+            || ordinary().filter(|n| n.sender == sender).count() >= NOTICES_PER_SENDER
         {
-            return;
+            return false;
         }
         self.notices.push(Notice {
             time: self.now,
             message: message.into(),
             reported: false,
             sender: sender.into(),
+            missing: 0,
         });
+        true
     }
 
-    pub fn promote(&mut self) {
+    pub fn note_missing(&mut self, sender: &str, count: u64) {
+        let existing = self
+            .notices
+            .iter_mut()
+            .find(|notice| notice.sender == sender && notice.missing > 0);
+        let missing = count.saturating_add(
+            existing
+                .as_ref()
+                .filter(|notice| !notice.reported)
+                .map_or(0, |notice| notice.missing),
+        );
+        let notice = Notice {
+            time: self.now,
+            message: format!("{missing} letter(s) from {sender} are missing"),
+            reported: false,
+            sender: sender.into(),
+            missing,
+        };
+        if let Some(existing) = existing {
+            *existing = notice;
+        } else {
+            self.notices.push(notice);
+        }
+    }
+
+    pub fn promote(&mut self) -> bool {
+        let mut changed = false;
         for letter in &mut self.letters {
             if letter.direction == Direction::Incoming
                 && letter.state == Shown::Held
@@ -197,8 +247,10 @@ impl State {
                     .is_ok()
             {
                 letter.state = Shown::New;
+                changed = true;
             }
         }
+        changed
     }
 
     pub fn line(&self, name: &str) -> Option<String> {
@@ -311,8 +363,9 @@ impl Home {
             let now = clock::now().max(state.now);
             if now != state.now {
                 state.now = now;
-                state.prune();
-                self.save(state)?;
+                if state.prune() {
+                    self.save(state)?;
+                }
             }
         }
         Ok(state)

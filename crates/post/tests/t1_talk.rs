@@ -63,6 +63,9 @@ fn both_write_first_at_the_same_moment() {
     }
     for (home, sender, _, prefix) in homes {
         let sending = home.state()["peers"][sender]["sessions"][0].clone();
+        let unanswered =
+            home.json(&["status"])["correspondents"][sender]["unanswered_since"].clone();
+        assert!(unanswered.is_u64());
         for i in 1..=10 {
             let result = home.json(&["read"]);
             assert_eq!(result["letter"]["from"], sender);
@@ -72,6 +75,11 @@ fn both_write_first_at_the_same_moment() {
         assert!(
             home.state()["peers"][sender]["sessions"][0] == sending,
             "letters on the other saved session should leave the sending session in place"
+        );
+        assert_eq!(
+            home.json(&["status"])["correspondents"][sender]["unanswered_since"],
+            unanswered,
+            "a letter on the other session does not answer the current one"
         );
     }
 }

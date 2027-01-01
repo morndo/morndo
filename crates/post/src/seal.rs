@@ -12,7 +12,7 @@ use crate::fail::{Fail, Result};
 use crate::home::{Content, Direction, Home, Letter, Peer, Shown, State};
 use crate::wire::*;
 
-use crate::limits::{MAX_ABOUT, MAX_SEALED, MAX_TEXT, NOTICES_PER_PASS, PAD_STEP, SESSIONS_KEPT};
+use crate::limits::{MAX_ABOUT, MAX_SEALED, MAX_TEXT, PAD_STEP, SESSIONS_KEPT};
 
 /// Everything about a message that the mailbox must not see or change.
 #[derive(Serialize, Deserialize)]
@@ -152,14 +152,10 @@ pub struct Incoming {
 }
 
 impl Incoming {
-    pub fn apply(mut self, state: &mut State, notes: &mut usize) {
+    pub fn apply(mut self, state: &mut State) {
         let from = self.letter.from.clone();
-        if self.missing > 0 && *notes < NOTICES_PER_PASS {
-            state.note(
-                &from,
-                format!("{} letter(s) from {from} are missing", self.missing),
-            );
-            *notes += 1;
+        if self.missing > 0 {
+            state.note_missing(&from, self.missing);
         }
         if let Some(account) = self.account {
             state.account = account;
@@ -263,7 +259,11 @@ pub fn take_in(
     }
     peer.sessions.truncate(SESSIONS_KEPT);
     peer.received = inner.seq;
-    peer.unanswered = None;
+    let confirms_sending = at == Some(0) && matches!(message, OlmMessage::Normal(_));
+    let replaces_sending = at.is_none() && !sending_answered;
+    if !peer.receive_only && (confirms_sending || replaces_sending) {
+        peer.unanswered = None;
+    }
     Ok(Taken(Box::new(Incoming {
         account: account.map(|a| home.keep_account(&a)),
         peer,

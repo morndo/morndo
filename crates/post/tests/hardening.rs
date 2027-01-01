@@ -786,6 +786,33 @@ fn a_full_pair_does_not_spend_writes_and_receipts_can_drain_it() {
 }
 
 #[test]
+fn missed_letter_notice_survives_a_full_notice_quota() {
+    let _test = isolate();
+    let p = pair();
+    for _ in 0..16 {
+        p.a.send("bob@lab", "one missing letter");
+    }
+    p.proxy.on_response(|path, value| {
+        if path == "/fetch" {
+            for envelope in value["messages"].as_array_mut().unwrap() {
+                envelope["body"] = json!("");
+            }
+        }
+    });
+    let refused = p.b.json(&["list"]);
+    assert_eq!(refused["notices"].as_array().unwrap().len(), 16);
+    p.proxy.honest();
+    p.a.send("bob@lab", "the next good letter");
+    let shown = p.b.json(&["read"]);
+    assert_eq!(shown["letter"]["text"], "the next good letter");
+    assert!(shown["notices"].as_array().unwrap().iter().any(|note| {
+        note.as_str()
+            .unwrap()
+            .contains("16 letter(s) from alice@lab are missing")
+    }));
+}
+
+#[test]
 fn a_wait_checks_the_correspondent_before_consulting_the_store() {
     let _test = isolate();
     let p = pair();
@@ -822,4 +849,45 @@ fn an_idle_connection_closes_without_delaying_an_admitted_home() {
         .unwrap();
     p.a.run(&["list"]).ok();
     assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+}
+
+#[test]
+fn empty_inbox_passes_keep_the_same_state_file() {
+    use std::os::unix::fs::MetadataExt;
+    let _test = isolate();
+    let p = pair();
+    let path = p.b.0.join("state.json");
+    let original = std::fs::File::open(&path).unwrap();
+    let inode = original.metadata().unwrap().ino();
+    for second in 0..3 {
+        p.b.clock(NOW + second);
+        p.b.run(&["list"]).ok();
+        assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
+    }
+}
+
+#[test]
+fn further_first_messages_do_not_confirm_a_reply() {
+    let _test = isolate();
+    let p = pair();
+    p.a.clock(NOW);
+    p.b.send("alice@lab", "first letter");
+    assert_eq!(p.a.json(&["read"])["letter"]["text"], "first letter");
+    p.a.send("bob@lab", "first reply");
+    p.b.send("alice@lab", "before checking the inbox");
+    assert_eq!(
+        p.a.json(&["read"])["letter"]["text"],
+        "before checking the inbox"
+    );
+    assert_eq!(
+        p.a.json(&["status"])["correspondents"]["bob@lab"]["unanswered_since"],
+        NOW
+    );
+    assert_eq!(p.b.json(&["read"])["letter"]["text"], "first reply");
+    p.b.send("alice@lab", "after reading the reply");
+    assert_eq!(
+        p.a.json(&["read"])["letter"]["text"],
+        "after reading the reply"
+    );
+    assert!(p.a.json(&["status"])["correspondents"]["bob@lab"]["unanswered_since"].is_null());
 }

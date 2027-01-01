@@ -113,6 +113,9 @@ pub fn remove(name: &str) -> Result<()> {
     let home = Home::lock()?;
     let mut state = home.state()?;
     state.allowed.remove(name);
+    state
+        .notices
+        .retain(|notice| notice.sender != name || notice.missing == 0);
     if let Some(envelope) = state.pending.remove(name) {
         state.fetch_after = state.fetch_after.min(envelope.n.saturating_sub(1));
     }
@@ -587,11 +590,12 @@ fn acknowledge(state: &State, ns: Vec<u64>) -> Result<()> {
     Ok(())
 }
 
-fn refused_note(state: &mut State, from: &str, why: &str, notes: &mut usize) {
-    if *notes < NOTICES_PER_PASS {
-        state.note(from, format!("REFUSED a letter: {why}"));
-        *notes += 1;
+fn refused_note(state: &mut State, from: &str, why: &str, notes: &mut usize) -> bool {
+    if *notes >= NOTICES_PER_PASS {
+        return false;
     }
+    *notes += 1;
+    state.note(from, format!("REFUSED a letter: {why}"))
 }
 
 /// Keep the oldest envelope durable before advancing the cursor or acknowledging it.
@@ -617,6 +621,7 @@ fn take_envelope(
             })
             .count()
             >= HELD_PER_SENDER;
+    let had_peer = state.peers.contains_key(&envelope.from);
     let outcome = if envelope.body.len() > MAX_SEALED {
         Ok(Outcome::Refused("the sealed envelope is too large".into()))
     } else if held_full {
@@ -636,7 +641,9 @@ fn take_envelope(
         state.pending.insert(envelope.from.clone(), saved);
     }
 
-    home.save(state)?;
+    if !recovering || (!had_peer && state.peers.contains_key(&envelope.from)) {
+        home.save(state)?;
+    }
     let outcome = match outcome {
         Ok(outcome) => outcome,
         Err(e) => return deferred(e),
@@ -648,8 +655,10 @@ fn take_envelope(
     }
     crash_point("acknowledged");
     match outcome {
-        Outcome::Taken(letter) => letter.apply(state, notes),
-        Outcome::Refused(why) => refused_note(state, &envelope.from, &why, notes),
+        Outcome::Taken(letter) => letter.apply(state),
+        Outcome::Refused(why) => {
+            refused_note(state, &envelope.from, &why, notes);
+        }
     }
     state.pending.remove(&envelope.from);
     if recovering {
@@ -663,7 +672,9 @@ fn take_envelope(
 
 fn receive(home: &Home, state: &mut State) -> Result<bool> {
     state.joined()?;
-    state.promote();
+    if state.promote() {
+        home.save(state)?;
+    }
     let mut notes = 0;
     let mut left = ONE_TIME_KEYS;
     let mut more = false;
@@ -683,6 +694,7 @@ fn receive(home: &Home, state: &mut State) -> Result<bool> {
         let fetched = fetch_page(&state.url, ask(state, 0))?;
         Home::running()?;
         let mut after = state.fetch_after;
+        let mut changed = false;
         let mut rejected = Vec::new();
         left = fetched.left;
         if !fetched.messages.is_empty() {
@@ -694,7 +706,7 @@ fn receive(home: &Home, state: &mut State) -> Result<bool> {
                 continue;
             }
             if !state.allowed.contains_key(&envelope.from) {
-                refused_note(
+                changed |= refused_note(
                     state,
                     &envelope.from,
                     "the sender's line was not added",
@@ -715,8 +727,11 @@ fn receive(home: &Home, state: &mut State) -> Result<bool> {
             rejected_waiting = true;
         }
         more = fetched.more && after > state.fetch_after;
-        state.fetch_after = if more { after } else { 0 };
-        home.save(state)?;
+        let next = if more { after } else { 0 };
+        if changed || next != state.fetch_after {
+            state.fetch_after = next;
+            home.save(state)?;
+        }
         if !more {
             break;
         }
@@ -768,12 +783,14 @@ fn top_up(home: &Home, state: &mut State, left: usize) -> Result<()> {
 
 fn notices(home: &Home, state: &mut State, json: bool) -> Result<Vec<String>> {
     let mut messages = Vec::new();
-    for notice in state
-        .notices
-        .iter_mut()
-        .filter(|n| !n.reported)
-        .take(NOTICES_PER_PASS)
-    {
+    let mut ordinary = 0;
+    for notice in state.notices.iter_mut().filter(|n| !n.reported) {
+        if notice.missing == 0 {
+            if ordinary == NOTICES_PER_PASS {
+                continue;
+            }
+            ordinary += 1;
+        }
         if !json {
             eprintln!("note: {}", notice.message);
         }
