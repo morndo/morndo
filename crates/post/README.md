@@ -1,5 +1,7 @@
 # morndo-post
 
+[Read the source, build, and set up a home](../../docs/letters.md).
+
 Sealed letters between homes. Each home has a permanent
 `name@house#code` line. Exchange lines through a channel where you can
 verify whose line you received. The keeper admits the lines it was
@@ -54,8 +56,10 @@ different HTTP origin, give the keeper that URL with
 `mailbox serve --origin URL` and use the same URL for `join`. The bound
 loopback origin also works. A join signs both the intended origin and
 the mailbox's persistent identity. Each join attempt uses a routing
-token for that mailbox and origin. A definitive refusal clears the
-token. HTTP itself provides no transport encryption.
+token for that mailbox and origin. An explicit refusal from the join
+endpoint clears a pending token. A stopped or busy mailbox and an
+uncertain reply leave it saved for the next join. HTTP itself provides
+no transport encryption.
 
 ## Homes and keeper
 
@@ -81,10 +85,13 @@ for new mail. A sealed letter kept after a failed handoff retries on
 the next send or inbox check. It keeps its original id. `sent` means
 the mailbox accepted that letter. The receiving home may still have
 to fetch, open, or refuse it. If a lookup or
-receipt fails during a fetch, the home defers that letter and later
-letters from the same sender while continuing with other senders. An
-uncertain acknowledgment is retried using the sealed letter saved in
-the home. The receive counter advances once the acknowledgment succeeds.
+receipt fails during a fetch, the home saves the first deferred
+envelope and its mailbox number. It waits on later letters from that
+sender across pages and restarts while continuing with other senders.
+After taking in or refusing the saved envelope, it revisits the skipped
+part of the queue. An uncertain acknowledgment is retried with the
+saved envelope. The receive counter advances once the acknowledgment
+succeeds.
 
 A draft home's `send` saves a draft and prints `draft ID DIGEST`.
 `drafts --json` shows the exact draft. Use `release ID DIGEST` after
@@ -133,16 +140,22 @@ page over a 1 Mbit/s line.
 The mailbox has 64 address slots, including addresses with retained replay records.
 An address can publish 20 one-time keys. The keeper refuses self-claims
 and applies rolling claim quotas per asking address and pair.
-Unanswered sessions can renew after 15 minutes or after removing and
-adding the line again. Ordinary daily request counts bound admitted
-work, and durable write counts bound store changes.
+A home keeps using its sending session until the correspondent is
+removed and added. It keeps up to four sessions per correspondent,
+including the current one, so it can still open letters on earlier
+sessions for the same key. `status --json` shows when the oldest
+unanswered send to each added correspondent was accepted by the
+mailbox. Taking in a letter from that correspondent clears the time.
+Ordinary daily request counts bound admitted work, and durable write
+counts bound store changes.
 
 Removing an address erases its admission, routing credential, published
 keys, queued envelopes in both directions, and address-specific request
 and claim state. The keeper retains hashes of used one-time keys to
 prevent handing them out again, and sender/id receipt records for
-30 days to prevent duplicate delivery and rate-limit resets. The
-used-key history has a fixed budget per address. Once it is full, the
+30 days to prevent duplicate delivery and rate-limit resets. An
+address that still occupies a slot can be allowed again even when
+the mailbox is full. The used-key history has a fixed budget per address. Once it is full, the
 keeper refuses further claims to that address. The shared limits and
 their reasons live in `src/limits.rs`.
 
@@ -160,7 +173,7 @@ and digests are strings.
 | `read` | `letter` (full letter or null), `notices` (array of strings). `SENDER/ID` selects a specific sender. |
 | `history` | `letters` (array of letters with `line` and `bytes`; `about` and `text` are null until an incoming letter is opened), `notices` (array of objects with `time` and `message`) |
 | `drafts` | `letters` (array of full letters with the receiver's `line`) |
-| `status` | `name`, `joined`, `drafts`, `stopped` (the last three are booleans) |
+| `status` | `name`, `joined`, `drafts`, `stopped` (three booleans), `correspondents` (object keyed by added address, with `unanswered_since` as a Unix second or null for each) |
 
 A summary has `id`, `from`, `about`, `bytes` (UTF-8 text length), `time`,
 and `interrupted` (boolean). A full letter has `id`, `from`, `to`,

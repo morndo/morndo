@@ -12,13 +12,20 @@ or start work.
 The mailbox listens on loopback. Any connection between houses is set
 up separately. A join signs the keeper's configured HTTP origin and
 mailbox identity, and each home uses a routing token scoped to that
-mailbox. The keeper routes bounded pages of sealed envelopes and
+mailbox. A pending join retains its token until the mailbox confirms
+the join or explicitly refuses it. The keeper routes bounded pages of sealed envelopes and
 distributes signed one-time keys under per-address and per-pair
-limits. It reserves request capacity for admitted homes. The homes use vodozemac's Olm sessions. The mailbox and
-recipient each apply a rolling limit of 20 letters per sender in 24
-hours. A failed receipt defers later letters from that sender until
-the preceding letter can be taken in. Other senders can continue. A
-home or the keeper can stop delivery from another process.
+limits. It reserves request capacity for admitted homes. An address
+already counted toward capacity can be allowed again. The homes use
+vodozemac's Olm sessions. A home keeps
+its sending session until the correspondent is removed and added.
+It keeps a bounded number of sessions for opening in-flight letters
+from the same key, and reports unanswered sends in its local status.
+The mailbox and recipient each apply a rolling limit of 20 letters
+per sender in 24 hours. The home saves the first deferred envelope
+and its mailbox number before paging past it. It revisits skipped
+letters after resolving that envelope. Other senders can continue.
+A home or the keeper can stop delivery from another process.
 
 A home set up for drafts keeps each letter until release with the
 digest of the receiver's full line, subject, reply id and text. Removing
