@@ -124,26 +124,18 @@ fn unpad(plain: &[u8]) -> Option<Inner> {
     serde_json::from_slice(plain.get(4..4usize.checked_add(len)?)?).ok()
 }
 
-/// Seals to the session that last received, else to the newest. Returns kind and body.
+/// Seals using the current sending session. Returns kind and body.
 pub fn seal(home: &Home, peer: &mut Peer, inner: &Inner) -> Result<(usize, String)> {
-    let mut chosen = None;
-    for (i, sealed) in peer.sessions.iter().enumerate() {
-        if home.session(sealed)?.has_received_message() {
-            chosen = Some(i);
-            break;
-        }
-    }
-    let at = chosen.unwrap_or(0);
     let mut session = home.session(
         peer.sessions
-            .get(at)
+            .first()
             .ok_or_else(|| Fail::disk("no session for that letter"))?,
     )?;
     let (kind, bytes) = session
         .encrypt(pad(inner)?)
         .map_err(|_| Fail::disk("cannot seal the letter"))?
         .to_parts();
-    peer.sessions[at] = home.keep_session(&session);
+    peer.sessions[0] = home.keep_session(&session);
     Ok((kind, BASE64_STANDARD.encode(bytes)))
 }
 
@@ -258,10 +250,13 @@ pub fn take_in(
         return no("it is older than what that sender already delivered");
     }
     let missing = inner.seq - peer.received - 1;
-    if let Some(i) = at {
+    let at = if let Some(i) = at {
         peer.sessions.remove(i);
-    }
-    peer.sessions.insert(0, home.keep_session(&session));
+        i
+    } else {
+        usize::from(!peer.receive_only && !peer.sessions.is_empty())
+    };
+    peer.sessions.insert(at, home.keep_session(&session));
     peer.sessions.truncate(SESSIONS_KEPT);
     peer.received = inner.seq;
     peer.unanswered = None;

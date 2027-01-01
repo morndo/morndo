@@ -366,6 +366,13 @@ fn removing_and_adding_a_line_recovers_from_a_stale_one_time_key() {
     p.a.add(&p.b);
     p.a.send("bob@lab", "new session");
     assert!(p.b.read().contains("new session"));
+    assert_eq!(
+        p.a.state()["peers"]["bob@lab"]["sessions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 #[test]
@@ -426,10 +433,26 @@ fn a_mailbox_that_never_finishes_its_reply_times_out() {
 }
 
 #[test]
-fn an_unanswered_session_renews_when_its_retry_window_opens() {
+fn a_reply_queued_before_fifteen_minutes_still_opens() {
     let _test = isolate();
     let p = pair();
     p.a.clock(NOW);
+    p.a.send("bob@lab", "first letter");
+    assert!(p.b.read().contains("first letter"));
+    p.b.send("alice@lab", "queued reply");
+    p.a.clock(NOW + 900);
+    p.a.send("bob@lab", "second letter");
+    assert!(p.a.read().contains("queued reply"));
+    assert_eq!(
+        p.a.json(&["status"])["correspondents"]["bob@lab"]["unanswered_since"],
+        Value::Null
+    );
+}
+
+#[test]
+fn three_unanswered_sends_need_only_one_claim() {
+    let _test = isolate();
+    let p = pair();
     let claims = Arc::new(Mutex::new(0));
     let seen = claims.clone();
     p.proxy.on_request(move |path, _| {
@@ -437,14 +460,36 @@ fn an_unanswered_session_renews_when_its_retry_window_opens() {
             *seen.lock().unwrap() += 1;
         }
     });
-    p.a.send("bob@lab", "unanswered");
-    p.a.clock(NOW + 899);
-    p.a.send("bob@lab", "same session");
+    for minute in [0, 15, 30] {
+        p.a.clock(NOW + minute * 60);
+        p.a.send("bob@lab", "unanswered");
+        assert!(p.b.read().contains("unanswered"));
+    }
     assert_eq!(*claims.lock().unwrap(), 1);
-    p.a.clock(NOW + 900);
-    p.a.send("bob@lab", "renewed session");
-    assert_eq!(*claims.lock().unwrap(), 2);
-    assert_eq!(p.b.run(&["list"]).ok().lines().len(), 3);
+    assert_eq!(
+        p.a.json(&["status"])["correspondents"]["bob@lab"]["unanswered_since"],
+        NOW
+    );
+}
+
+#[test]
+fn removing_and_adding_the_same_line_keeps_a_queued_reply_openable() {
+    let _test = isolate();
+    let p = pair();
+    p.a.send("bob@lab", "first letter");
+    assert!(p.b.read().contains("first letter"));
+    p.b.send("alice@lab", "queued reply");
+    p.a.run(&["remove", "bob@lab"]).ok();
+    p.a.add(&p.b);
+    p.a.send("bob@lab", "on a fresh session");
+    assert!(p.a.read().contains("queued reply"));
+    assert!(p.b.read().contains("on a fresh session"));
+
+    p.a.run(&["remove", "bob@lab"]).ok();
+    let replacement = Home::new();
+    replacement.key("bob@lab", false);
+    p.a.add(&replacement);
+    assert!(p.a.state()["peers"]["bob@lab"].is_null());
 }
 
 #[test]

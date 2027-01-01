@@ -20,8 +20,10 @@ use crate::wire::Envelope;
 pub struct Peer {
     pub curve: String,
     pub ed: String,
-    /// Sealed pickles, the one last used to receive first.
+    /// The sending session first, followed by sessions used only to receive.
     pub sessions: Vec<String>,
+    #[serde(default)]
+    pub receive_only: bool,
     #[serde(default)]
     pub unanswered: Option<u64>,
     pub sent: u64,

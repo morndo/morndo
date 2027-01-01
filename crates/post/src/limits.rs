@@ -54,5 +54,4 @@ pub const HELD_PER_SENDER: usize = 20;
 pub const NOTICES_PER_SENDER: usize = 16;
 pub const NOTICES_PER_PASS: usize = 16;
 // Retry a fresh session after an unanswered handshake has had time to arrive.
-pub const UNANSWERED: u64 = 900;
 pub const SESSIONS_KEPT: usize = 4;

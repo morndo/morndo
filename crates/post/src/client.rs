@@ -117,8 +117,7 @@ pub fn remove(name: &str) -> Result<()> {
         state.fetch_after = state.fetch_after.min(envelope.n.saturating_sub(1));
     }
     if let Some(peer) = state.peers.get_mut(name) {
-        peer.sessions
-            .retain(|pickle| home.session(pickle).is_ok_and(|s| s.has_received_message()));
+        peer.receive_only = true;
         peer.unanswered = None;
     }
     state.outbox.retain(|e| e.to != name);
@@ -279,6 +278,9 @@ fn flush(home: &Home, state: &mut State) -> Result<BTreeMap<String, Fail>> {
                         && l.id == envelope.id
                 }) {
                     letter.state = Shown::Sent;
+                    if let Some(peer) = state.peers.get_mut(&envelope.to) {
+                        peer.unanswered.get_or_insert(state.now);
+                    }
                 }
                 home.save(state)?;
             }
@@ -305,15 +307,7 @@ fn prepare(home: &Home, state: &mut State, mut letter: Letter, at: Option<usize>
     let mut peer = verified_peer(state, to, line)?.ok_or_else(|| {
         Fail::refused("REFUSED: the mailbox gave a key that differs from the added line")
     })?;
-    if peer
-        .unanswered
-        .is_some_and(|since| since.saturating_add(UNANSWERED) <= state.now)
-    {
-        peer.sessions
-            .retain(|pickle| home.session(pickle).is_ok_and(|s| s.has_received_message()));
-        peer.unanswered = None;
-    }
-    if peer.sessions.is_empty() {
+    if peer.receive_only || peer.sessions.is_empty() {
         let claim = Claim {
             from: state.name.clone(),
             token: state.token.clone(),
@@ -321,8 +315,9 @@ fn prepare(home: &Home, state: &mut State, mut letter: Letter, at: Option<usize>
         };
         let key: SignedKey = call(&state.url, "/claim", &claim)?;
         let session = seal::open_to(&home.account(&state.account)?, &peer, &key)?;
-        peer.sessions.push(home.keep_session(&session));
-        peer.unanswered = Some(state.now);
+        peer.sessions.insert(0, home.keep_session(&session));
+        peer.sessions.truncate(SESSIONS_KEPT);
+        peer.receive_only = false;
     }
     peer.sent += 1;
     let inner = Inner {
@@ -1012,8 +1007,17 @@ pub fn status(json: bool) -> Result<()> {
     let state = home.state()?;
     let stopped = Home::stopped()?;
     if json {
+        let correspondents: BTreeMap<_, _> = state
+            .allowed
+            .keys()
+            .map(|name| {
+                let since = state.peers.get(name).and_then(|peer| peer.unanswered);
+                (name, json!({ "unanswered_since": since }))
+            })
+            .collect();
         out_json(json!({
             "name": state.name, "joined": state.registered, "drafts": state.drafts, "stopped": stopped,
+            "correspondents": correspondents,
         }))
     } else {
         out(&format!(
