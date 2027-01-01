@@ -471,7 +471,7 @@ private struct PhoneQuestionList: View {
                         .padding(.top, 18)
                         .padding(.bottom, 12)
                     ForEach(Array((mine + others).enumerated()), id: \.element.id) { index, row in
-                        if index > 1 || (index == 1 && mine.isEmpty) { phoneRule }
+                        if index > 0 { phoneRule }
                         question(row, emphasized: index == 0 && !mine.isEmpty)
                     }
                     if !answers.isEmpty {
@@ -535,7 +535,7 @@ private struct PhoneQuestionList: View {
                     }
                     if !row.context.isEmpty {
                         Text(row.context).phoneSerif(17, relativeTo: .body).foregroundStyle(PhoneColor.secondary)
-                            .lineSpacing(3).phoneWrap()
+                            .lineSpacing(6).phoneWrap()
                     }
                     if let note = note(row) {
                         Text(note).phoneSans(14).foregroundStyle(PhoneColor.muted).phoneWrap()

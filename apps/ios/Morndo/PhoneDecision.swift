@@ -12,6 +12,7 @@ struct PhoneDecision: View {
     @State private var failure: String?
     @State private var sending = false
     @State private var pendingPictures = 0
+    @State private var columnWidth: CGFloat = 386
     @FocusState private var writing: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -163,7 +164,9 @@ struct PhoneDecision: View {
         .padding(.horizontal, 22)
         .padding(.bottom, 20)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { columnWidth = max(0, $0 - 44) }
         .phoneScrim()
+        .padding(.top, headingGap)
         .id(step)
         .phoneArrives()
     }
@@ -182,13 +185,18 @@ struct PhoneDecision: View {
                 .accessibilityIdentifier("decision-title")
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, large ? 16 : step == .writing ? 60 : 110)
     }
 
+    /// The painting that shows above the title.
+    private var headingGap: CGFloat { large ? 16 : step == .writing ? 60 : 110 }
+
     private func reading(_ model: DecisionModel, _ view: Cockpit.DecisionView) -> some View {
-        let sections = model.sections
+        let sections = PhoneReadingAlignment.order(model.sections)
         return VStack(alignment: .leading, spacing: 22) {
-            if let lead = PhoneDecisionLead.text(for: view) { prose(lead) }
+            if let lead = PhoneDecisionLead.text(for: view) {
+                if PhoneReadingAlignment.centres(lead, width: columnWidth) { centred(lead) }
+                else { prose(lead) }
+            }
             if let failure = model.failure, model.actionFailure == nil {
                 Text(failure).phoneSans(15).foregroundStyle(PhoneColor.muted).phoneWrap()
             }
@@ -223,7 +231,7 @@ struct PhoneDecision: View {
             }
         case .examples:
             let single = view.blocks?.count == 1 ? comparisonTitle(view.blocks?.first) : nil
-            group(single ?? "Examples") {
+            group(single ?? "Examples", centred: single != nil) {
                 ForEach(Array(model.examples.enumerated()), id: \.offset) { _, block in
                     PhoneDecisionBlock(block).content(hub: workspace.hub, decision: id, includeTitle: single == nil)
                 }
@@ -253,8 +261,10 @@ struct PhoneDecision: View {
                 }
             }
         case .suggestion:
-            group("Suggestion", color: PhoneColor.sun) {
-                PhoneSuggestion(words: view.suggestion ?? "", guardrail: view.guardrail)
+            let words = view.suggestion ?? ""
+            let short = PhoneReadingAlignment.centres(words, width: columnWidth)
+            group("Suggestion", color: PhoneColor.sun, centred: short) {
+                PhoneSuggestion(words: words, guardrail: view.guardrail, centred: short)
             }
         case .nextSteps:
             group("Next steps") {
@@ -270,11 +280,13 @@ struct PhoneDecision: View {
         }
     }
 
-    private func group<Content: View>(_ title: String, color: Color = PhoneColor.white,
+    private func group<Content: View>(_ title: String, color: Color = PhoneColor.white, centred: Bool = false,
                                       @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title).phoneSerif(25, italic: true).foregroundStyle(color)
-                .accessibilityAddTraits(.isHeader).phoneWrap()
+                .accessibilityAddTraits(.isHeader)
+                .multilineTextAlignment(centred ? .center : .leading).phoneWrap()
+                .frame(maxWidth: .infinity, alignment: centred ? .center : .leading)
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -303,6 +315,12 @@ struct PhoneDecision: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
         .background(PhoneColor.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func centred(_ text: String) -> some View {
+        Text(DecisionLinks.attributed(text)).phoneSans(PhoneReadingAlignment.size)
+            .lineSpacing(3).multilineTextAlignment(.center).phoneWrap()
+            .frame(maxWidth: .infinity)
     }
 
     private func prose(_ text: String, size: CGFloat = 17) -> some View {
@@ -413,8 +431,11 @@ struct PhoneDecision: View {
                 .disabled(sending)
                 .accessibilityLabel("Your answer")
                 .accessibilityIdentifier("decision-draft")
-            Text("To \(view.proposer?.name ?? "the Manager")").phoneSans(14)
-                .foregroundStyle(PhoneColor.muted).phoneWrap()
+            // Still p4 names no recipient; a question with no options to choose from says where the words go.
+            if PhoneChoices(model: model).writesOnly {
+                Text("To \(view.proposer?.name ?? "the Manager")").phoneSans(14)
+                    .foregroundStyle(PhoneColor.muted).phoneWrap()
+            }
             if let warning = workspace.draftWarning {
                 Text(warning).phoneSans(14).foregroundStyle(PhoneColor.warn).phoneWrap()
             }
@@ -613,7 +634,7 @@ private struct PhoneConfirmation: View {
         .onChange(of: voiceOver) { if voiceOver { clock?.stop() } }
         .task(id: clock?.runs) {
             guard clock?.runs == true, held == nil else { return }
-            try? await Task.sleep(for: .seconds(PhoneSavedClock.seconds))
+            try? await Task.sleep(for: .seconds(PhoneSavedClock.seconds(showing: saved.words)))
             guard !Task.isCancelled, clock?.runs == true else { return }
             finish()
         }
@@ -674,10 +695,17 @@ enum PhoneDecisionLead {
 struct PhoneSuggestion: View {
     let words: String
     let guardrail: String?
+    var centred = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            PhoneDecisionMarkdown(source: words, size: 19, color: PhoneColor.text)
+            if centred {
+                Text(DecisionLinks.attributed(words)).phoneSans(PhoneReadingAlignment.size)
+                    .lineSpacing(3).multilineTextAlignment(.center).phoneWrap()
+                    .frame(maxWidth: .infinity)
+            } else {
+                PhoneDecisionMarkdown(source: words, size: PhoneReadingAlignment.size, color: PhoneColor.text)
+            }
             if let guardrail {
                 HStack(alignment: .top, spacing: 12) {
                     IconView(name: "shield", size: 20).foregroundStyle(PhoneColor.secondary).accessibilityHidden(true)

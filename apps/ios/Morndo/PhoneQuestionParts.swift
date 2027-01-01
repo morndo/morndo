@@ -63,6 +63,7 @@ struct PhoneBackdrop: View {
     var head = PhoneScrim.underWords
     /// The height of a fade at the bottom under a title that stands on the painting.
     var titleFade: CGFloat?
+    private var headHeight: CGFloat { titleFade == nil ? 210 : 150 }
 
     var body: some View {
         painting
@@ -74,7 +75,7 @@ struct PhoneBackdrop: View {
                     .init(color: PhoneColor.background.opacity(PhoneScrim.underWords), location: 0.62),
                     .init(color: PhoneColor.background.opacity(0), location: 1),
                 ], startPoint: .top, endPoint: .bottom)
-                .frame(height: 210)
+                .frame(height: headHeight)
             }
             .overlay(alignment: .bottom) {
                 LinearGradient(stops: [

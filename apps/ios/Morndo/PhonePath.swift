@@ -124,13 +124,41 @@ enum PhoneSwipe: Equatable {
 /// How long a confirmation stays before the next question.
 struct PhoneSavedClock: Equatable {
     static let seconds = 3.2
+    static let longestSeconds = 7.0
     private(set) var runs: Bool
 
     init(voiceOver: Bool, reduceMotion: Bool) {
         runs = !voiceOver && !reduceMotion
     }
 
+    /// A longer answer takes longer to read: 0.05 s for every character beyond 20.
+    static func seconds(showing words: String) -> Double {
+        min(longestSeconds, seconds + 0.05 * Double(max(0, words.count - 20)))
+    }
+
     mutating func stop() { runs = false }
+}
+
+/// How the reading page sets its words (still p2): the lead and the suggestion follow the title, centred while they
+/// are one short paragraph. Everything else is left-aligned.
+@MainActor enum PhoneReadingAlignment {
+    static let size: CGFloat = 17
+
+    /// Whether the words are plain and fit in three lines of this width at the normal text size.
+    static func centres(_ words: String, width: CGFloat) -> Bool {
+        let blocks = LaneMarkdownParser.blocks(words)
+        guard blocks.count == 1, case .prose(let paragraph) = blocks[0], !paragraph.contains("\n") else { return false }
+        let font = Fonts.nsFont(Fonts.sansRegular, size: size, weight: 400, optical: false)
+        let plain = String(DecisionLinks.attributed(paragraph).characters)
+        let height = (plain as NSString).boundingRect(
+            with: CGSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font], context: nil).height
+        return (height / font.lineHeight).rounded() <= 3
+    }
+
+    static func order(_ sections: [DecisionModel.Section]) -> [DecisionModel.Section] {
+        sections.filter { $0 == .suggestion } + sections.filter { $0 != .suggestion }
+    }
 }
 
 enum PhoneAnswer: Hashable {
