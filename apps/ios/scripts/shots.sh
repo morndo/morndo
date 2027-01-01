@@ -62,13 +62,16 @@ xcrun simctl ui "$device" appearance dark
 xcrun simctl install "$device" "$derived/Build/Products/Debug-iphonesimulator/Morndo.app"
 container=$(xcrun simctl get_app_container "$device" "$bundle_id" data)
 
+width=
 capture() {
     screen=$1
     filename=${2:-0$screen}
+    hub=${3:-$address}
     xcrun simctl terminate "$device" "$bundle_id" 2>/dev/null || :
     marker="$container/tmp/phone-capture-$screen"
     rm -f "$marker"
-    xcrun simctl launch "$device" "$bundle_id" --hub-url "$address" --capture-screen "$screen"
+    xcrun simctl launch "$device" "$bundle_id" --hub-url "$hub" --capture-screen "$screen" \
+        ${width:+--capture-width $width}
     attempts=0
     until [ -f "$marker" ]; do
         # The first launch on a new simulator can take half a minute on a busy Mac.
@@ -79,8 +82,39 @@ capture() {
     xcrun simctl io "$device" screenshot "$output/$filename.png"
 }
 
+restart_standin() {
+    kill "$server_pid"
+    wait "$server_pid" || :
+    server_pid=
+    start_standin "$@"
+}
+
+# The question path: cover, reading, choosing, own words, confirmation, list and done.
+question_path() {
+    for screen in 3 4 6 9 8 1; do capture "$screen" "$1$screen"; done
+    capture 14 "$1-next-question"
+    capture 2 "$1-list"
+    capture 19 "$1-none-open"
+    capture 12 "$1-loading"
+    capture 13 "$1-failed" http://127.0.0.1:9
+    capture 10 "$1-saved"
+    restart_standin --design
+    capture 20 "$1-saved-words"
+    restart_standin --design
+    capture 11 "$1-done"
+    restart_standin --design
+}
+
 # A new simulator shows a system notice over the first launch.
-for screen in 2 3 4 1; do capture "$screen"; done
+capture 1 first-launch
+rm -f "$output/first-launch.png"
+question_path 0
+width=320
+question_path narrow-0
+width=
+xcrun simctl ui "$device" content_size accessibility-extra-extra-extra-large
+question_path large-0
+xcrun simctl ui "$device" content_size large
 capture 15 05-manager
 capture 35 05-manager-keyboard
 capture 16 06-agents
@@ -90,11 +124,10 @@ capture 47 07-agent-manager
 capture 57 07-agent-session
 capture 18 08-usage
 
-kill "$server_pid"
-wait "$server_pid" || :
-server_pid=
-start_standin --plain
-for screen in 5 6 7; do capture "$screen"; done
+restart_standin --plain
+for screen in 5 7; do capture "$screen"; done
+capture 8 plain-own-words
+capture 2 plain-list
 capture 25 05-manager-thin
 capture 26 06-agents-thin
 capture 27 07-agent-thin

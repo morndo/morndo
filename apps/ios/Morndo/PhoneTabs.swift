@@ -84,7 +84,7 @@ struct PhoneHome: View {
                     // Preserve the roster's viewport while its page covers the tab bar.
                     if tabs.barVisible || tabs.selected == .agents {
                         VStack(spacing: 10) {
-                            if workspace.manager.canWrite && (tabs.selected == .brief || tabs.selected == .manager) {
+                            if workspace.manager.canWrite && tabs.selected == .manager {
                                 PhoneComposer(conversation: workspace.manager, focused: $writing, capture: session.captureScreen) {
                                     tabs.selected = .manager
                                 }
@@ -122,6 +122,7 @@ struct PhoneHome: View {
                 }
             }
         }
+        .frame(maxWidth: captureWidth)
         .tint(PhoneColor.white)
         .transaction { transaction in
             if reduceMotion { transaction.animation = nil }
@@ -150,6 +151,17 @@ struct PhoneHome: View {
         }
     }
 
+    /// Screenshots of a narrower phone than any simulator of this system has.
+    private var captureWidth: CGFloat? {
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        return arguments.firstIndex(of: "--capture-width")
+            .flatMap { arguments.dropFirst($0 + 1).first }.flatMap(Double.init).map { CGFloat($0) }
+        #else
+        nil
+        #endif
+    }
+
     private func showChats() {
         workspace.showChats(agent: tabs.path.last?.agent, manager: tabs.showsManager)
     }
@@ -159,14 +171,15 @@ struct PhoneHome: View {
         return Button {
             tabs.select(tab)
         } label: {
-            VStack(spacing: 2) {
-                IconView(name: tab.icon, size: 22)
+            VStack(spacing: 4) {
+                IconView(name: tab.icon, size: 24)
                 PhoneTabWord(word: tab.rawValue, selected: selected)
             }
-            .foregroundStyle(selected ? PhoneColor.white : PhoneColor.secondary)
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .background(.white.opacity(selected ? 0.14 : 0), in: Capsule())
-            .contentShape(Capsule())
+            .foregroundStyle(selected ? PhoneColor.sun : PhoneColor.secondary)
+            .frame(maxWidth: .infinity, minHeight: 54)
+            .background(.white.opacity(selected ? 0.12 : 0),
+                        in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityShowsLargeContentViewer {
@@ -182,9 +195,9 @@ struct PhoneHome: View {
             }
         }
         .padding(5)
-        .background(PhoneColor.field.opacity(0.9), in: Capsule())
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(PhoneColor.rim))
+        .background(PhoneColor.field.opacity(0.9), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(PhoneColor.rim))
         .padding(.horizontal, 16)
         // Lower the capsule by eight points while keeping the design's minimum clearance.
         .padding(.bottom, max(-4, 24 - bottomInset))

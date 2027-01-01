@@ -27,6 +27,14 @@ struct PhoneDraftFile {
         Self(url: agents.appending(component: Self.digest(id.rawValue)))
     }
 
+    /// An answer in the person's own words, kept by question.
+    func decision(_ id: Cockpit.DecisionId) -> Self {
+        Self(url: url.deletingLastPathComponent().deletingLastPathComponent()
+            .appending(component: "DecisionDrafts", directoryHint: .isDirectory)
+            .appending(component: url.lastPathComponent, directoryHint: .isDirectory)
+            .appending(component: Self.digest(id.rawValue)))
+    }
+
     /// The first roster without a lane starts its absence. An inaccessible
     /// hub does not age drafts, and reappearance clears the absence date.
     func reconcileAgents(_ present: Set<Cockpit.LaneId>, now: Date, didExpire: (String) -> Void = { _ in }) throws {
