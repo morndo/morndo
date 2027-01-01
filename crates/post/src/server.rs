@@ -472,17 +472,14 @@ pub fn allow(store: &Path, line: &str) -> Result<()> {
         parse_line(line).ok_or_else(|| Fail::input("a complete name@house line is required"))?;
     let mut full = false;
     administer(store, |data| {
-        if !data.allowed.contains_key(name)
-            && !data.used_keys.contains_key(name)
-            && data
-                .allowed
-                .keys()
-                .chain(data.used_keys.keys())
-                .chain(data.seen.keys())
-                .collect::<BTreeSet<_>>()
-                .len()
-                >= MAX_ADDRESSES
-        {
+        let addresses: BTreeSet<&str> = data
+            .allowed
+            .keys()
+            .chain(data.used_keys.keys())
+            .chain(data.seen.keys())
+            .map(String::as_str)
+            .collect();
+        if addresses.len() >= MAX_ADDRESSES && !addresses.contains(name) {
             full = true;
             return;
         }

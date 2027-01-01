@@ -494,6 +494,26 @@ fn ambiguous_join_replies_keep_the_pending_registration() {
 }
 
 #[test]
+fn a_full_mailbox_can_readmit_an_address_counted_only_in_seen() {
+    let _test = isolate();
+    let p = pair();
+    let line = p.a.line();
+    let (_, code) = line.split_once('#').unwrap();
+    p.a.send("bob@lab", "count this sender");
+    for n in 0..62 {
+        p.mail
+            .admin(&["allow", &format!("sprig{n}@lab#{code}")])
+            .ok();
+    }
+    p.mail.admin(&["remove", "alice@lab"]).ok();
+    assert_eq!(
+        p.mail.admin(&["allow", &format!("extra@lab#{code}")]).code,
+        Some(75)
+    );
+    p.mail.admin(&["allow", &line]).ok();
+}
+
+#[test]
 fn a_deferred_sender_keeps_its_place_across_page_passes() {
     let _test = isolate();
     let p = pair();
