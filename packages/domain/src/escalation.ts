@@ -278,7 +278,7 @@ export class Escalations {
       if (restored) {
         // Legacy decisions use the old time rule. A list ask without a message has no opening time of its own.
         const stillAnswers = restored.briefVersion !== undefined
-          ? restored.briefVersion === s.ask.briefVersion
+          ? restored.briefVersion === s.ask.briefVersion || (s.ask.briefVersion === undefined && s.ask.tracking === "ledger")
           : (s.ask.tracking !== "hub" && s.ask.messageId === null) || restored.at >= s.ask.askedAt;
         if (stillAnswers) e.decision = restored;
       }
@@ -287,16 +287,19 @@ export class Escalations {
       this.#items.set(e.id, e);
     } else {
       e = known;
-      const changedBrief = e.briefVersion !== s.ask.briefVersion;
-      const newer = s.ask.askedAt > e.askedAt && (s.ask.messageId !== null || s.ask.tracking === "hub");
+      const newer = s.ask.briefVersion !== undefined
+        ? s.ask.briefVersion > (e.briefVersion ?? 0)
+        : e.briefVersion === undefined && e.decision?.briefVersion === undefined
+          && s.ask.askedAt > e.askedAt && (s.ask.messageId !== null || s.ask.tracking === "hub");
       // E1: asked again (a newer message for the same id, or a hub-tracked brief restated as the next version, DB9) is
       // the same Escalation with the newest wording and options.
       // An answer given before the new ask doesn't answer it (the asker asked again on purpose).
-      const reopened = newer && (e.decision !== null || e.status === "settled" || e.status === "expired") && s.source.kind !== "settled";
+      const reopened = newer && (e.decision !== null || e.status === "settled" || e.status === "expired")
+        && (s.ask.briefVersion !== undefined || s.source.kind !== "settled");
       Object.assign(e, s.ask);
       if (s.ask.doneLabel === undefined) delete e.doneLabel;
       if (s.ask.briefVersion === undefined) delete e.briefVersion;
-      if (reopened || changedBrief) {
+      if (reopened) {
         e.askedAgain = e.decision !== null;
         e.decision = null; e.status = "open"; e.resolution = null; e.settledAt = null;
       }
@@ -379,6 +382,17 @@ export class Escalations {
   queue(id: string, choice: Choice, by: { endpointId: EndpointId; sessionId: SessionId }, now: number): Result<Decision, AnswerRefusal> {
     const c = this.#take(id, choice, by, now, { state: "queued", at: null });
     return c.ok ? ok(c.value.decision!) : c;
+  }
+
+  // The fleet confirmed an answer that already passed the choice check when it was queued.
+  receiveQueued(id: string, decision: Decision): Result<Decision, AnswerRefusal> {
+    const e = this.get(id);
+    const r = refusal(e, decision.at);
+    if (r || !e) return err(r ?? "unknown");
+    e.decision = decision;
+    e.status = "answered";
+    e.askedAgain = false;
+    return ok(decision);
   }
 
   // The queue has it in the manager's conversation: the queued Decision is delivered, and recorded from now on. Null

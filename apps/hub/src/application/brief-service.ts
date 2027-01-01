@@ -4,7 +4,7 @@
 // token, never the text. A refusal is a log line of its codes, not an audit row.
 import {
   HUB_TTL_MS, KEEP_SETTLED_MS,
-  BRIEF_REF, briefPictures, briefQuestionScore, decidedChoice, isTaskBrief, zonedClock,
+  BRIEF_REF, briefAcceptsChoice, briefPictures, briefQuestionScore, decidedChoice, isTaskBrief, zonedClock,
   type Asker, type BoardActor, type BriefProblem, type FiledBrief,
 } from "@morndo/domain";
 import { lintRequestForFiling, parseBriefMarkdown } from "../adapters/brief-template.ts";
@@ -37,7 +37,6 @@ export type BriefSighting = {
   brief: FiledBrief;
   version: number;
   at: number;
-  messageId: string | null;
   asker: Asker;
   draftedBy: string | null;
   closed: { state: "withdrawn" | "settled"; resolution: string | null; at: number } | null;
@@ -137,11 +136,8 @@ export class BriefService {
     // A restatement files a new version with its own opening time.
     const forwarded = this.#forwarded.get(row.id);
     const at = forwarded?.version === row.version ? forwarded.at : row.filedAt;
-    // Keep the 0.12.0 message/time keys, with a distinct key if a standalone brief was restated in the same tick.
-    const messageId = row.ref !== null || (row.version > 1 && this.#store.briefSharesFilingTime(row))
-      ? `brief-v${row.version}` : null;
     return {
-      id: row.id, ref: row.ref, brief: row.brief, version: row.version, at, messageId, asker,
+      id: row.id, ref: row.ref, brief: row.brief, version: row.version, at, asker,
       draftedBy: row.draftedBy, closed,
     };
   }
@@ -203,10 +199,14 @@ export class BriefService {
       const n = ref === null && !previous ? this.#store.peekBriefNumber() : null;
       const id = previous?.id ?? ref ?? `d-${n}`;
       const version = previous ? previous.version + 1 : (taken?.version ?? 0) + 1;
+      const earlier = previous ?? taken;
+      const forwarded = this.#forwarded.get(id);
+      const previousAt = forwarded && forwarded.version === earlier?.version ? forwarded.at : earlier?.filedAt;
+      const filedAt = previousAt === undefined ? now : Math.max(now, previousAt + 1);
       const row: BriefRecord = {
         id, version, ref, askerKind, askerName, tokenId: who.token,
         filedByKind: previous?.filedByKind ?? who.kind, filedByName: previous?.filedByName ?? who.name,
-        brief, state, filedAt: now, resolution: null, draftedBy: previous?.draftedBy ?? null, closedAt: null,
+        brief, state, filedAt, resolution: null, draftedBy: previous?.draftedBy ?? null, closedAt: null,
       };
       if (previous?.state === "draft") this.#store.removeDraftPictures(previous.id, previous.version);
       this.#store.insertBrief(row);
@@ -409,8 +409,8 @@ export class BriefService {
     let status: BriefSummary["status"] = row.state;
     if (row.state === "open" && onBoard && (onBoard.status === "settled" || onBoard.status === "expired")) status = onBoard.status;
     const decision = onBoard?.decision;
-    const choice = decision && (decision.briefVersion === undefined || decision.briefVersion === row.version)
-      ? decision.choice : null;
+    const choice = decision && (decision.briefVersion === undefined
+      ? briefAcceptsChoice(row.brief, decision.choice) : decision.briefVersion === row.version) ? decision.choice : null;
     const answer: BriefAnswer = choice === null ? null : choice.kind === "option" ? { kind: "option", key: choice.key, label: choice.label } : { kind: "words" };
     return {
       id: row.id, version: row.version, topic: row.brief.topic, headline: row.brief.headline, status,

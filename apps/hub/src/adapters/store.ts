@@ -1407,10 +1407,6 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
     const r = this.db.prepare("SELECT * FROM decision_briefs WHERE id = ? ORDER BY version DESC LIMIT 1").get(id) as Row | undefined;
     return r ? briefFrom(r) : null;
   }
-  briefSharesFilingTime(row: BriefRecord): boolean {
-    return this.db.prepare("SELECT 1 FROM decision_briefs WHERE id = ? AND version < ? AND filed_at = ?")
-      .get(row.id, row.version, row.filedAt) !== undefined;
-  }
   currentBriefs(): BriefRecord[] {
     return (this.db.prepare(`SELECT * FROM decision_briefs AS b
       WHERE version = (SELECT MAX(version) FROM decision_briefs WHERE id = b.id) ORDER BY filed_at`).all() as Row[]).map(briefFrom);

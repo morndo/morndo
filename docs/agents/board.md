@@ -50,8 +50,9 @@ What a lane may do is the hub's rule, not the prompt's: a worker token can't ass
 says, and the record keeps who changed what. The prompt is there so the agents keep the board true without being
 told each time.
 
-The hub reserves `d-<number>` ids for filed briefs. When asking a question with
-`[buttons <id>]` alone, use an id outside that range.
+The hub reserves ids such as `d-12` for filed briefs. These ids start with
+lowercase `d-` and use a positive number with no leading zero.
+Use a different id for a question asked with `[buttons <id>]` alone.
 
 ## Pages inside Morndo
 
