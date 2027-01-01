@@ -1,6 +1,5 @@
-// The redactor's three functions as they were at 41c4902e, before they were made linear in time. Kept so that
-// redact-linear.test.ts can compare the output of ../../src/redact.ts with them, byte for byte. Never change these:
-// they are the meaning of "nothing is blanked less, nothing more". The comments on the rules are in the source.
+// The slow redactor from 41c4902e with today's rules. The leading boundary in KEY_MATERIAL was updated by hand
+// to allow keys after underscores. redact-linear.test.ts compares these functions with the source, byte for byte.
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // JSON fields whose value is a secret or the principal's text, by name; the value may hold escaped quotes.
 const SECRET_FIELDS = "secret|cookieSecret|token|code|sig|fleetSig|nonce|clientNonce|key|publicKey|fleetKey|text|data|bytes|body";
@@ -72,15 +71,15 @@ function unwrapKeyLines(text: string): string {
 }
 
 const KEY_MATERIAL: readonly (readonly [RegExp, string])[] = [
-  [/\bsk-ant-[A-Za-z0-9_-]{8,}/g, "[redacted]"],
-  [/\bsk-or-v1-[A-Za-z0-9_-]{8,}/g, "[redacted]"],
-  [/\bsk-[A-Za-z0-9_-]{20,}/g, "[redacted]"],
-  [/\bAGE-SECRET-KEY-1[A-Za-z0-9]{8,}/g, "[redacted]"],
+  [/(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{8,}/g, "[redacted]"],
+  [/(?<![A-Za-z0-9])sk-or-v1-[A-Za-z0-9_-]{8,}/g, "[redacted]"],
+  [/(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}/g, "[redacted]"],
+  [/(?<![A-Za-z0-9])AGE-SECRET-KEY-1[A-Za-z0-9]{8,}/g, "[redacted]"],
   // GitHub token prefixes (https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/about-authentication-to-github, fetched 2026-10-10): classic `ghp_`, fine-grained `github_pat_`.
-  [/\bghp_[A-Za-z0-9]{36,}/g, "[redacted]"],
-  [/\bgithub_pat_[A-Za-z0-9_]{20,}/g, "[redacted]"],
+  [/(?<![A-Za-z0-9])ghp_[A-Za-z0-9]{36,}/g, "[redacted]"],
+  [/(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}/g, "[redacted]"],
   // Google API keys start with `AIza` and 35 more characters (https://cloud.google.com/docs/authentication/api-keys, example fetched 2026-10-10).
-  [/\bAIza[0-9A-Za-z_-]{35,}/g, "[redacted]"],
+  [/(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35,}/g, "[redacted]"],
 ];
 
 // An uppercase env name (`DB_PASSWORD`, `FOO_KEY`, `MY_SECRET`) or, in any case, a name whose segments include one of
