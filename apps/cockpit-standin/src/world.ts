@@ -259,12 +259,13 @@ export class World {
   private readonly topics = new Map<string, TopicView>();
   private readonly lanes = new Map<string, LaneView>();
   private readonly phoneAgents = new Set<string>();
+  private readonly phoneFixture: boolean;
   private readonly removed = new Set<string>();
   private readonly closedLanes = new Set<string>();
   private readonly filed = new Map<string, Receipt>();
   private readonly filedEngines = new Map<string, SessionEngine>();
   private readonly decisions = new Map<string, DecisionView>();
-  /** The decisions answered with `decision.choose`, with the note each had while open. */
+  /** The previous note for each answer that can be taken back. */
   private readonly chosen = new Map<string, string>();
   private readonly comments = new Map<string, { thread: CommentView; source?: string }>();
   private readonly commentAnswers: { id: string; due: number; text: string }[] = [];
@@ -307,6 +308,7 @@ export class World {
     seedManager?: (view: ThreadView) => ThreadView, phoneAgents: readonly PhoneAgentSeed[] = [],
   ) {
     this.now = initialAt;
+    this.phoneFixture = seedManager !== undefined;
     this.origin = origin;
     this.newLaneId = newLaneId ?? (() => `new-${++this.serial}`);
     this.module = module;
@@ -701,11 +703,12 @@ export class World {
         if (decision.state !== "open") throw new Problem("conflict", "The decision is already settled.");
         const wasLater = decision.laterUntil != null;
         decision.laterUntil = null;
-        if (decision.need === "task" || wasLater) {
+        // The phone follows the hub. The Mac demo also uses change for a revision request.
+        if (this.phoneFixture || decision.need === "task" || wasLater) {
           this.chosen.set(decision.id, decision.doneNote);
           Object.assign(decision, { state: "answered", doneNote: "Sent: Written answer", canUndo: true });
         }
-        decision.changeRequest = command.text;
+        if (!this.phoneFixture) decision.changeRequest = command.text;
         return done(this.decisionEvents(decision));
       }
       case "agentAction.undo": return this.undo(command.actionId, true, viewer);
