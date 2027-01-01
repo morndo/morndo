@@ -135,6 +135,7 @@ struct PhoneHome: View {
                 case .agent(let id):
                     if let agent = workspace.currentAgent, agent.id == id {
                         PhoneAgentPage(workspace: workspace, agent: agent, capture: session.captureScreen) {
+                            workspace.questions.show($0)
                             tabs.path.append(.decision($0))
                         } askManager: {
                             tabs.path.removeAll()

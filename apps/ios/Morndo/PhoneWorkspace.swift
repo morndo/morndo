@@ -63,6 +63,28 @@ final class PhoneWorkspace {
         var clearOnSuccessfulRead = false
     }
 
+    /// The hub's answerNote names what was sent after a delivery status.
+    /// It never reveals the contents of a written answer.
+    private enum Receipt: Equatable {
+        case option(String)
+        case written
+
+        init?(_ detail: Cockpit.DecisionView) {
+            let delivery = ["Sent: ", "Queued: ", "Delivery uncertain: "]
+            guard detail.state == .answered,
+                  let prefix = delivery.first(where: { detail.doneNote.hasPrefix($0) }) else { return nil }
+            let name = String(detail.doneNote.dropFirst(prefix.count))
+            guard !name.isEmpty else { return nil }
+            self = name == "Written answer" ? .written : .option(name)
+        }
+
+        func matches(_ detail: Cockpit.DecisionView, acknowledged: Bool) -> Bool {
+            // After a lost reply, another person's words look identical.
+            guard self != .written || acknowledged else { return false }
+            return Receipt(detail) == self
+        }
+    }
+
     private struct QuickAnswer {
         enum Outcome: Equatable {
             case pending(Attempt)
@@ -79,7 +101,7 @@ final class PhoneWorkspace {
         var note: String
         var outcome: Outcome
         var recent = true
-        var optionLabel: String?
+        let receipt: Receipt?
 
         var pending: Attempt? {
             if case .pending(let attempt) = outcome { return attempt }
@@ -91,19 +113,13 @@ final class PhoneWorkspace {
             return false
         }
 
-        func matchesOption(_ detail: Cockpit.DecisionView) -> Bool {
-            guard detail.state == .answered, let optionLabel else { return false }
-            // answerNote hides written text, so only a distinct option can match.
-            return ["Sent", "Queued", "Delivery uncertain"].contains { detail.doneNote == "\($0): \(optionLabel)" }
-        }
-
         func owns(_ detail: Cockpit.DecisionView) -> Bool {
-            guard confirmed || pending != nil else { return false }
-            if matchesOption(detail) { return true }
-            // Only a direct acknowledgment can establish an opaque receipt.
-            // Keep it while the state and the complete hub note stay the same.
-            if confirmed { return detail.state == display.state && detail.doneNote == note }
-            return pending?.key == nil && (optionLabel == nil || !detail.doneNote.contains(": "))
+            guard let receipt else { return false }
+            switch outcome {
+            case .pending(let attempt): return receipt.matches(detail, acknowledged: attempt.key == nil)
+            case .confirmed: return receipt.matches(detail, acknowledged: true)
+            default: return false
+            }
         }
 
         var display: Cockpit.BriefDecision {
@@ -112,7 +128,7 @@ final class PhoneWorkspace {
             case .takenBack, .pending: return row
             case .confirmed(let state):
                 display.state = state
-                display.doneNote = note.isEmpty ? "You chose \(label)." : note
+                display.doneNote = note
             case .missing:
                 display.state = .expired
                 display.doneNote = note
@@ -446,11 +462,11 @@ final class PhoneWorkspace {
         let position = decisionRows.enumerated().first { $0.element.id == id }
         let visit = briefVisit
         let model = DecisionModel(hub: hub, id: id)
-        var optionLabel: String?
+        var receipt: Receipt?
         func keep(_ outcome: QuickAnswer.Outcome, note: String) {
             if let position, visit == briefVisit {
                 quickAnswers[id] = QuickAnswer(row: position.element, index: position.offset, label: shownLabel,
-                                               model: model, note: note, outcome: outcome, optionLabel: optionLabel)
+                                               model: model, note: note, outcome: outcome, receipt: receipt)
                 if !answerOrder.contains(id) { answerOrder.append(id) }
             }
         }
@@ -508,16 +524,22 @@ final class PhoneWorkspace {
         case .option(let key):
             command = .decisionChoose(.init(decisionId: id, option: key))
             if shownLabel != "Written answer", model.options.count(where: { $0.label == shownLabel }) == 1 {
-                optionLabel = shownLabel
+                receipt = .option(shownLabel)
             }
         case .approve:
             if let detail = model.view, let word = DecisionModel.completionWord(for: detail) {
                 command = .decisionChange(.init(decisionId: id, text: word))
+                receipt = .written
             } else {
                 command = .decisionApprove(.init(decisionId: id))
+                if let label = model.options.first?.label, label == shownLabel, label != "Written answer" {
+                    receipt = .option(label)
+                }
             }
         case .decline: command = .decisionDecline(.init(decisionId: id))
-        case .words: command = .decisionChange(.init(decisionId: id, text: words ?? ""))
+        case .words:
+            command = .decisionChange(.init(decisionId: id, text: words ?? ""))
+            receipt = .written
         }
         let key = retry.flatMap { $0.command == command ? $0.key : nil } ?? hub.actionKeys.fresh()
         var problem: (String, DecisionModel.FailureKind)?
@@ -542,7 +564,8 @@ final class PhoneWorkspace {
             if let detail = model.view, model.readFailureKind == nil {
                 if detail.state == .open { return failure }
                 if detail.state == .expired { return Self.closedMessage(detail) }
-                if problem == nil { return nil }
+                if receipt?.matches(detail, acknowledged: problem == nil) == true { return nil }
+                return Self.closedMessage(detail)
             }
             return model.failure ?? failure
         }
@@ -603,8 +626,8 @@ final class PhoneWorkspace {
             let model = DecisionModel(hub: hub, id: id)
             await model.load()
             if let failure = model.failure { return failure }
-            guard let view = model.view, view.state == shown.state, view.doneNote == shown.doneNote,
-                  model.actions.contains(.undo) else {
+            guard let view = model.view, let receipt = Receipt(shown),
+                  receipt.matches(view, acknowledged: true), model.actions.contains(.undo) else {
                 await refresh()
                 return "This answer changed."
             }

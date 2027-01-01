@@ -746,7 +746,7 @@ actor TestHub: Hub {
         refusal = nil
         olderOpenBrief = false
         detailError = nil
-        receipt = note
+        receipt = delivered ? note : nil
     }
     func requireWrittenAnswer() {
         approveLabel = ""
@@ -789,7 +789,7 @@ actor TestHub: Hub {
         if didRefuse && refusal == .expired { throw refusalError(expired: true) }
         let isAnswered = id == "another" ? anotherAnswered == true : answered
         let state = expired ? "expired" : isAnswered || didRefuse ? "answered" : "open"
-        let note = receipt ?? (writtenText == nil ? "Sent: Ship the sample" : "Sent: Written answer")
+        let note = receipt ?? (writtenText == nil ? "Sent: \(approveLabel)" : "Sent: Written answer")
         return Data("""
             {"id":"\(id)","approveLabel":"\(approveLabel)","canDecide":\(state == "open"),"canUndo":\(isAnswered && undoRight),
             "cardContext":"The sample is ready.","changeRequest":null,"context":"Ready to send.","contextLine":"Samples · No deadline",
