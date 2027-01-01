@@ -2,6 +2,7 @@ import SwiftUI
 
 @MainActor @Observable
 final class PhoneWorkspace {
+    @ObservationIgnored var announce: (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
     let hub: any Hub
     let brief: BriefModel
     let sidebar: SidebarModel

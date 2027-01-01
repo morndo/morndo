@@ -169,6 +169,90 @@ import UIKit
         #expect(app.answers.isEmpty)
     }
 
+    @Test(arguments: ["Sent: Fold", "Queued: Ship", ""])
+    func anotherOptionCannotConfirmOurChoice(note: String) async {
+        let hub = TestHub(holdFirstChoice: false)
+        let app = await opened(hub)
+        defer { app.pause() }
+        await hub.failSend(.unreachable("lost reply"), loseDetail: true)
+        _ = await app.answer("sample", .option("ship"), shownLabel: "Ship the sample")
+        await hub.resolveAnswer(true, note: note)
+        await app.refresh()
+        #expect(app.quickAnswerRefusalTitle("sample") == "Answered elsewhere")
+        #expect(app.decisionRows.first?.doneNote == note)
+        #expect(app.answers.isEmpty)
+        #expect(app.saved == nil)
+    }
+
+    @Test func anEditedRetryCannotConfirmAnUnsentDraft() async {
+        let hub = TestHub(holdFirstChoice: false)
+        let app = await opened(hub)
+        defer { app.pause() }
+        app.write("Use blue", for: "sample")
+        await hub.failSend(.unreachable("lost reply"), loseDetail: true)
+        _ = await app.answer("sample", .words, shownLabel: "")
+        await hub.resolveAnswer(true, note: "Sent: Written answer")
+        app.write("Use green", for: "sample")
+        #expect(await app.answer("sample", .words, shownLabel: "") != nil)
+        #expect(await hub.commands.count == 1)
+        #expect(app.saved == nil)
+        #expect(app.words(for: "sample") == "Use green")
+        #expect(app.answers.isEmpty)
+    }
+
+    @Test func aRemoteTakeBackReturnsFromDoneInOneRead() async {
+        let hub = TestHub(holdFirstChoice: false)
+        let app = await opened(hub)
+        defer { app.pause() }
+        _ = await app.answer("sample", .option("ship"), shownLabel: "Ship the sample")
+        app.finishSaved()
+        #expect(app.questions.page == .done)
+        await hub.resolveAnswer(false)
+        await app.refresh()
+        #expect(app.questions.page == .question("sample"))
+        #expect(app.answers.isEmpty)
+    }
+
+    @Test func aReceiptLastsUntilTheNextSuccessfulBriefRead() async {
+        let hub = TestHub(holdFirstChoice: false)
+        let app = await opened(hub)
+        defer { app.pause() }
+        _ = await app.answer("sample", .option("ship"), shownLabel: "Ship the sample")
+        #expect(app.agentReceipts["paper-382635c9"] == "Answered: Ship the sample")
+        await hub.setBriefAvailable(false)
+        await app.refresh()
+        #expect(!app.agentReceipts.isEmpty)
+        await hub.setBriefAvailable(true)
+        await app.refresh()
+        #expect(app.agentReceipts.isEmpty)
+        #expect(app.answers.count == 1)
+    }
+
+    @Test func onlyTheSameAttemptReusesItsKey() async throws {
+        let hub = TestHub(holdFirstChoice: false)
+        let app = await opened(hub)
+        defer { app.pause() }
+        await hub.failSend(.unreachable("lost reply"))
+        for text in ["Fold", "Fold", "Bind"] {
+            app.write(text, for: "sample")
+            _ = await app.answer("sample", .words, shownLabel: "")
+        }
+        for _ in 0..<2 {
+            _ = await app.answer("sample", .option("ship"), shownLabel: "Ship the sample")
+        }
+        await hub.offer(options: #"[{"key":"hold","label":"Hold","recommended":true}]"#)
+        _ = await app.answer("sample", .option("hold"), shownLabel: "Hold")
+        _ = await app.answer("another", .option("hold"), shownLabel: "Hold")
+        let keys = await hub.answerKeys
+        try #require(keys.count == 7)
+        #expect(keys[0] == keys[1])
+        #expect(keys[1] != keys[2])
+        #expect(keys[2] != keys[3])
+        #expect(keys[3] == keys[4])
+        #expect(keys[4] != keys[5])
+        #expect(keys[5] != keys[6])
+    }
+
     @Test func aChangedAnswerSendsNothing() async {
         let hub = TestHub(holdFirstChoice: false)
         let app = await opened(hub)
@@ -189,6 +273,41 @@ import UIKit
         #expect(app.questions.page == .done)
         // The sitting's answers survive a visit to another tab.
         #expect(app.answers.map(\.id) == ["sample"])
+    }
+
+    @Test func aFailureAndAConfirmationSpeakOnceEachAcrossReads() async throws {
+        let hub = TestHub(holdFirstChoice: false)
+        let app = await opened(hub)
+        defer { app.pause() }
+        var spoken: [String] = []
+        app.announce = { spoken.append($0) }
+        await hub.failSend(.unreachable("lost reply"))
+        let failure = await app.answer("sample", .option("ship"), shownLabel: "Ship the sample")
+        let words = try #require(failure)
+        await app.refresh()
+        #expect(spoken == [words])
+        await hub.allowSend()
+        _ = await app.answer("sample", .option("ship"), shownLabel: "Ship the sample")
+        await app.refresh()
+        #expect(spoken == [words, "Answer saved"])
+    }
+
+    @Test func reduceMotionDuringConfirmationWaitsForNext() async throws {
+        let hub = TestHub(holdFirstChoice: false)
+        let app = await opened(hub)
+        defer { app.pause() }
+        _ = await app.answer("sample", .option("ship"), shownLabel: "Ship the sample")
+        let page = PhoneDecision(workspace: app, id: "sample", captureScreen: nil)
+        let host = UIHostingController(rootView: page.environment(\._accessibilityReduceMotion, false))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        try await Task.sleep(for: .milliseconds(300))
+        host.rootView = page.environment(\._accessibilityReduceMotion, true)
+        try await Task.sleep(for: .seconds(PhoneSavedClock.seconds))
+        #expect(app.saved != nil)
     }
 
     @Test func theClockStopsForVoiceOverTouchAndReduceMotion() {

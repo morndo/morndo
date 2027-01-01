@@ -352,7 +352,13 @@ function seedManager(thread) {
   return { ...thread, messages, scope: "manager", since: null, suggestions: [] };
 }
 
-const fixture = plain ? { ...plainFixture(), ...thinPages() } : {
+// A waiting row whose detail has already expired.
+const closed = {
+  projectBrief: view => ({ ...view, decisions: view.decisions.filter(row => row.id === "d1")
+    .map(row => ({ ...row, state: "open", canDecide: false })) }),
+  seedDecision: view => ({ ...view, state: "expired", canDecide: false }),
+};
+const fixture = process.argv.includes("--closed") ? closed : plain ? { ...plainFixture(), ...thinPages() } : {
   projectSidebar: designSidebar, projectUsage: designUsage, phoneAgents: designAgents(),
   projectWorkspace: view => ({ ...view, workspace: { ...view.workspace, name: "Fernhill" },
     module: { ...view.module, name: "Studio" } }),

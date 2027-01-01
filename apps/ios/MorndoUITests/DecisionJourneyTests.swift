@@ -398,6 +398,33 @@ final class DecisionJourneyTests: XCTestCase {
         clear(field)
     }
 
+    @MainActor func testWritingWithOptionsNamesTheRecipient() {
+        let app = launch("MORNDO_IOS_STANDIN", "http://127.0.0.1:44271")
+        openWriting(app)
+        let field = app.descendants(matching: .any)["decision-draft"]
+        XCTAssertTrue(field.label.contains("Site builder"), field.label)
+    }
+
+    @MainActor func testExpiredQuestionOffersNext() {
+        let app = launch("MORNDO_IOS_CLOSED", "http://127.0.0.1:44273")
+        XCTAssertTrue(app.buttons["1 waiting for others"].waitForExistence(timeout: 20))
+        app.buttons["1 waiting for others"].tap()
+        XCTAssertTrue(app.buttons["open-decision"].waitForExistence(timeout: 5))
+        app.buttons["open-decision"].tap()
+        XCTAssertTrue(app.buttons["next-question"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["This question expired."].exists)
+    }
+
+    @MainActor func testReturnFromWaitingToAllDone() {
+        let app = launch("MORNDO_IOS_CLOSED", "http://127.0.0.1:44273")
+        XCTAssertTrue(app.buttons["1 waiting for others"].waitForExistence(timeout: 20))
+        app.buttons["1 waiting for others"].tap()
+        let back = app.buttons["one-at-a-time"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        back.tap()
+        XCTAssertTrue(app.buttons["1 waiting for others"].waitForExistence(timeout: 5))
+    }
+
     @MainActor func testTheEdgeSwipeGoesOneStepBack() {
         let app = launch("MORNDO_IOS_STANDIN", "http://127.0.0.1:44271")
         openWriting(app)

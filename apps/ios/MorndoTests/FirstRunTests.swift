@@ -679,6 +679,7 @@ actor TestHub: Hub {
     private var options = #"[{"key":"ship","label":"Ship the sample","recommended":true}]"#
     private var approveLabel = "Ship the sample"
     private let holdFirstChoice: Bool
+    private(set) var answerKeys: [String] = []
     private(set) var chosenOption: String?
     private(set) var writtenText: String?
 
@@ -778,7 +779,7 @@ actor TestHub: Hub {
             {"id":"\(id)","approveLabel":"\(approveLabel)","canDecide":\(state == "open"),"canUndo":\(isAnswered && undoRight),
             "cardContext":"The sample is ready.","changeRequest":null,"context":"Ready to send.","contextLine":"Samples · No deadline",
             "doneNote":"\(isAnswered ? receipt : "")","dueAt":"\(due)","goalChange":null,"guardrail":null,
-            "ifNoAnswer":null,"laneId":null,"minutes":0,"nextSteps":[],"numbers":[],"opportunity":null,
+            "ifNoAnswer":null,"laneId":"paper-382635c9","minutes":0,"nextSteps":[],"numbers":[],"opportunity":null,
             "options":\(options),"position":{"index":1,"of":1,"open":1},
             "proof":null,"proposer":null,"provenance":null,"release":null,"risk":null,"rule":null,"shortTitle":"Ship",
             "state":"\(state)","suggestion":null,"title":"Ship the sample","topicId":"sample","topicName":"Samples","whyYours":null}
@@ -789,6 +790,7 @@ actor TestHub: Hub {
         let command = try JSONDecoder().decode(Cockpit.Command.self, from: data)
         switch command {
         case .decisionChoose(let choice):
+            answerKeys.append(key)
             chosenOption = choice.option
             commands.append("decision.choose")
             if let sendError {
@@ -819,8 +821,12 @@ actor TestHub: Hub {
                 throw undoError
             }
         case .decisionChange(let change):
+            answerKeys.append(key)
             commands.append("decision.change")
-            if let sendError { throw sendError }
+            if let sendError {
+                if loseDetailOnSend { detailError = .unreachable("offline") }
+                throw sendError
+            }
             writtenText = change.text
             answered = true
         default:
@@ -888,7 +894,7 @@ enum PhoneHubFixtures {
         let row = """
             {"id":"sample","topicId":"owner-asks","topicName":"Workshop","title":"Ship the sample",
              "dueAt":"\(dueAt)","whyYours":"","context":"Ready to send.","minutes":0,
-             "doneNote":"","laneId":null,"state":"open","rule":null,"proposer":null,"canDecide":true,
+             "doneNote":"","laneId":"paper-382635c9","state":"open","rule":null,"proposer":null,"canDecide":true,
              "need":"decision","laterUntil":null,"doneLabel":null}
             """
         var rows = openCount == 0 ? [] : [row]
