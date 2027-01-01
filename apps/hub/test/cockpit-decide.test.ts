@@ -1065,6 +1065,11 @@ it.each(["d-1", pricing.id])("keeps the filed wording and version authoritative 
   expect(after.started.briefs.show(filedBy, id)).toMatchObject({
     ok: true, request: { answer: { key: "b", label: "Extend the triage script", version: 1 } },
   });
+  if (ref) {
+    expect(after.ask(id)).toMatchObject({ status: "answered", decision: { briefVersion: 1 } });
+    const reopened = await restart(after, { ...options, at: NOW + 4 * 24 * HOUR + 2 });
+    expect(reopened.ask(id)).toMatchObject({ status: "answered", decision: { briefVersion: 1 } });
+  }
 });
 
 it("reserves numbered brief ids and keeps ordinary Manager buttons", async () => {
@@ -1079,8 +1084,8 @@ it("reserves numbered brief ids and keeps ordinary Manager buttons", async () =>
     expect.soft(s.ask("d-7")).toBeUndefined();
     expect.soft(s.ask("d-8")).toBeUndefined();
     expect.soft(warn.mock.calls).toEqual([
-      ["Buttons use an unfiled brief id d-7"],
-      ["Buttons use an unfiled brief id d-8"],
+      ["Buttons use a reserved brief id d-7"],
+      ["Buttons use a reserved brief id d-8"],
     ]);
     const id = await s.idFor("Which bins should we bring?");
     accepted(await s.post({ type: "decision.choose", decisionId: id, option: "b" }, "sample-bins-choice"));
@@ -1114,24 +1119,24 @@ it("refuses an older brief version on the cockpit, web route and phone catch-up"
   expect(s.ask(id)).toMatchObject({ status: "open", decision: null });
 });
 
-it.each(["answered", "restated", "taken back", "settled"] as const)("reads a 0.12.0 decision after restart (%s)", async state => {
-  const first = await start({ items: [], firstHistory: [] });
-  const id = "d-1";
-  expect(first.started.briefs.file(filedText(), filedBy, false)).toMatchObject({ ok: "filed", id });
-  const viewId = await first.idFor("Support inbox triage");
-  first.advance(1);
-  accepted(await first.post({ type: "decision.choose", decisionId: viewId, option: "b" }, "sample-saved-answer"));
-  first.advance(1);
-  if (state === "restated") expect(first.started.briefs.restate(id, filedText(), filedBy, false)).toMatchObject({ ok: "filed", version: 2 });
-  if (state === "taken back") accepted(await first.post({ type: "decision.undo", decisionId: viewId }, "sample-saved-undo"));
-  if (state === "settled") expect(first.started.briefs.settle(filedBy, id, "The sample was handled.").ok).toBe(true);
-  first.started.store.db.exec("UPDATE decisions SET body = json_remove(body, '$.briefVersion')");
-  const after = await restart(first, { items: [], firstHistory: [], at: NOW + 3 });
-  const expected = state === "answered" || state === "settled"
-    ? { status: state, decision: { choice: { kind: "option", key: "b", label: "Extend the triage script" }, at: NOW + 1 } }
-    : { status: "open", decision: null };
-  expect(after.ask(id)).toMatchObject(expected);
-  const shown = after.started.briefs.show(filedBy, id);
-  expect(shown).toMatchObject({ ok: true, request: { answer: expected.decision?.choice ?? null } });
-  if (state === "taken back") expect(after.ask(id)).toMatchObject({ takeBacks: 1 });
+it.each(["D-12", "d-0012", "d-0"])("keeps button-only questions outside the allocator's namespace (%s)", async id => {
+  const s = await start({ items: [], firstHistory: [buttonMessage(id)] });
+  expect(s.ask(id)).toMatchObject({ status: "open", title: "A different question." });
+  accepted(await s.post({ type: "decision.choose", decisionId: await s.idFor("A different question."), option: "b" }, "sample-button-choice"));
+  expect(s.sent).toMatchObject([{ text: `[tap ${id}] b (Bring new bins)` }]);
+});
+
+it("logs a collision with a filed id only once across polls and settlement", async () => {
+  const s = await start({ items: [], firstHistory: [] });
+  expect(s.started.briefs.file(filedText(), filedBy, false)).toMatchObject({ ok: "filed", id: "d-1" });
+  const warn = vi.spyOn(log, "warn");
+  try {
+    s.history.push(buttonMessage("d-1"));
+    s.started.escalations.poll();
+    s.started.escalations.poll();
+    expect(s.started.briefs.settle(filedBy, "d-1", null).ok).toBe(true);
+    s.advance(4 * 24 * HOUR);
+    s.started.escalations.poll();
+    expect(warn.mock.calls).toEqual([["Buttons use a reserved brief id d-1"]]);
+  } finally { warn.mockRestore(); }
 });

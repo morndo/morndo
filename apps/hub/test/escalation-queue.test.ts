@@ -9,8 +9,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { askVersion, DECISION_SETTLE_MS, endpointId, sessionId, type Message } from "@morndo/domain";
-import { Store } from "../src/adapters/store.ts";
+import { DECISION_SETTLE_MS, endpointId, sessionId, type Message } from "@morndo/domain";
+import { Store, type ManagerDeliveryRow } from "../src/adapters/store.ts";
+import { log } from "../src/adapters/log.ts";
 import { ledgerReader } from "../src/adapters/ledger.ts";
 import { fleetDeliveries } from "../src/adapters/fleet-deliveries.ts";
 import { BriefService } from "../src/application/brief-service.ts";
@@ -838,31 +839,6 @@ const queueBrief = (ref?: string) => {
   };
 };
 
-it("keeps a queue row written by 0.12.0 across restart and delivery", async () => {
-  const filed: { service?: BriefService } = {};
-  let svc = await start({ filed });
-  expect(filed.service!.file(queueBrief("ny-7"), filedActor, false)).toMatchObject({ ok: "filed", id: "ny-7" });
-  clock++;
-  expect(await svc.answer(auth, "ny-7", { kind: "option", key: "b" }, "sample-legacy-queue")).toMatchObject({ ok: true });
-  const queued = item(svc)!.decision!;
-  const id = rig.fleet.deliveryCalls[0]!.id;
-  // 0.12.0 recorded the then-visible button context in the hash and stored no numeric brief version.
-  const legacyView = { ...item(svc)!, context: "Ready to ship." };
-  const oldVersion = askVersion(legacyView);
-  store.db.prepare("UPDATE manager_deliveries SET choice = json_set(json_remove(choice, '$.briefVersion'), '$.version', ?) WHERE delivery_id = ?").run(oldVersion, id);
-  store.db.exec("UPDATE decisions SET body = json_remove(body, '$.briefVersion')");
-  reopenStore();
-  svc = await start({ filed });
-  expect(item(svc)).toMatchObject({ status: "answered", decision: { at: queued.at, choice: queued.choice, delivery: { state: "queued" } } });
-  expect(rig.fleet.cancels).toEqual([]);
-
-  rig.fleet.moveDelivery(id, { state: "typed", typedAt: ++clock });
-  rig.fleet.moveDelivery(id, { state: "delivered", deliveredAt: ++clock });
-  await until(() => item(svc)?.decision?.delivery?.state === "delivered");
-  expect(answers()).toMatchObject([{ choice: queued.choice }]);
-  expect(rig.fleet.cancels).toEqual([]);
-});
-
 it.each(["pending put", "queued", "typed"] as const)("isolates a %s answer when a filed brief is restated", async state => {
   const filed: { service?: BriefService } = {};
   const real = fleetDeliveries(rig.client);
@@ -892,8 +868,8 @@ it.each(["pending put", "queued", "typed"] as const)("isolates a %s answer when 
     await until(() => store.managerDelivery(oldDelivery)?.state === "given_up");
     expect(rig.fleet.cancels).toContain(oldDelivery);
   } else {
-    // A paste that has already reached the conversation may echo after a restatement.
-    manager.push({ id: "sample-old-echo", at: ++clock, author: { kind: "principal", name: "You" }, kind: "text", text: "[tap d-1] b (Extend the triage script)" });
+    // The hub can read a pre-restatement tap after its version has changed.
+    manager.push({ id: "sample-old-echo", at: before.askedAt, author: { kind: "principal", name: "You" }, kind: "text", text: "[tap d-1] b (Extend the triage script)" });
     rig.fleet.moveDelivery(oldDelivery, { state: "delivered", deliveredAt: clock });
     await until(() => store.managerDelivery(oldDelivery)?.state === "delivered");
     svc.poll();
@@ -907,4 +883,126 @@ it.each(["pending put", "queued", "typed"] as const)("isolates a %s answer when 
   reopenStore();
   const after = await start({ filed });
   expect(item(after, "d-1")).toMatchObject({ status: "answered", decision: { briefVersion: 2, choice: { key: "b" } } });
+});
+
+type FixtureRow = Record<string, string | number | null>;
+type FixtureCase = {
+  briefRows: number[];
+  at: number;
+  history: Message[];
+  tables: Record<string, FixtureRow[]>;
+  queued: ManagerDeliveryRow[];
+};
+const legacy = JSON.parse(readFileSync(new URL("./fixtures/open-question-v012.json", import.meta.url), "utf8")) as {
+  briefs: FixtureRow[];
+  cases: Record<string, FixtureCase>;
+};
+
+function loadLegacy(name: string) {
+  const snapshot = legacy.cases[name]!;
+  clock = snapshot.at + 1;
+  manager = [...snapshot.history];
+  for (const [table, rows] of Object.entries({ decision_briefs: snapshot.briefRows.map(i => legacy.briefs[i]!), ...snapshot.tables })) {
+    for (const row of rows) {
+      const keys = Object.keys(row);
+      store.db.prepare(`INSERT INTO ${table} (${keys.join(", ")}) VALUES (${keys.map(() => "?").join(", ")})`).run(...Object.values(row));
+    }
+  }
+  for (const row of snapshot.queued) store.saveManagerDelivery(row);
+  return snapshot.queued[0];
+}
+
+it.each(["answered", "restated", "takenBack"])("starts on the 0.12.0 %s database", async state => {
+  loadLegacy(state);
+  const filed: { service?: BriefService } = {};
+  const svc = await start({ filed });
+  expect(item(svc, "d-1")).toMatchObject(state === "answered"
+    ? { status: "answered", decision: { choice: { key: "b", label: "Extend the triage script" } } }
+    : { status: "open", decision: null });
+  if (state === "takenBack") expect(item(svc, "d-1")).toMatchObject({ takeBacks: 1 });
+});
+
+it.each(["queued", "typed", "inDoubt", "differentKey", "differentLabel", "confirmedAtStart"])("follows the 0.12.0 %s delivery under its competing message", async state => {
+  const starting = state === "confirmedAtStart";
+  const row = loadLegacy(starting ? "inDoubt" : state)!;
+  const port = fleetDeliveries(rig.client);
+  const deliveries = starting ? port : { ...port, get: async () => "unavailable" as const };
+  const filed: { service?: BriefService } = {};
+  const warn = vi.spyOn(log, "warn");
+  try {
+    await port.deliver({ id: row.deliveryId, lane: "manager", text: row.body! });
+    if (starting) rig.fleet.moveDelivery(row.deliveryId, { state: "delivered", deliveredAt: ++clock });
+    const svc = await start({ filed, deliveries });
+    const { key, label } = JSON.parse(row.choice!) as { key: string; label: string };
+    const choice = { key, label };
+    if (!starting) {
+      // Let a cancellation sent by the first poll reach the fleet before it delivers.
+      await port.get(row.deliveryId);
+      if (state !== "inDoubt") expect.soft(item(svc, "d-1")).toMatchObject({ status: "answered", decision: { choice } });
+      rig.fleet.moveDelivery(row.deliveryId, { state: "typed", typedAt: ++clock });
+      rig.fleet.moveDelivery(row.deliveryId, { state: "delivered", deliveredAt: ++clock });
+    }
+    await until(() => store.managerDelivery(row.deliveryId)?.state === "delivered");
+    expect.soft(rig.fleet.cancels).toEqual([]);
+    expect.soft(item(svc, "d-1")).toMatchObject({ status: "answered", decision: { choice, delivery: { state: "delivered" } } });
+    const different = state === "differentKey" || state === "differentLabel";
+    expect(filed.service!.show(filedActor, "d-1")).toMatchObject({ ok: true, request: { answer: different ? null : choice } });
+    if (different) expect(warn.mock.calls).toContainEqual(["Legacy answer used a different card for d-1"]);
+  } finally { warn.mockRestore(); }
+});
+
+it("keeps a 0.12.0 settled answer when its open list item outlives the brief card", async () => {
+  loadLegacy("settled");
+  const filed: { service?: BriefService } = {};
+  const svc = await start({ filed });
+  expect(item(svc)).toMatchObject({ status: "settled", decision: { choice: { key: "b" } } });
+  clock += 4 * 86_400_000;
+  svc.poll();
+  expect(item(svc)).toMatchObject({ status: "answered", decision: { choice: { key: "b" } } });
+  reopenStore();
+  expect(item(await start({ filed }))).toMatchObject({ status: "answered", decision: { choice: { key: "b" } } });
+});
+
+it("finds the 0.12.0 in-doubt key of a same-tick restatement", async () => {
+  const row = loadLegacy("sameTick")!;
+  const port = fleetDeliveries(rig.client);
+  const svc = await start({ filed: {}, deliveries: { ...port, get: async () => "unavailable" } });
+  const result = await svc.answer(auth, "d-1", { kind: "option", key: "a" }, "sample-other-choice");
+  expect(result).toMatchObject({ ok: false, problem: "answer_in_doubt" });
+  expect(rig.fleet.deliveryCalls).toEqual([]);
+  expect(store.managerDelivery(row.deliveryId)?.state).toBe("sending");
+});
+
+it("files a restatement after the old tap even in the same tick", async () => {
+  const filed: { service?: BriefService } = {};
+  const svc = await start({ filed });
+  expect(filed.service!.file(queueBrief(), filedActor, false).ok).toBe("filed");
+  manager.push({ ...tap("sample-v1-tap", clock), text: "[tap d-1] b (Extend the triage script)" });
+  svc.poll();
+  expect(item(svc, "d-1")?.decision?.choice).toMatchObject({ key: "b" });
+  const revised = queueBrief();
+  revised.text = revised.text.replaceAll("Extend the triage script", "Expand the triage script");
+  expect(filed.service!.restate("d-1", revised, filedActor, false)).toMatchObject({ ok: "filed", version: 2 });
+  expect(item(svc, "d-1")).toMatchObject({ status: "open", decision: null, askedAt: T0 + 1, messageId: null });
+  expect(filed.service!.show(filedActor, "d-1")).toMatchObject({ ok: true, request: { answer: null } });
+});
+
+it("takes a fresh tap when the delivered answer's original echo has left history", async () => {
+  const filed: { service?: BriefService } = {};
+  let svc = await start({ filed });
+  expect(filed.service!.file(queueBrief(), filedActor, false).ok).toBe("filed");
+  clock++;
+  expect(await svc.answer(auth, "d-1", { kind: "option", key: "b" }, "sample-first-choice")).toMatchObject({ ok: true });
+  const delivery = rig.fleet.deliveryCalls[0]!.id;
+  rig.fleet.moveDelivery(delivery, { state: "typed", typedAt: ++clock });
+  rig.fleet.moveDelivery(delivery, { state: "delivered", deliveredAt: ++clock });
+  await until(() => store.managerDelivery(delivery)?.state === "delivered");
+  manager.push({ ...tap("sample-v1-echo", clock), text: "[tap d-1] b (Extend the triage script)" });
+  svc.poll();
+  clock++;
+  expect(filed.service!.restate("d-1", queueBrief(), filedActor, false)).toMatchObject({ ok: "filed", version: 2 });
+  reopenStore();
+  manager = [{ ...tap("sample-v2-tap", ++clock), text: "[tap d-1] b (Extend the triage script)" }];
+  svc = await start({ filed });
+  expect(item(svc, "d-1")).toMatchObject({ status: "answered", decision: { via: "elsewhere", at: clock } });
 });
