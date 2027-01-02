@@ -19,8 +19,8 @@ struct PhoneUsage: View {
         }
     }
 
-    static func name(_ item: Cockpit.UsageAccount) -> String {
-        ["Cursor · main (pc)", "Cursor · grok"].contains(item.name) ? "Cursor and Grok" : item.name
+    static func ordered(_ usage: Cockpit.UsageView) -> [Cockpit.UsageAccount] {
+        ordered(usage.subscriptions + usage.keys)
     }
 
     static func missing(_ kinds: [String]) -> [String] {
@@ -113,7 +113,7 @@ struct PhoneUsage: View {
         let unread = item.meters.isEmpty
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(Self.name(item)).phoneSans(17, weight: 600).foregroundStyle(PhoneColor.white).phoneWrap()
+                Text(verbatim: item.name).phoneSans(17, weight: 600).foregroundStyle(PhoneColor.white).phoneWrap()
                 Spacer(minLength: 0)
                 Text(Self.agents(item)).phoneSans(14).foregroundStyle(PhoneColor.secondary).phoneWrap()
             }

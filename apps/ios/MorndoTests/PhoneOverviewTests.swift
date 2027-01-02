@@ -126,6 +126,9 @@ import Testing
         defer { office.retire() }
         await hub.serve(Data(sample.utf8))
         await office.sceneChanged(.active)
+        try await office.deliver("thread.changed")
+        #expect(await hub.reads == 1)
+        #expect(await hub.briefs == 1)
         try await office.deliver("usage.changed")
         try await office.deliver("brief.changed")
         #expect(await hub.reads == 1)
@@ -140,6 +143,9 @@ import Testing
         let office = PhoneWorkspace(hub: hub)
         defer { office.retire() }
         await office.sceneChanged(.active)
+        hub.send(.state(.connected))
+        hub.send(.state(.reconnecting))
+        hub.send(.state(.connected))
         try await office.deliver("overview.changed")
         try await office.deliver("brief.changed")
         #expect(await hub.reads == 1)
@@ -219,8 +225,13 @@ import Testing
         }
         let rows = [account("Wren", nil), account("Owl", 0), account("Finch", 0.9)]
         for name in ["Cursor · main (pc)", "Cursor · grok"] {
-            #expect(PhoneUsage.name(account(name, nil)) == name)
+            #expect(PhoneUsage.ordered([account(name, nil)]).first?.name == name)
         }
+        var usage = Cockpit.UsageView(at: "2026-12-30T06:00:00Z", keys: [], missing: ["cursor", "apiKey"], subscriptions: [])
+        #expect(PhoneUsage.ordered(usage).isEmpty)
+        usage.subscriptions = [rows[2]]
+        usage.keys = [rows[0], rows[1]]
+        #expect(PhoneUsage.ordered(usage) == [rows[2], rows[1], rows[0]])
         #expect(PhoneUsage.ordered(rows).map(\.name) == ["Finch", "Owl", "Wren"])
         #expect(PhoneUsage.reading(rows[0]) == "No reading yet")
     }
@@ -239,7 +250,7 @@ import Testing
 
 @MainActor private extension PhoneWorkspace {
     func deliver(_ tag: String) async throws {
-        let data = Data(#"{"type":"\#(tag)","seq":4,"at":"2026-12-30T00:00:00Z"}"#.utf8)
+        let data = Data(#"{"type":"\#(tag)","seq":4,"at":"2026-12-30T00:00:00Z","threadId":"paper"}"#.utf8)
         let frame = try JSONDecoder().decode(Cockpit.FeedFrame.self, from: data)
         let next: HubConnection = connection == .offline ? .reconnecting : .offline
         (hub as? SheetHub)?.send(.frame(frame))

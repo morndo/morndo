@@ -42,7 +42,8 @@ struct PhoneFolds {
     func key(_ name: String) -> String { "Brief.folds.\(office).\(name)" }
 
     func open(_ name: String, quiet: Bool) -> Bool {
-        (quiet && name == "Projects") || store.bool(forKey: key(name))
+        if let saved = store.object(forKey: key(name)) as? Bool { return saved }
+        return quiet && name == "Projects"
     }
 
     func save(_ name: String, open: Bool) { store.set(open, forKey: key(name)) }

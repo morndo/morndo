@@ -647,7 +647,7 @@ struct PhoneDecision: View {
         Task {
             failure = await workspace.answer(id, answer, shownLabel: label)
             await model?.load()
-            await workspace.refresh()
+            await workspace.refreshCurrentViews()
             sending = false
         }
     }

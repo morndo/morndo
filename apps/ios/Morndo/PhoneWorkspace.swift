@@ -27,6 +27,8 @@ final class PhoneWorkspace {
     private var feed: (any FeedSubscription)?
     private var feedTask: Task<Void, Never>?
     private var refreshing = false
+    private var overviewPending = false
+    private var overviewMissing = false
     private var pending: FeedRouter.Views = []
     private var failedReads: FeedRouter.Views {
         var views: FeedRouter.Views = []
@@ -167,7 +169,16 @@ final class PhoneWorkspace {
     }
 
     var decisionRows: [Cockpit.BriefDecision] {
-        var rows = brief.view?.decisions ?? []
+        // The hub reads open details after producing the brief. Keep the
+        // original row for receipts, but use the later state in the queue.
+        var rows = (brief.view?.decisions ?? []).map { row in
+            var latest = row
+            if row.state == .open, let detail = brief.detail(for: row.id) {
+                latest.state = detail.state
+                latest.canDecide = detail.canDecide
+            }
+            return latest
+        }
         for answer in quickAnswers.values.sorted(by: { ($0.index, $0.row.id.rawValue) < ($1.index, $1.row.id.rawValue) }) {
             if let index = rows.firstIndex(where: { $0.id == answer.row.id }) {
                 if answer.pending == nil { rows[index] = answer.display }
@@ -241,6 +252,10 @@ final class PhoneWorkspace {
     private func handle(_ signal: FeedSignal) async {
         switch signal {
         case .frame(let frame):
+            if case .event(let event) = frame, case .overviewChanged = event.body {
+                await refresh([], overview: true)
+                return
+            }
             var views = FeedRouter.affected(by: frame)
             if case .event(let event) = frame {
                 if !PhoneManager.readsChat(event.body) { views.remove(.thread) }
@@ -248,9 +263,9 @@ final class PhoneWorkspace {
             } else {
                 currentAgent?.requestRefresh()
             }
-            await refresh(views.union(.brief))
+            await refresh(views)
         case .unreadable:
-            await refresh()
+            await refreshCurrentViews()
         case .state(let state):
             // The core reports reconnecting even before its first handshake.
             let regained = state == .connected && hasConnected && connection != .connected
@@ -258,7 +273,7 @@ final class PhoneWorkspace {
             connection = state
             if state == .connected { hasConnected = true }
             if regained {
-                await refresh()
+                await refreshCurrentViews()
             } else if firstConnection {
                 await refresh(failedReads)
             }
@@ -267,9 +282,15 @@ final class PhoneWorkspace {
         }
     }
 
+    /// A manual pull or a fresh foreground session retries older servers.
     func refresh() async {
+        overviewMissing = false
+        await refreshCurrentViews()
+    }
+
+    func refreshCurrentViews() async {
         currentAgent?.requestRefresh()
-        await refresh(.all)
+        await refresh(.all, overview: true)
     }
 
     func openAgent(_ row: PhoneAgents.Row) {
@@ -301,28 +322,32 @@ final class PhoneWorkspace {
         currentAgent?.updateVisibility(agentAtFront && !needsForegroundRead)
     }
 
-    private func refresh(_ views: FeedRouter.Views) async {
+    private func refresh(_ views: FeedRouter.Views, overview: Bool = false) async {
         let affected = views.intersection([.brief, .decision, .sidebar, .usage, .workspace, .manager, .thread])
-        guard !affected.isEmpty else { return }
+        // The sheet has its own feed event and can be absent on older hubs.
+        if overview && !overviewMissing { overviewPending = true }
+        guard !affected.isEmpty || overviewPending else { return }
         pending.formUnion(affected)
         guard !refreshing else { return }
         refreshing = true
         defer { refreshing = false }
         repeat {
+            let includeSheet = overviewPending
+            overviewPending = false
             let batch = pending
             pending = []
             await withTaskGroup(of: Void.self) { group in
                 if !batch.intersection([.sidebar, .manager, .thread]).isEmpty {
                     group.addTask { await self.refreshManager(batch) }
                 }
-                if batch.contains(.brief) { group.addTask { await self.readSheet() } }
+                if includeSheet { group.addTask { await self.readSheet() } }
                 if batch.contains(.usage) { group.addTask { await self.usage.load() } }
                 if batch.contains(.workspace) { group.addTask { await self.readOffice() } }
                 if !batch.intersection([.brief, .decision]).isEmpty {
                     await refreshBrief()
                 }
             }
-        } while !pending.isEmpty && !needsForegroundRead
+        } while (!pending.isEmpty || overviewPending) && !needsForegroundRead
     }
 
     private func readSheet() async {
@@ -334,6 +359,10 @@ final class PhoneWorkspace {
                 return
             }
             sheetRead.sheet = try PhoneOverviewSheet.decode(data)
+        } catch HubFailure.http(status: 404, problem: _) {
+            overviewMissing = true
+            overviewPending = false
+            sheetRead.failed()
         } catch HubFailure.http(status: 304, problem: _) {
             sheetRead.unchanged()
         } catch {
@@ -648,12 +677,12 @@ final class PhoneWorkspace {
             if let failure = model.failure { return failure }
             guard let view = model.view, let receipt = Receipt(shown),
                   receipt.matches(view, acknowledged: true), model.actions.contains(.undo) else {
-                await refresh()
+                await refreshCurrentViews()
                 return "This answer changed."
             }
             await model.undo()
             if let failure = model.failure { return failure }
-            await refresh()
+            await refreshCurrentViews()
         }
         retireReceipt(id)
         if questions.contains(id) { questions.reopen(id) }
@@ -769,7 +798,7 @@ final class PhoneWorkspace {
         settle(answer, from: fresh)
         guard fresh.readFailureKind == nil, quickAnswers[id]?.confirmed == true,
               fresh.actions.contains(.undo) else {
-            await refresh()
+            await refreshCurrentViews()
             return fresh.failure ?? changed
         }
         quickAnswerFailures[id] = nil
@@ -787,7 +816,7 @@ final class PhoneWorkspace {
             quickAnswers[id]?.outcome = .takenBack
             retireReceipt(id)
         }
-        await refresh()
+        await refreshCurrentViews()
         return nil
     }
 
