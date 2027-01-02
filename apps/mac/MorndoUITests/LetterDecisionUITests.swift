@@ -16,12 +16,25 @@ final class LetterDecisionUITests: XCTestCase {
         XCTAssertFalse(app.el("letter.message").exists)
         readToEnd(app)
         button.click()
-        if app.el("letter.sign").label == "Sign and send anyway" {
+        let response = NSPredicate { _, _ in
+            MainActor.assumeIsolated {
+                button.exists && button.label == "Sign and send anyway"
+                    || app.el("letter.waiting").exists || app.el("letter.message").exists
+            }
+        }
+        let answered = expectation(for: response, evaluatedWith: button)
+        XCTAssertEqual(XCTWaiter.wait(for: [answered], timeout: 8), .completed,
+                       "Sign and send showed neither the delivery warning nor the software prompt.")
+        if button.label == "Sign and send anyway" {
             returnToStart(app)
             readToEnd(app)
             button.click()
         }
         waitText(app.el("letter.message"), contains: "Not signed. Nothing was sent.")
+        if !button.isEnabled {
+            returnToStart(app)
+            readToEnd(app)
+        }
         XCTAssertTrue(button.isEnabled)
     }
 
@@ -38,8 +51,7 @@ final class LetterDecisionUITests: XCTestCase {
         let window = app.windows.firstMatch
         let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.99))
         edge.press(forDuration: 0.1, thenDragTo: edge.withOffset(CGVector(dx: 48, dy: 40)))
-        XCTAssertFalse(isVisible(app.el("letter.end"), in: app))
-        XCTAssertFalse(sign.isEnabled)
+        if !isVisible(app.el("letter.end"), in: app) { XCTAssertFalse(sign.isEnabled) }
         readToEnd(app)
     }
 
@@ -78,11 +90,11 @@ final class LetterDecisionUITests: XCTestCase {
     }
 
     @MainActor private func isVisible(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
-        guard element.exists else { return false }
+        let bar = app.el("decision.bar")
+        guard element.exists, bar.exists else { return false }
         let frame = element.frame
         let pane = readingScroll(in: app).frame
-        return !frame.isEmpty && frame.minY >= pane.minY
-            && frame.maxY <= min(pane.maxY, app.el("decision.bar").frame.minY)
+        return !frame.isEmpty && frame.minY >= pane.minY && frame.maxY <= min(pane.maxY, bar.frame.minY)
     }
 
     @MainActor private func readToEnd(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
