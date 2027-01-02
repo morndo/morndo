@@ -25,7 +25,7 @@ import XCTest
 
     func testPictureZoomAndClose() {
         let app = start()
-        app.buttons["preview-d1"].tap()
+        app.buttons["task-sample-owner-task--v1"].tap()
         let picture = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'picture-'")).firstMatch
         for _ in 0..<4 where !picture.isHittable { app.swipeUp() }
         XCTAssertTrue(picture.isHittable)
@@ -34,6 +34,8 @@ import XCTest
         let close = app.buttons["close-picture"]
         XCTAssertTrue(close.waitForExistence(timeout: 5))
         let image = app.images["full-picture"]
+        XCTAssertTrue(image.waitForExistence(timeout: 5))
+        XCTAssertFalse(alt.isEmpty)
         XCTAssertEqual(image.label, alt)
         image.doubleTap()
         image.pinch(withScale: 0.5, velocity: -1)
