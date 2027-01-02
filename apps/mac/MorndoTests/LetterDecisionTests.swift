@@ -369,6 +369,10 @@ private final class ObservedApprovalVault: LetterVault, Sendable {
         let window = try await LetterReview.recentDeliveryWindow(hub: hub, at: Date(timeIntervalSince1970: 1_950_000_000))
         #expect(window?.count == 3)
         #expect(window?.until == Date(timeIntervalSince1970: 2_000_000_300))
+        let lastSecond = try await LetterReview.recentDeliveryWindow(hub: hub, at: Date(timeIntervalSince1970: 2_000_000_300.9))
+        #expect(lastSecond?.count == 3)
+        let ended = try await LetterReview.recentDeliveryWindow(hub: hub, at: Date(timeIntervalSince1970: 2_000_000_301))
+        #expect(ended == nil)
     }
 
     @Test func startingOverForgetsOnlyTheOldKey() async throws {

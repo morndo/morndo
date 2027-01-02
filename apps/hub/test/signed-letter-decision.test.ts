@@ -341,9 +341,10 @@ it("keeps the arrival deadline when a failed report retires an approved draft", 
   expect(detail.body).toMatchObject({ letterDelivery: failed, letterSummary: { subject: letter.subject } });
   expect(detail.body).not.toHaveProperty("letter");
   expect(hub.store.decision(id)).not.toHaveProperty("letterApproval");
-  x.advance((proof.expires_at + 300) * 1000 - x.now() - 1);
+  x.advance((proof.expires_at + 301) * 1000 - x.now() - 1);
+  hub.escalations.poll();
   expect(await delivery()).toEqual(failed);
-  x.advance(1_001);
+  x.advance(1);
   hub.escalations.poll();
   expect(await delivery()).toMatchObject({ state: "not_sent", reason: "draft_changed", deliverable_until: null });
   const fixture = new URL("../../mac/MorndoTests/Fixtures/letter-delivery-hub.json", import.meta.url);
