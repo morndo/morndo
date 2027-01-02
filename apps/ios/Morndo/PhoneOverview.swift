@@ -153,7 +153,7 @@ struct PhoneOverview: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier((row.need == .task ? "task-" : "preview-") + row.id.rawValue)
-            phoneRule
+            if row.need != .task || row.id != rows.last?.id { phoneRule }
         }
     }
 
