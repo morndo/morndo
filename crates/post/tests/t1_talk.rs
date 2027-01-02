@@ -14,7 +14,7 @@ fn ten_messages_in_turn() {
         };
         let subject = format!("turn {i}");
         let text = format!("message number {i}, grüße");
-        from.run(&["send", receiver, &text, "--about", &subject])
+        from.transmit(&["send", receiver, &text, "--about", &subject])
             .ok();
         let listed = to.run(&["list"]).ok();
         let lines = listed.lines();
@@ -33,15 +33,9 @@ fn ten_messages_in_turn() {
 fn both_write_first_at_the_same_moment() {
     let p = pair();
     let mut a =
-        p.a.cmd(&["send", "bob@lab", "alice goes first"])
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
+        p.a.spawn_release(&["send", "bob@lab", "alice goes first"], None);
     let mut b =
-        p.b.cmd(&["send", "alice@lab", "bob goes first"])
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
+        p.b.spawn_release(&["send", "alice@lab", "bob goes first"], None);
     assert!(a.wait().unwrap().success());
     assert!(b.wait().unwrap().success());
     let homes = [
@@ -99,9 +93,11 @@ fn text_on_stdin_and_reply() {
         .write_all(b"from a pipe\nsecond line\n")
         .unwrap();
     assert!(child.wait().unwrap().success());
-    let id = p.b.run(&["list"]).ok().lines()[0][0].clone();
-    assert!(p.b.read().contains("from a pipe\n> second line"));
-    p.b.run(&["send", "alice@lab", "answer", "--reply", &id])
+    p.a.release_latest().ok();
+    let opened = p.b.json(&["read"]);
+    assert_eq!(opened["letter"]["text"], "from a pipe\nsecond line\n");
+    let id = opened["letter"]["id"].as_str().unwrap();
+    p.b.transmit(&["send", "alice@lab", "answer", "--reply", id])
         .ok();
     let opened = p.a.read();
     assert!(
@@ -184,13 +180,19 @@ fn the_home_is_private() {
 }
 
 #[test]
-fn limits_and_queue_recovers_after_acknowledgement() {
+fn accepts_the_maximum_letter_size() {
     let p = pair();
     let most = "x".repeat(8192);
     p.a.send("bob@lab", &most);
     assert!(p.b.read().contains(&most));
     let over = p.a.run(&["send", "bob@lab", &"x".repeat(8193)]);
     assert_eq!(over.code, Some(65), "{}", over.all());
+}
+
+#[cfg(feature = "test-clock")]
+#[test]
+fn limits_and_queue_recovers_after_acknowledgement() {
+    let p = pair();
     let clock = p.mail.store.join("clock");
     let start = 2_000_000_000;
     std::fs::write(&clock, start.to_string()).unwrap();
@@ -198,17 +200,17 @@ fn limits_and_queue_recovers_after_acknowledgement() {
         p.a.send("bob@lab", &format!("note-{i}"));
     }
     std::fs::write(&clock, (start + 86_400).to_string()).unwrap();
-    let full = p.a.run(&["send", "bob@lab", "one too many"]);
+    let full = p.a.transmit(&["send", "bob@lab", "one too many"]);
     assert_eq!(full.code, Some(75), "{}", full.all());
     p.b.run(&["list"]).ok();
     p.a.send("bob@lab", "after");
     p.b.run(&["list"]).ok();
     let history = p.b.json(&["history"]);
     let letters = history["letters"].as_array().unwrap();
-    assert_eq!(letters.len(), 23);
+    assert_eq!(letters.len(), 22);
     let ids: std::collections::HashSet<_> =
         letters.iter().map(|l| l["id"].as_str().unwrap()).collect();
-    assert_eq!(ids.len(), 23);
+    assert_eq!(ids.len(), 22);
 }
 
 #[test]

@@ -770,6 +770,8 @@ extension Cockpit {
     struct BriefDecision: Codable, Hashable, Sendable {
         /// Stable identifier for this record.
         var id: DecisionId
+        /// Inline approval or completion label. An empty label requires opening the question.
+        var approveLabel: String? = nil
         /// Whether this reader may decide. The owner always may. A reader with full topic access may
         /// decide through a decision right assigned to them for this rule, except on a goal change.
         /// When false, show the decision and name who decides, and hide Approve, Decline and Undo.
@@ -1057,6 +1059,7 @@ extension Cockpit {
     struct CommandDecisionChoose: Codable, Hashable, Sendable {
         /// Identifier of the associated decision.
         var decisionId: DecisionId
+        var letterApproval: LetterApproval? = nil
         /// Key of the option chosen, from the decision's `options`.
         var option: String
     }
@@ -2383,6 +2386,7 @@ extension Cockpit {
     struct DecisionView: Codable, Hashable, Sendable {
         /// Stable identifier for this record.
         var id: DecisionId
+        var answers: LetterAnswerContext? = nil
         /// Approve label for this record.
         var approveLabel: String
         /// Literal examples, in filing order, directly after Context. Added in 1.16.0.
@@ -2423,6 +2427,9 @@ extension Cockpit {
         var laterDates: LaterDates? = nil
         /// When this owner's row returns to the active queue.
         var laterUntil: Timestamp? = nil
+        var letter: Letter? = nil
+        var letterDelivery: LetterDelivery? = nil
+        var letterSummary: LetterSummary? = nil
         /// Minutes for this record.
         var minutes: Int64
         /// Older hubs had one queue of decisions.
@@ -2536,6 +2543,8 @@ extension Cockpit {
         case rateLimited
         case unauthorized
         case stepUpRequired
+        case letterSignatureRequired
+        case letterApprovalMismatch
         case unavailable
         case signInNeeded
         /// A value a newer hub sends that this reader does not know.
@@ -2558,6 +2567,8 @@ extension Cockpit {
             case "rateLimited": self = .rateLimited
             case "unauthorized": self = .unauthorized
             case "step_up_required": self = .stepUpRequired
+            case "letter_signature_required": self = .letterSignatureRequired
+            case "letter_approval_mismatch": self = .letterApprovalMismatch
             case "unavailable": self = .unavailable
             case "signInNeeded": self = .signInNeeded
             default: self = .unknown(value)
@@ -2581,6 +2592,8 @@ extension Cockpit {
             case .rateLimited: try container.encode("rateLimited")
             case .unauthorized: try container.encode("unauthorized")
             case .stepUpRequired: try container.encode("step_up_required")
+            case .letterSignatureRequired: try container.encode("letter_signature_required")
+            case .letterApprovalMismatch: try container.encode("letter_approval_mismatch")
             case .unavailable: try container.encode("unavailable")
             case .signInNeeded: try container.encode("signInNeeded")
             case .unknown(let value): try container.encode(value)
@@ -4733,6 +4746,50 @@ extension Cockpit {
         var sidebarWidth: Int64?? = nil
     }
 
+    /// Exact morndo-post v1 approval snapshot. Text is literal, including whitespace.
+    struct Letter: Codable, Hashable, Sendable {
+        var id: String
+        var body: String
+        var purpose: String
+        var receiver_line: String
+        @Present var reply: String?
+        var sender_line: String
+        var subject: String
+        var thread: String
+        var version: UInt32
+    }
+
+    /// A short, unsigned excerpt of the letter being answered.
+    struct LetterAnswerContext: Codable, Hashable, Sendable {
+        var opening: String
+        var subject: String
+    }
+
+    /// The hub binds this proof to the filed letter. Post verifies the signature.
+    struct LetterApproval: Codable, Hashable, Sendable {
+        var expires_at: UInt64
+        var letter: Letter
+        var nonce: String
+        var signature: String
+    }
+
+    /// Mailbox handoff status, independent of the owner answer.
+    struct LetterDelivery: Codable, Hashable, Sendable {
+        /// UTC Unix seconds from the mailbox receipt.
+        @Present var accepted_at: UInt64?
+        /// UTC Unix seconds through which an already mailed letter can still arrive.
+        var deliverable_until: UInt64? = nil
+        @Present var reason: String?
+        var state: String
+    }
+
+    /// Details the hub keeps after removing the body and approval.
+    struct LetterSummary: Codable, Hashable, Sendable {
+        var receiver_line: String
+        var sender_line: String
+        var subject: String
+    }
+
     /// Made item for the cockpit.
     struct MadeItem: Codable, Hashable, Sendable {
         /// Explanation shown alongside the summary.
@@ -5984,6 +6041,8 @@ extension Cockpit {
     struct QueueItem: Codable, Hashable, Sendable {
         /// Stable identifier for this record.
         var id: DecisionId
+        /// Inline approval or completion label. An empty label requires opening the question.
+        var approveLabel: String? = nil
         /// Whether this reader may decide. The owner always may. A reader with full topic access may
         /// decide through a decision right assigned to them for this rule, except on a goal change.
         /// When false, show the decision and name who decides, and hide Approve, Decline and Undo.
@@ -5996,6 +6055,7 @@ extension Cockpit {
         var ifNoAnswer: String? = nil
         /// When this owner's row returns to the active queue.
         var laterUntil: Timestamp? = nil
+        var letterDelivery: LetterDelivery? = nil
         var minutes: Int64? = nil
         /// Older hubs had one queue of decisions.
         var need: DecisionNeed? = nil

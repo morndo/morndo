@@ -1397,6 +1397,13 @@
       "BriefDecision": {
         "description": "Brief decision for the cockpit.",
         "properties": {
+          "approveLabel": {
+            "description": "Inline approval or completion label. An empty label requires opening the question.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "canDecide": {
             "description": "Whether this reader may decide. The owner always may. A reader with full topic access may\ndecide through a decision right assigned to them for this rule, except on a goal change.\nWhen false, show the decision and name who decides, and hide Approve, Decline and Undo.",
             "type": "boolean"
@@ -2211,6 +2218,16 @@
               "decisionId": {
                 "$ref": "#/components/schemas/DecisionId",
                 "description": "Identifier of the associated decision."
+              },
+              "letterApproval": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/LetterApproval"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "option": {
                 "description": "Key of the option chosen, from the decision's `options`.",
@@ -4571,6 +4588,16 @@
       "DecisionView": {
         "description": "The evidence, consequences and next steps for a decision.",
         "properties": {
+          "answers": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LetterAnswerContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "approveLabel": {
             "description": "Approve label for this record.",
             "type": "string"
@@ -4720,6 +4747,36 @@
               }
             ],
             "description": "When this owner's row returns to the active queue."
+          },
+          "letter": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Letter"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "letterDelivery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LetterDelivery"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "letterSummary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LetterSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "minutes": {
             "description": "Minutes for this record.",
@@ -5055,6 +5112,8 @@
           "rateLimited",
           "unauthorized",
           "step_up_required",
+          "letter_signature_required",
+          "letter_approval_mismatch",
           "unavailable",
           "signInNeeded"
         ],
@@ -9158,6 +9217,173 @@
         },
         "type": "object"
       },
+      "Letter": {
+        "additionalProperties": false,
+        "description": "Exact morndo-post v1 approval snapshot. Text is literal, including whitespace.",
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "receiver_line": {
+            "type": "string"
+          },
+          "reply": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sender_line": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "thread": {
+            "type": "string"
+          },
+          "version": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "purpose",
+          "version",
+          "sender_line",
+          "receiver_line",
+          "id",
+          "thread",
+          "subject",
+          "reply",
+          "body"
+        ],
+        "type": "object"
+      },
+      "LetterAnswerContext": {
+        "description": "A short, unsigned excerpt of the letter being answered.",
+        "properties": {
+          "opening": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "subject",
+          "opening"
+        ],
+        "type": "object"
+      },
+      "LetterApproval": {
+        "additionalProperties": false,
+        "description": "The hub binds this proof to the filed letter. Post verifies the signature.",
+        "properties": {
+          "expires_at": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "letter": {
+            "$ref": "#/components/schemas/Letter"
+          },
+          "nonce": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "letter",
+          "nonce",
+          "expires_at",
+          "signature"
+        ],
+        "type": "object"
+      },
+      "LetterDelivery": {
+        "description": "Mailbox handoff status, independent of the owner answer.",
+        "properties": {
+          "accepted_at": {
+            "anyOf": [
+              {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "UTC Unix seconds from the mailbox receipt."
+          },
+          "deliverable_until": {
+            "anyOf": [
+              {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "UTC Unix seconds through which an already mailed letter can still arrive."
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "reason",
+          "accepted_at"
+        ],
+        "type": "object"
+      },
+      "LetterSummary": {
+        "description": "Details the hub keeps after removing the body and approval.",
+        "properties": {
+          "receiver_line": {
+            "type": "string"
+          },
+          "sender_line": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "subject",
+          "sender_line",
+          "receiver_line"
+        ],
+        "type": "object"
+      },
       "MadeItem": {
         "description": "Made item for the cockpit.",
         "properties": {
@@ -11946,6 +12172,13 @@
       "QueueItem": {
         "description": "Queue item for the cockpit.",
         "properties": {
+          "approveLabel": {
+            "description": "Inline approval or completion label. An empty label requires opening the question.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "canDecide": {
             "description": "Whether this reader may decide. The owner always may. A reader with full topic access may\ndecide through a decision right assigned to them for this rule, except on a goal change.\nWhen false, show the decision and name who decides, and hide Approve, Decline and Undo.",
             "type": "boolean"
@@ -11998,6 +12231,16 @@
               }
             ],
             "description": "When this owner's row returns to the active queue."
+          },
+          "letterDelivery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LetterDelivery"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "minutes": {
             "format": "int64",

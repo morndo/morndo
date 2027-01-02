@@ -693,7 +693,7 @@ it("migrates an existing database additively and preserves its data", () => {
     migrate(db, previous);
     db.prepare(`INSERT INTO topics (id, module, kind, name, icon, intro, open, created_at, created_by, created_by_kind)
       VALUES (?, 'dev', 'project', 'Kite Workshop', 'file', '', 1, 0, 'owner', 'person')`).run(TOPIC_ID);
-    expect(migrate(db)).toEqual({ from: 53, to: 54 });
+    expect(migrate(db, MIGRATIONS.filter(m => m.version <= 54))).toEqual({ from: 53, to: 54 });
     expect(db.prepare("SELECT * FROM overview_sheets").all()).toEqual([]);
     expect(db.prepare("SELECT name FROM topics WHERE id = ?").get(TOPIC_ID)).toEqual({ name: "Kite Workshop" });
     expect(migrate(db, previous)).toEqual({ from: 54, to: 54 });

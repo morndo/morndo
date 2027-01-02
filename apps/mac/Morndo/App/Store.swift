@@ -19,6 +19,8 @@ enum StoreKey: String, CaseIterable {
     case briefNotices
     /// Currently open questions already seen, by hub address.
     case questionNotices
+    /// Signed approvals awaiting a delivery state, scoped to the hub and reader.
+    case letterOutbox
 }
 
 extension StoreKey {

@@ -91,6 +91,64 @@ Morndo shows a message and retries a few times within 30 seconds. Open the link 
 another page or module discards a waiting link, as does waiting two minutes. A link into another module checks with
 that module's hub before switching.
 
+## Letter signer
+
+Open Settings → Letters and set up the owner key with Touch ID. Copy the
+Base64 public point for `morndo-post owner KEY` and to share with your
+partner. The pane shows one pair code per partner, computed from both
+full lines and both public keys.
+If a fingerprint change makes the key unusable, Start over forgets it
+after confirmation. Set up a new key and have your partner replace the
+old pin before exchanging any more letters.
+
+The page keeps one `LetterSnapshot(letterJSON:digest:)` from the program's
+`letter` object. Render its `letter` fields literally, including both full
+lines, the references, whitespace and final newline. The optional draft
+digest is lowercase SHA-256 hex of the program's compact JSON array of
+receiver line, subject, reply and body. Pass it whenever supplied. It
+cannot stand in for the full draft.
+
+At approval call `snapshot.sign(with:current:)`. Each invocation of
+`current` must fetch the latest complete snapshot for that same decision
+and revision, throwing on a missing or superseded decision or failed read.
+A change before or during authentication blocks signing. A change during
+the key operation discards the result. Send the encoded `LetterApproval`
+as `letterApproval` on that exact answer. The hub and program must still
+compare with the current draft at release. A remote edit can race the last
+read, and a dishonest hub can return stale data.
+
+### Who can use the owner key on this Mac?
+
+The [Secure Enclave](https://developer.apple.com/documentation/cryptokit/storing-cryptokit-keys-in-the-keychain)
+retains the private key. The data protection keychain holds the wrapped
+representation and the enrollment marker. Both the key and its record
+require an unlocked device and stay on this Mac. The key requires private
+key usage and the [current biometric set](https://developer.apple.com/documentation/security/secaccesscontrolcreateflags/biometrycurrentset).
+Each signature uses a fresh [authentication context](https://developer.apple.com/documentation/localauthentication/lacontext/touchidauthenticationallowablereuseduration)
+with zero reuse. Any enrolled finger can approve.
+
+On each add and read the signer explicitly selects the
+[data protection keychain](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)
+and the [access group](https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps)
+`<App ID prefix>.com.morndo.Morndo` from the signed
+`com.apple.application-identifier` entitlement. A provisioned distribution
+must authorize that exact app ID. macOS checks the caller's signed
+entitlements against its [provisioning profile](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles).
+The current Debug and ad-hoc builds lack that entitlement and refuse
+signing. The current Developer ID release script alone also supplies
+no profile for it. The sign-in store's login-keychain fallback is
+unavailable here.
+
+Another program under the same login, even with the same developer
+certificate, needs membership in that exact group to read the record.
+A replacement signed and provisioned for the same app ID **can** read it.
+So can a different app whose signature claims that group through
+`keychain-access-groups` if its profile allows the claim, including by
+wildcard. Either could request a signature with Touch ID and could show
+different text. Keep this group exclusive to the trusted app and control
+who can provision and sign builds for it. The enclave enforces biometric
+access. The app binds that consent to the displayed letter.
+
 ## Commands and the feed
 
 Each press gets a fresh idempotency key. The Rust core can retry an unanswered press with the same key. Morndo

@@ -31,6 +31,8 @@ final class TopicModel {
 
     /// The Needs you box's approve: the decision the topic's goal waits for.
     func approve(_ decision: Cockpit.DecisionId) async {
+        guard let row = view?.goal?.decision,
+              case .approve(let offered, _) = TopicWords.offer(row), offered == decision else { return }
         await run(.decisionApprove(.init(decisionId: decision)))
     }
 

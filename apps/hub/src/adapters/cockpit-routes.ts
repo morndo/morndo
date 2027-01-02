@@ -147,7 +147,7 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
     }
     const slug = parts[1];
     if (slug === undefined) return send(res, http.headers, 200, http.pages.list(http.now()));
-    const page = PAGE_SLUG.test(slug) ? http.pages.read(slug, http.now()) : null;
+    const page = PAGE_SLUG.test(slug) && (slug !== "letters" || who.person === OWNER_ID) ? http.pages.read(slug, http.now()) : null;
     if (!page) return refuse(res, http.headers, 404, "notFound", "No page with that slug.");
     if ("error" in page) return refuse(res, http.headers, 400, "badRequest", "This page can't be read any more.");
     return write(res, http.headers, 200, page, `/api/cockpit/pages/${slug}`);

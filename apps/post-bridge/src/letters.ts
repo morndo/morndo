@@ -1,3 +1,4 @@
+import { letterLine, letterNote, type LetterDelivery } from "@morndo/domain";
 import { createHash } from "node:crypto";
 import { holdsKeyShape, PAGE_HTML_MAX, redactKeyMaterial, redactText } from "@morndo/protocol";
 import { Failure } from "./commands.ts";
@@ -13,7 +14,9 @@ const states = ["new", "read", "held", "draft", "sent", "discarded"] as const;
 
 type LetterFields = {
   id: string; from: string; to: string; reply_to: string | null; bytes: number; line: string | null;
-  time: number; direction: "incoming" | "outgoing";
+  time: number; accepted_at?: number; receipt_pending?: boolean;
+  send_failure?: "signature_expired" | "approval_refused";
+  direction: "incoming" | "outgoing";
   state: typeof states[number]; digest: string | null;
 };
 export type Letter = LetterFields & ({ about: string; text: string } | { about: null; text: null });
@@ -44,6 +47,9 @@ function validLetter(l: Letter): boolean {
     (l.text === null || Buffer.byteLength(l.text) === l.bytes) && validLine &&
     (l.reply_to === null || validReference(l.reply_to)) &&
     (l.digest === null || validDigest(l.digest)) &&
+    (l.accepted_at == null || Number.isSafeInteger(l.accepted_at) && l.accepted_at > 0) &&
+    (l.receipt_pending === undefined || typeof l.receipt_pending === "boolean") &&
+    (l.send_failure === undefined || l.send_failure === "signature_expired" || l.send_failure === "approval_refused") &&
     Number.isSafeInteger(l.time) && l.time >= 0 && l.time <= 8.64e12 &&
     ["incoming", "outgoing"].includes(l.direction) && states.includes(l.state);
 }
@@ -124,6 +130,7 @@ export function guard(home: string, credentials: { manager: string; outside: str
       if (fields.some(value => Array.from(value).some(hiddenCharacter))) return "display";
       return null;
     },
+    visibleLine: (value: string) => privateHit(value) || redact(value) !== value ? "[redacted]" : value,
     visible: (value: string) => privateHit(value) ? "[redacted]"
       : Array.from(redact(value, true), c => hiddenCharacter(c) ? "\\u{" + c.codePointAt(0)!.toString(16) + "}" : c).join(""),
   };
@@ -166,23 +173,49 @@ export function brief(l: Pick<OpenLetter, "id" | "from" | "to" | "line" | "reply
   };
 }
 
-export function lettersPage(visible: (value: string) => string) {
+export type PinStatus = {
+  correspondents?: Record<string, { line: string; compare_code: string | null; pinned_at?: number | null }>;
+  pin_changes?: { id: number; time: number; name: string; old_code: string | null; new_code: string | null }[];
+};
+const validPairCode = (code: unknown): code is string =>
+  typeof code === "string" && /^(?:[a-f0-9]{4}-){7}[a-f0-9]{4}$/.test(code);
+
+export function lettersPage(visibility: ReturnType<typeof guard>, pins: PinStatus) {
   const entities: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;" };
-  const escape = (value: string) => visible(value).replace(/[&<>]/g, c => entities[c]!);
-  const head = "<!doctype html><meta charset=utf-8><title>Letters</title><h1>Letters</h1>";
+  const escape = (value: string) => visibility.visible(value).replace(/[&<>]/g, c => entities[c]!);
+  const day = (time: unknown) => typeof time === "number" && Number.isSafeInteger(time) && time > 0 && time <= 8.64e12
+    ? new Date(time * 1000).toISOString().slice(0, 10) : "pinning date unavailable";
+  const codeText = (code: unknown) => validPairCode(code) ? code : "none";
+  const correspondents = Object.values(pins.correspondents ?? {}).flatMap(peer => letterLine(peer?.line)
+    ? [`<li>${visibility.visibleLine(peer.line)} · ${codeText(peer.compare_code)} · ${day(peer.pinned_at)}</li>`] : []);
+  const pending = Array.isArray(pins.pin_changes) ? pins.pin_changes : [];
+  const changes = pending.slice(0, 128).flatMap(change =>
+    address(change?.name) && Number.isSafeInteger(change.id)
+      ? [`<li>${day(change.time)} · ${visibility.visibleLine(change.name)} · ${codeText(change.old_code)} → ${codeText(change.new_code)} · notice ${change.id}</li>`] : []);
+  const head = "<!doctype html><meta charset=utf-8><title>Letters</title><h1>Letters</h1>"
+    + (correspondents.length ? "<h2>Correspondents</h2><ul>" + correspondents.join("") + "</ul>" : "")
+    + (changes.length ? "<h2>Pin changes to review</h2><ul>" + changes.join("") + "</ul>" : "")
+    + (pending.length > 128 ? "<p>Use morndo-post status to see every pin change.</p>" : "");
   const rows: { html: string; bytes: number }[] = [];
   const cutoff = Date.now() - 30 * DAY;
   let bytes = Buffer.byteLength(head);
   let count = 0;
   return {
-    add(l: Letter, external: boolean) {
+    add(l: Letter, external: boolean, delivery?: LetterDelivery, keyShaped = false) {
       if (l.time * 1000 <= cutoff) return;
       if (count++ > rows.length) return;
-      const label = external ? (l.state === "held" ? "held without release" : "sent without release") : l.state;
-      const words = l.text === null ? `[Unopened letter, ${l.bytes} bytes]` : escape(l.text);
+      const label = keyShaped ? "Not sent: contains something that looks like a key"
+        : delivery && delivery.state !== "open" ? letterNote(delivery)
+        : l.state === "draft" ? "waits for the signature on the Mac"
+          : external ? (l.state === "held" ? "held without release" : "sent without release") : l.state;
+      const words = l.direction === "outgoing" ? "" :
+        l.text === null ? `[Unopened letter, ${l.bytes} bytes]` : escape(l.text);
       const subject = l.about === null ? "" : `Subject: ${escape(l.about)}\n`;
-      const html = `<article><p>${new Date(l.time * 1000).toISOString()} · ${l.direction} · ${label}</p>`
-        + `<pre>\nFrom: ${escape(l.from)}\nTo: ${escape(l.to)}\n${subject}\n${words}</pre></article>\n`;
+      const correspondent = letterLine(l.line) ? visibility.visibleLine(l.line) : null;
+      const from = l.direction === "incoming" && correspondent ? correspondent : escape(l.from);
+      const to = l.direction === "outgoing" && correspondent ? correspondent : escape(l.to);
+      const html = `<article><p>${new Date((l.accepted_at ?? l.time) * 1000).toISOString()} · ${l.direction} · ${label}</p>`
+        + `<pre>\nFrom: ${from}\nTo: ${to}\n${subject}\n${words}</pre></article>\n`;
       const size = Buffer.byteLength(html);
       if (bytes + size <= PAGE_HTML_MAX) {
         rows.push({ html, bytes: size });

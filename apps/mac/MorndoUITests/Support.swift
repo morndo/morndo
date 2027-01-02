@@ -26,8 +26,9 @@ enum Pool {
 
     /// A fresh stand-in; with `sessions` it is connected to a session daemon whose agent CLI is the scripted one
     /// (scripts/fixtures/fake-claude.mjs), so lanes filed with an engine run in live sessions.
-    static func fresh(_ module: String = "gtm", sessions: Bool = false, auth: Bool = false, manager: String? = nil) async throws -> URL {
+    static func fresh(_ module: String = "gtm", sessions: Bool = false, auth: Bool = false, manager: String? = nil, letters: Bool = false) async throws -> URL {
         var items = [URLQueryItem(name: "module", value: module)]
+        if letters { items.append(URLQueryItem(name: "letters", value: "1")) }
         if sessions { items.append(URLQueryItem(name: "sessions", value: "1")) }
         if auth { items.append(URLQueryItem(name: "auth", value: "1")) }
         // The Manager as a session lane (needs sessions): its first message, which the scripted agent CLI acts on.
@@ -119,14 +120,18 @@ struct Standin {
 
 @MainActor
 func launchApp(gtm: URL, dev: URL? = nil, viewer: String? = nil, open place: String? = nil,
-               environment: [String: String] = [:]) -> XCUIApplication {
+               windowSize: String = "1440x900", environment: [String: String] = [:]) -> XCUIApplication {
     let app = XCUIApplication()
-    var args = ["--hub-url", gtm.absoluteString, "--window-size", "1440x900", "--reset-state", "--defaults-suite", "com.morndo.Morndo.ui-tests"]
+    var args = ["--hub-url", gtm.absoluteString, "--window-size", windowSize, "--reset-state", "--defaults-suite", "com.morndo.Morndo.ui-tests"]
     if let dev { args += ["--hub-url-dev", dev.absoluteString] }
     if let viewer { args += ["--viewer", viewer] }
     if let place { args += ["--open", place] }
     app.launchArguments = args
     app.launchEnvironment.merge(environment) { _, value in value }
+    if ProcessInfo.processInfo.environment["MORNDO_UI_SOFTWARE_KEYS"] == "1",
+       app.launchEnvironment["MORNDO_DEBUG_LETTERS"] == nil {
+        app.launchEnvironment["MORNDO_DEBUG_LETTERS"] = "setup"
+    }
     app.launchInForeground()
     return app
 }

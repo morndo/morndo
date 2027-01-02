@@ -53,7 +53,7 @@ fn killed_while_sending() {
     for first_contact in [true, false] {
         for point in ["sealed", "sent"] {
             let p = if first_contact { pair() } else { contacted() };
-            killed(&p.a.crash(point, &["send", "bob@lab", "one"]));
+            killed(&p.a.crash_release(point, &["send", "bob@lab", "one"]));
             p.a.send("bob@lab", "two");
             let got = p.b.run(&["list"]).ok();
             assert!(!got.err.contains("missing"), "{point}: {}", got.all());
@@ -69,7 +69,7 @@ fn killed_while_sending() {
 #[test]
 fn a_kept_message_also_leaves_with_the_next_list() {
     let p = contacted();
-    killed(&p.a.crash("sealed", &["send", "bob@lab", "one"]));
+    killed(&p.a.crash_release("sealed", &["send", "bob@lab", "one"]));
     p.a.run(&["list"]).ok();
     assert_eq!(drain(&p.b), ["one"]);
 }
@@ -136,6 +136,7 @@ fn killed_while_joining() {
         let (a, b) = (Home::new(), Home::new());
         if point == "keyed" {
             killed(&a.crash(point, &["key", "alice@lab"]));
+            a.run(&["owner", a.owner_key()]).ok();
         } else {
             mail.admin(&["allow", &a.key("alice@lab", false)]).ok();
             killed(&a.crash(point, &["join", "--mailbox", &mail.url]));
@@ -155,9 +156,7 @@ fn many_at_once_from_one_home() {
     let p = contacted();
     let children: Vec<_> = (0..8)
         .map(|i| {
-            p.a.cmd(&["send", "bob@lab", &format!("p{i}")])
-                .spawn()
-                .unwrap()
+            p.a.spawn_release(&["send", "bob@lab", &format!("p{i}")], None)
         })
         .collect();
     for mut c in children {

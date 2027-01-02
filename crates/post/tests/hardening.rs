@@ -32,11 +32,8 @@ fn draft(home: &Home, rest: &[&str]) -> Value {
 }
 
 fn release(home: &Home, d: &Value) -> Ran {
-    home.run(&[
-        "release",
-        d["id"].as_str().unwrap(),
-        d["digest"].as_str().unwrap(),
-    ])
+    let id = d["id"].as_str().unwrap();
+    home.release(id, &home.proof(id))
 }
 
 fn api(url: &str, path: &str, v: Value) -> (u16, Value) {
@@ -49,7 +46,7 @@ fn fetch(mail: &Mailbox, home: &Home) -> Value {
         &mail.url,
         "/fetch",
         json!({
-            "name": home.state()["name"], "token": home.state()["token"], "wait_ms": 0
+            "name": home.state()["name"]["line"], "token": home.state()["token"], "wait_ms": 0
         }),
     )
     .1
@@ -60,6 +57,7 @@ fn draft_outlives_the_letter_it_replies_to() {
     let _test = isolate();
     let p = drafts();
     p.a.clock(NOW);
+    p.b.clock(NOW);
     p.b.send("alice@lab", "original");
     let opened = p.a.json(&["read"]);
     let id = opened["letter"]["id"].as_str().unwrap();
@@ -67,6 +65,7 @@ fn draft_outlives_the_letter_it_replies_to() {
     let d = draft(&p.a, &["--reply", id]);
     p.a.clock(NOW + 31 * DAY);
     release(&p.a, &d).ok();
+    p.b.clock(NOW + 31 * DAY);
     assert_eq!(p.b.json(&["read"])["letter"]["reply_to"], id);
 }
 
@@ -75,6 +74,7 @@ fn recovered_receipt_expires_at_its_original_arrival_deadline() {
     let _test = isolate();
     let p = pair();
     p.b.clock(NOW);
+    p.a.clock(NOW);
     p.a.send("bob@lab", "arrives once");
     assert_eq!(p.b.crash("acknowledged", &["list"]).code, None);
     p.b.clock(NOW + 29 * DAY);
@@ -91,20 +91,30 @@ fn release_reports_its_own_receipt_with_later_letters_waiting() {
     let _test = isolate();
     let p = drafts();
     p.a.clock(NOW);
+    p.b.clock(NOW);
     let clock = p.mail.store.join("clock");
     for i in 0..20 {
-        std::fs::write(&clock, (NOW + i).to_string()).unwrap();
+        std::fs::write(&clock, (NOW - 60 + i).to_string()).unwrap();
         release(&p.a, &draft(&p.a, &[])).ok();
     }
     p.b.run(&["list"]).ok();
+    // Queue near the end of the mailbox's daily window so the original
+    // one-hour approvals are still valid when the first slot opens.
+    let next = NOW + DAY - 60;
+    std::fs::write(&clock, (next - 1800).to_string()).unwrap();
+    p.a.clock(next - 1800);
     let first = draft(&p.a, &[]);
     let second = draft(&p.a, &[]);
-    assert_eq!(release(&p.a, &first).code, Some(77));
-    assert_eq!(release(&p.a, &second).code, Some(77));
-    std::fs::write(clock, (NOW + DAY).to_string()).unwrap();
-    p.a.clock(NOW + DAY);
-    release(&p.a, &first).ok();
-    assert_eq!(release(&p.a, &second).code, Some(77));
+    let first_id = first["id"].as_str().unwrap();
+    let second_id = second["id"].as_str().unwrap();
+    let first_proof = p.a.proof(first_id);
+    let second_proof = p.a.proof(second_id);
+    assert_eq!(p.a.release(first_id, &first_proof).code, Some(77));
+    assert_eq!(p.a.release(second_id, &second_proof).code, Some(77));
+    std::fs::write(clock, next.to_string()).unwrap();
+    p.a.clock(next);
+    p.a.release(first_id, &first_proof).ok();
+    assert_eq!(p.a.release(second_id, &second_proof).code, Some(77));
 }
 
 #[test]
@@ -140,10 +150,12 @@ fn oversized_envelopes_are_refused_at_the_mailbox_and_home() {
             huge(v);
         }
     });
-    assert_eq!(p.a.run(&["send", "bob@lab", "first"]).code, Some(65));
+    assert_eq!(p.a.transmit(&["send", "bob@lab", "first"]).code, Some(65));
+    assert_eq!(p.a.state()["outbox"], json!([]));
+    assert_eq!(p.a.state()["letters"][0]["state"], "discarded");
     p.proxy.honest();
     // Use the ordinary delivery path to check the home-side length guard separately.
-    p.a.run(&["list"]).ok();
+    p.a.send("bob@lab", "Within the mailbox limit");
     p.proxy.on_response(move |path, v| {
         if path == "/fetch"
             && let Some(e) = v["messages"].as_array_mut().unwrap().first_mut()
@@ -304,12 +316,12 @@ fn every_plain_subject_and_text_line_is_marked() {
     let _test = isolate();
     let p = pair();
     let text = "first\n\nid: a separate line\nabout: another line";
-    p.a.run(&["send", "bob@lab", text, "--about", "opening\nsecond"])
+    p.a.transmit(&["send", "bob@lab", text, "--about", "opening second"])
         .ok();
     let id = p.b.run(&["list"]).ok().lines()[0][0].clone();
     let plain = p.b.read();
     assert!(plain.contains("> first\n> \n> id: a separate line\n> about: another line"));
-    assert!(plain.contains("> opening\n> second"));
+    assert!(plain.contains("> opening second"));
     assert_eq!(p.b.json(&["read", &id])["letter"]["text"], text);
 }
 
@@ -405,18 +417,18 @@ fn removing_and_adding_a_line_recovers_from_a_stale_one_time_key() {
 fn full_size_sealed_letters_cross_a_page_at_one_megabit_per_second() {
     let _test = isolate();
     let p = pair();
-    let text = "\u{1}".repeat(8192);
-    let subject = "\u{2}".repeat(200);
-    for _ in 0..6 {
-        p.a.run(&["send", "bob@lab", &text, "--about", &subject])
+    let text = "\\".repeat(8192);
+    let subject = "\"".repeat(200);
+    for _ in 0..9 {
+        p.a.transmit(&["send", "bob@lab", &text, "--about", &subject])
             .ok();
     }
     let page = fetch(&p.mail, &p.b);
     let bytes = serde_json::to_vec(&page).unwrap().len();
-    assert!(bytes > 320_000 && bytes <= 384 * 1024 + 1024, "{bytes}");
+    assert!(bytes > 180_000 && bytes <= 384 * 1024 + 1024, "{bytes}");
     assert_eq!(page["more"], true);
     p.proxy.tap.lock().unwrap().fetch_bytes_per_second = Some(125_000);
-    assert_eq!(p.b.json(&["list"])["letters"].as_array().unwrap().len(), 6);
+    assert_eq!(p.b.json(&["list"])["letters"].as_array().unwrap().len(), 9);
 }
 
 #[test]
@@ -424,6 +436,7 @@ fn the_held_quota_discards_overflow_from_one_sender() {
     let _test = isolate();
     let p = pair();
     p.b.clock(NOW);
+    p.a.clock(NOW);
     for day in 0..3 {
         std::fs::write(p.mail.store.join("clock"), (NOW + day * DAY).to_string()).unwrap();
         for _ in 0..20 {
@@ -463,6 +476,7 @@ fn a_reply_queued_before_fifteen_minutes_still_opens() {
     let _test = isolate();
     let p = pair();
     p.a.clock(NOW);
+    p.b.clock(NOW);
     p.a.send("bob@lab", "first letter");
     assert!(p.b.read().contains("first letter"));
     p.b.send("alice@lab", "queued reply");
@@ -488,6 +502,7 @@ fn three_unanswered_sends_need_only_one_claim() {
     });
     for minute in [0, 15, 30] {
         p.a.clock(NOW + minute * 60);
+        p.b.clock(NOW + minute * 60);
         p.a.send("bob@lab", "unanswered");
         assert!(p.b.read().contains("unanswered"));
     }
@@ -741,7 +756,7 @@ fn a_full_pair_keeps_other_letters_moving() {
         p.a.send("bob@lab", "waiting for reed");
     }
     assert_eq!(
-        p.a.run(&["send", "bob@lab", "still waiting"]).code,
+        p.a.transmit(&["send", "bob@lab", "still waiting"]).code,
         Some(77)
     );
     let before = p.proxy.bytes().len();
@@ -750,8 +765,15 @@ fn a_full_pair_keeps_other_letters_moving() {
 
     std::fs::write(&clock, (NOW + DAY).to_string()).unwrap();
     p.a.clock(NOW + DAY);
+    c.clock(NOW + DAY);
     p.a.send("sedge@lab", "another route");
-    assert_eq!(p.a.state()["outbox"].as_array().unwrap().len(), 1);
+    let state = p.a.state();
+    assert_eq!(state["outbox"], json!([]));
+    assert!(state["letters"].as_array().unwrap().iter().any(|letter| {
+        letter["text"] == "still waiting"
+            && letter["state"] == "discarded"
+            && letter["send_failure"] == "signature_expired"
+    }));
     assert_eq!(c.json(&["read"])["letter"]["text"], "another route");
 }
 
@@ -766,7 +788,7 @@ fn a_full_pair_does_not_spend_writes_and_receipts_can_drain_it() {
     }
     let next = NOW + DAY;
     std::fs::write(&clock, next.to_string()).unwrap();
-    assert_eq!(p.a.run(&["send", "bob@lab", "waiting"]).code, Some(75));
+    assert_eq!(p.a.transmit(&["send", "bob@lab", "waiting"]).code, Some(75));
     std::fs::write(&clock, (next + 1).to_string()).unwrap();
     let before = p.proxy.bytes().len();
     p.a.run(&["list"]).ok();
@@ -787,11 +809,11 @@ fn a_full_pair_does_not_spend_writes_and_receipts_can_drain_it() {
 }
 
 #[test]
-fn missed_letter_notice_survives_a_full_notice_quota() {
+fn later_letters_arrive_after_a_full_refusal_quota_without_inferred_gaps() {
     let _test = isolate();
     let p = pair();
     for _ in 0..16 {
-        p.a.send("bob@lab", "one missing letter");
+        p.a.send("bob@lab", "sample to refuse");
     }
     p.proxy.on_response(|path, value| {
         if path == "/fetch" {
@@ -806,11 +828,7 @@ fn missed_letter_notice_survives_a_full_notice_quota() {
     p.a.send("bob@lab", "the next good letter");
     let shown = p.b.json(&["read"]);
     assert_eq!(shown["letter"]["text"], "the next good letter");
-    assert!(shown["notices"].as_array().unwrap().iter().any(|note| {
-        note.as_str()
-            .unwrap()
-            .contains("16 letter(s) from alice@lab are missing")
-    }));
+    assert_eq!(shown["notices"], json!([]));
 }
 
 #[test]
@@ -853,17 +871,25 @@ fn an_idle_connection_closes_without_delaying_an_admitted_home() {
 }
 
 #[test]
-fn empty_inbox_passes_keep_the_same_state_file() {
+fn empty_inbox_passes_only_save_when_the_clock_advances() {
     use std::os::unix::fs::MetadataExt;
     let _test = isolate();
     let p = pair();
     let path = p.b.0.join("state.json");
-    let original = std::fs::File::open(&path).unwrap();
-    let inode = original.metadata().unwrap().ino();
     for second in 0..3 {
         p.b.clock(NOW + second);
+        let original = std::fs::File::open(&path).unwrap();
         p.b.run(&["list"]).ok();
-        assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
+        assert_ne!(
+            std::fs::metadata(&path).unwrap().ino(),
+            original.metadata().unwrap().ino()
+        );
+        let advanced = std::fs::File::open(&path).unwrap();
+        p.b.run(&["list"]).ok();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().ino(),
+            advanced.metadata().unwrap().ino()
+        );
     }
 }
 
@@ -872,6 +898,7 @@ fn further_first_messages_do_not_confirm_a_reply() {
     let _test = isolate();
     let p = pair();
     p.a.clock(NOW);
+    p.b.clock(NOW);
     p.b.send("alice@lab", "first letter");
     assert_eq!(p.a.json(&["read"])["letter"]["text"], "first letter");
     p.a.send("bob@lab", "first reply");

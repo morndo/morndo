@@ -228,12 +228,12 @@ private struct DecideItem: View {
             }
         default:
             HStack(spacing: 8) {
-                if item.state == .approved {
+                if item.letterDelivery?.state == "sent" || (item.letterDelivery == nil && item.state == .approved) {
                     IconView(name: "check", size: 16).foregroundStyle(Palette.ok)
                 } else {
                     Dot(color: Palette.muted)
                 }
-                Text(card.map { $0.doneNote.isEmpty ? stateWord : $0.doneNote } ?? stateWord)
+                Text(item.letterDelivery == nil ? (card.map { $0.doneNote.isEmpty ? stateWord : $0.doneNote } ?? stateWord) : stateWord)
                     .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
             }
             .accessibilityElement(children: .combine)
@@ -242,7 +242,8 @@ private struct DecideItem: View {
     }
 
     private var stateWord: String {
-        switch item.state {
+        if let status = LetterDeliveryWords.title(item.letterDelivery, state: .open) { return status }
+        return switch item.state {
         case .open: "Open"
         case .answered: "Answered"
         case .approved: "Approved"
@@ -374,7 +375,9 @@ struct DecisionPage: View {
 
     var body: some View {
         Group {
-            if let view = decision.view {
+            if decision.isLetter {
+                LetterPage(model: model, decision: decision, review: decision.letterReview)
+            } else if let view = decision.view {
                 content(view)
             } else if let failure = decision.failure {
                 VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
@@ -1095,7 +1098,9 @@ struct DecisionBar: View {
     @ViewBuilder private func bar(_ view: Cockpit.DecisionView) -> some View {
         let words = note(view)
         Group {
-            if let target = decision.openLaneTarget {
+            if decision.isLetter {
+                LetterActions(model: model, decision: decision, view: view)
+            } else if let target = decision.openLaneTarget {
                 HStack(spacing: 16) {
                     sentence(words).frame(maxWidth: .infinity, alignment: .leading)
                     FlowLayout(spacing: 8, wrapLabels: true, alignTrailing: true) {

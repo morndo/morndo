@@ -3,10 +3,13 @@
 // service sights (`tracking: "hub"`, or the list item a `ref` names). The audit records the id, version, asker and
 // token, never the text. A refusal is a log line of its codes, not an audit row.
 import {
-  HUB_TTL_MS, KEEP_SETTLED_MS, OWNER_ID,
+  HUB_TTL_MS, KEEP_SETTLED_MS, OWNER_ID, LETTER_RECEIPT_GRACE_SECONDS, LETTER_TOPIC, isLetter, sameLetter, letterHasRedactedField, letterQuestion, letterBrief, letterCanStillArrive,
+  type Letter, type LetterApproval, type LetterDelivery, type LetterAnswerContext, type LetterSummary,
   BRIEF_REF, briefAcceptsChoice, briefPictures, briefQuestionScore, decidedChoice, isTaskBrief, zonedClock,
   type Asker, type BoardActor, type BriefProblem, type FiledBrief,
 } from "@morndo/domain";
+import { createHash } from "node:crypto";
+import { redactKeyMaterial, redactText } from "@morndo/protocol";
 import { lintRequestForFiling, parseBriefMarkdown } from "../adapters/brief-template.ts";
 import { preparePictures } from "../adapters/brief-pictures.ts";
 import { log } from "../adapters/log.ts";
@@ -16,11 +19,22 @@ import type { EscalationService } from "./escalation-service.ts";
 import { hubTimeZone } from "./time-zone.ts";
 
 export type Filing = ({ kind: "markdown"; text: string } | { kind: "json"; value: unknown }) & { pictures?: unknown };
+const signedBrief = (brief: FiledBrief) => !isTaskBrief(brief) && Boolean(brief.letter || brief.letterSummary);
+const visibleBrief = (brief: FiledBrief): FiledBrief =>
+  !isTaskBrief(brief) && (brief.letter || brief.letterSummary) ? letterBrief(brief) : brief;
+function replyContext(input: unknown): LetterAnswerContext | null {
+  if (!input || typeof input !== "object") return null;
+  const { subject, opening } = input as Record<string, unknown>;
+  if (typeof subject !== "string" || typeof opening !== "string") return null;
+  const clean = (text: string) => Array.from(redactText(text, "")
+    .replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\u2800\u{1d159}]/gu, " ")).slice(0, 200).join("");
+  return { subject: clean(subject), opening: clean(opening) };
+}
 const MAX_OPEN = 20;
 const WHY_CAP = 300;
 const EARLIER_ANSWER_MS = 180 * 86_400_000;
 const DAY = 86_400_000;
-const LETTER_TOPIC = /^Letter 1-(?:[\da-f]{16}|[\da-f]{48})$/i;
+
 const SAME_QUESTION = 0.6;
 // C0 controls and DEL, except tab and newline. Checked by code point so the pattern is not a control-character regex.
 const hasControl = (text: string) => {
@@ -41,7 +55,8 @@ export type BriefSighting = {
   at: number;
   asker: Asker;
   draftedBy: string | null;
-  closed: { state: "withdrawn" | "settled"; resolution: string | null; at: number } | null;
+  letterDelivery?: LetterDelivery;
+  closed: { state: "withdrawn" | "settled" | "expired"; resolution: string | null; at: number } | null;
 };
 
 type Filer = { kind: "manager" | "worker"; name: string; token: string };
@@ -66,8 +81,12 @@ export type BriefSummary = {
   resolution: string | null;
 };
 export type BriefDetail = Omit<BriefSummary, "answer"> & {
-  answer: (NonNullable<BriefAnswer> & { version?: number; byOwner: boolean }) | null;
+  answer: (NonNullable<BriefAnswer> & { version?: number; byOwner: boolean; letterApproval?: LetterApproval }) | null;
   brief: FiledBrief;
+  letter?: Letter;
+  letterSummary?: LetterSummary;
+  answers?: LetterAnswerContext | null;
+  letterDelivery?: LetterDelivery;
   picturesRemoved?: true;
 };
 
@@ -114,8 +133,27 @@ export class BriefService {
     const now = this.#now();
     const out: BriefSighting[] = [];
     for (const row of this.#store.currentBriefs()) {
-      if (row.state === "open" && row.ref === null && now >= row.brief.due + HUB_TTL_MS) {
-        this.#store.setBriefState(row.id, row.version, "expired", null, row.brief.due + HUB_TTL_MS);
+      const letter = signedBrief(row.brief);
+      if (row.state === "open" && row.ref === null && now >= row.brief.due + HUB_TTL_MS &&
+          (!letter || !this.#store.decision(row.id))) {
+        row.state = "expired";
+        row.closedAt = row.brief.due + HUB_TTL_MS;
+        this.#store.setBriefState(row.id, row.version, row.state, null, row.closedAt);
+      }
+      if (letter) {
+        let delivery = this.#letterDelivery(row)!;
+        if (delivery.state === "on_its_way" && delivery.deliverable_until === null) {
+          delivery = { state: "not_sent", reason: "signature_expired", accepted_at: null, deliverable_until: null };
+          this.#store.transaction(() => {
+            this.#store.retireLetterContents(row, delivery);
+            this.#store.setBriefState(row.id, row.version, "settled", null, now);
+          });
+          row.state = "settled";
+          row.closedAt = now;
+        } else if ((delivery.state === "sent" || delivery.state === "not_sent") && delivery.deliverable_until === null) {
+          this.#store.retireLetterContents(row, delivery);
+        }
+        if (row.state === "open" || row.closedAt !== null && now - row.closedAt <= 30 * DAY) out.push(this.#sight(row));
         continue;
       }
       // A draft the manager never forwarded was never an ask: not on the board, and not a settlement of a list item.
@@ -125,6 +163,7 @@ export class BriefService {
       if ((row.state === "withdrawn" || row.state === "settled") && row.closedAt !== null && now - row.closedAt > KEEP_SETTLED_MS) continue;
       out.push(this.#sight(row));
     }
+    this.#store.checkpointRetiredLetters();
     return out;
   }
 
@@ -132,15 +171,16 @@ export class BriefService {
     const asker: Asker = row.askerKind === "manager"
       ? { kind: "manager", name: "Manager", workerId: this.#managerWorkerId() }
       : { kind: "worker", name: row.askerName, workerId: null };
-    const closed = row.state === "withdrawn" || row.state === "settled"
+    const closed = row.state === "withdrawn" || row.state === "settled" || row.state === "expired"
       ? { state: row.state, resolution: row.resolution, at: row.closedAt ?? row.filedAt }
       : null;
     // A restatement files a new version with its own opening time.
     const forwarded = this.#forwarded.get(row.id);
     const at = forwarded?.version === row.version ? forwarded.at : row.filedAt;
     return {
-      id: row.id, ref: row.ref, brief: row.brief, version: row.version, at, asker,
+      id: row.id, ref: row.ref, brief: visibleBrief(row.brief), version: row.version, at, asker,
       draftedBy: row.draftedBy, closed,
+      ...(this.#letterDelivery(row) ? { letterDelivery: this.#letterDelivery(row)! } : {}),
     };
   }
 
@@ -149,6 +189,31 @@ export class BriefService {
     if (!who) return { ok: false, problem: "not_allowed" };
     const { draft, problems } = body.kind === "markdown" ? parseBriefMarkdown(body.text, hubTimeZone(this.#store).zone) : { draft: body.value, problems: [] as BriefProblem[] };
     const topic = (draft as { topic?: unknown } | null)?.topic;
+    if (draft && typeof draft === "object" && Object.hasOwn(draft, "letter")) {
+      if (!this.#isLetterBridge(who)) return { ok: false, problem: "not_allowed" };
+      const letter = (draft as { letter: unknown }).letter;
+      if (!isLetter(letter) || typeof topic !== "string" || !LETTER_TOPIC.test(topic) ||
+          (draft as { ref?: unknown }).ref != null || (draft as { kind?: unknown }).kind === "task") {
+        return { ok: "refused", problems: [{ level: "error", code: "bad_letter", where: "letter", text: "File a v1 letter snapshot as its own bridge decision." }] };
+      }
+      if (letterHasRedactedField(letter, redactKeyMaterial)) {
+        return { ok: "refused", problems: [{ level: "error", code: "letter_redacted", where: "letter", text: "The letter contains something that looks like a key." }] };
+      }
+      const reference = letter.sender_line.split("#")[0] + "/" + letter.id;
+      const expectedTopic = "Letter 1-" + createHash("sha256").update(reference).digest("hex").slice(0, 48);
+      if (topic !== expectedTopic) return { ok: false, problem: "not_allowed" };
+      return this.#store.transaction(() => {
+        const first = this.#store.firstSignedLetterBrief(topic, who.token);
+        if (!dry && first) {
+          if (isTaskBrief(first.brief) || !first.brief.letter || !sameLetter(first.brief.letter, letter)) {
+            return { ok: "refused" as const, problems: [{ level: "error" as const, code: "letter_changed", where: "letter", text: "A changed letter needs a new draft and decision." }] };
+          }
+          return { ok: "filed" as const, id: first.id, version: 1, warnings: [] };
+        }
+        const answers = letter.reply === null ? null : replyContext((draft as { answers?: unknown }).answers);
+        return this.#accept({ ...letterQuestion(topic, this.#now() + DAY), letter, answers }, [], undefined, who, dry, null);
+      }, "immediate");
+    }
     if (dry || who.kind !== "manager" || typeof topic !== "string" || !LETTER_TOPIC.test(topic)) {
       return this.#accept(draft, problems, body.pictures, who, dry, null, again);
     }
@@ -163,16 +228,22 @@ export class BriefService {
 
   firstLetterFiling(actor: BoardActor, topic: string): { id: string; due: number } | null {
     const who = filer(actor);
-    return who?.kind === "manager" && LETTER_TOPIC.test(topic)
-      ? this.#store.firstLetterBrief(topic, who.name, this.#now() - 30 * DAY) : null;
+    if (who?.kind !== "manager" || !LETTER_TOPIC.test(topic)) return null;
+    if (!this.#isLetterBridge(who)) return this.#store.firstLetterBrief(topic, who.name, this.#now() - 30 * DAY);
+    const row = this.#store.firstSignedLetterBrief(topic, who.token);
+    return row && { id: row.id, due: row.brief.due };
   }
 
-  restate(id: string, body: Filing, actor: BoardActor, dry: boolean): FileResult | { ok: false; problem: "unknown" | "not_allowed" | "not_open" } {
+  restate(id: string, body: Filing, actor: BoardActor, dry: boolean): FileResult | { ok: false; problem: "unknown" | "not_allowed" | "not_open" | "letter_immutable" } {
     const who = filer(actor);
     if (!who) return { ok: false, problem: "not_allowed" };
     const row = this.#store.brief(id);
     if (!row || !this.#canSee(row, who)) return { ok: false, problem: "unknown" };
     if (!this.#isAsker(row, who)) return { ok: false, problem: "not_allowed" };
+    if (signedBrief(row.brief) ||
+        (body.kind === "json" && body.value !== null && typeof body.value === "object" && Object.hasOwn(body.value, "letter"))) {
+      return { ok: false, problem: "letter_immutable" };
+    }
     if (row.state !== "open" && row.state !== "draft") return { ok: false, problem: "not_open" };
     const { draft, problems } = body.kind === "markdown" ? parseBriefMarkdown(body.text, hubTimeZone(this.#store).zone) : { draft: body.value, problems: [] as BriefProblem[] };
     return this.#accept(draft, problems, body.pictures, who, dry, row);
@@ -186,7 +257,7 @@ export class BriefService {
       log.info(`brief refused (${errors.length}): ${[...new Set(errors.map(p => p.code))].join(", ")}`);
       return { ok: "refused", problems: errors };
     }
-    if (!previous) {
+    if (!previous && (isTaskBrief(lint.brief) || !lint.brief.letter)) {
       const earlier = this.#earlierRefusal(lint.brief, who, again);
       if (earlier) return earlier;
     }
@@ -267,14 +338,78 @@ export class BriefService {
     const board = this.#escalations.board();
     const summary = this.#summary(row, board);
     const visible = board.items.find(item => item.id === row.id)?.decision;
-    const saved = visible ?? (row.state === "settled" ? this.#store.decision(row.id) : null);
+    const letter = !isTaskBrief(row.brief) ? row.brief.letter : undefined;
+    const letterSummary = !isTaskBrief(row.brief) ? row.brief.letterSummary : undefined;
+    const saved = letter || letterSummary ? this.#store.decision(row.id)
+      : visible ?? (row.state === "settled" ? this.#store.decision(row.id) : null);
     const endpoint = saved?.endpointId ? this.#store.endpoint(saved.endpointId) : null;
     // Transcript choices have no authenticated endpoint. Legacy owner devices have no person id.
     const byOwner = saved?.via === "here" && endpoint !== null && (endpoint.personId ?? OWNER_ID) === OWNER_ID;
-    const answer = saved?.briefVersion === row.version ? { ...saved.choice, version: row.version, byOwner }
+    const answer = saved?.briefVersion === row.version ? { ...saved.choice, version: row.version, byOwner,
+        ...(letter && row.tokenId === who.token && this.#isLetterBridge(who) && saved.letterApproval ? { letterApproval: saved.letterApproval } : {}) }
       : summary.answer && { ...summary.answer, byOwner: false };
-    return { ok: true, request: { ...summary, answer, brief: row.brief,
+    return { ok: true, request: { ...summary, answer, brief: visibleBrief(row.brief),
+      ...(letter ? { letter, answers: !isTaskBrief(row.brief) ? row.brief.answers ?? null : null } : {}),
+      ...(letterSummary ? { letterSummary, answers: null } : {}),
+      ...(letter || letterSummary ? { letterDelivery: this.#letterDelivery(row)! } : {}),
       ...(removed ? { picturesRemoved: true as const } : {}) } };
+  }
+
+  #isLetterBridge(who: Filer) {
+    return who.kind === "manager" && this.#store.agentToken(who.token)?.scopes.includes("post-bridge") === true;
+  }
+
+  #letterDelivery(row: BriefRecord): LetterDelivery | undefined {
+    if (!signedBrief(row.brief)) return undefined;
+    if (row.letterDelivery) {
+      const delivery = row.letterDelivery;
+      const expiry = delivery.deliverable_until === undefined && delivery.state === "on_its_way"
+        ? this.#store.decision(row.id)?.letterApproval?.expires_at : undefined;
+      const until = expiry === undefined ? delivery.deliverable_until : expiry + LETTER_RECEIPT_GRACE_SECONDS;
+      return { ...delivery, deliverable_until: letterCanStillArrive(until, this.#now()) ? until : null };
+    }
+    if (row.state === "expired") return { state: "not_sent", reason: "unanswered", accepted_at: null, deliverable_until: null };
+    if (row.state === "withdrawn") return { state: "not_sent", reason: "declined", accepted_at: null, deliverable_until: null };
+    return { state: "open", reason: null, accepted_at: null, deliverable_until: null };
+  }
+
+  reportLetter(actor: BoardActor, id: string, value: Record<string, unknown>) {
+    const who = filer(actor);
+    if (!who || !this.#isLetterBridge(who)) return { ok: false as const, problem: "not_allowed" };
+    const result = this.#store.transaction(() => {
+      const row = this.#store.brief(id);
+      if (!row || !signedBrief(row.brief)) return { ok: false as const, problem: "unknown" };
+      if (row.tokenId !== who.token) return { ok: false as const, problem: "not_allowed" };
+      if (row.version !== value.version) return { ok: false as const, problem: "not_open" };
+      const { state, reason, accepted_at } = value;
+      const waiting = state === "on_its_way" && (reason === "stopped" || reason === "mailbox_unreachable" || reason === "mailbox_busy" || reason === "mailbox_receipt_pending");
+      const failed = state === "not_sent" && (reason === "draft_changed" || reason === "signature_expired" ||
+        reason === "wrong_owner" || reason === "approval_refused");
+      const sent = state === "sent" && reason === null && typeof accepted_at === "number" &&
+        Number.isSafeInteger(accepted_at) && accepted_at > 0;
+      if ((!waiting && !failed && !sent) || (!sent && accepted_at !== null)) return { ok: false as const, problem: "bad_text" };
+      const previous = this.#letterDelivery(row)!;
+      const delivery = { state, reason, accepted_at, deliverable_until: sent ? null : previous.deliverable_until ?? null } as LetterDelivery;
+      if (previous.state === "sent" || (previous.state === "not_sent" && !sent)) {
+        return previous.state === state && previous.reason === reason && previous.accepted_at === accepted_at
+          ? { ok: true as const } : { ok: false as const, problem: "not_open" };
+      }
+      if (sent) {
+        const answer = this.#store.decision(row.id);
+        if (!(answer?.letterApproval || answer?.letterApprovalRetired) || answer.briefVersion !== row.version) return { ok: false as const, problem: "not_open" };
+      }
+      if (waiting && previous.state !== "on_its_way") return { ok: false as const, problem: "not_open" };
+      if (previous.state === "open" && (!failed || reason !== "draft_changed")) return { ok: false as const, problem: "not_open" };
+      if (!waiting && !isTaskBrief(row.brief) && row.brief.letter) {
+        this.#store.retireLetterContents(row, delivery);
+      } else {
+        this.#store.setLetterDelivery(row.id, row.version, delivery);
+      }
+      if (!waiting) this.#store.setBriefState(row.id, row.version, "settled", null, this.#now());
+      return { ok: true as const };
+    }, "immediate");
+    if (result.ok) this.#refresh();
+    return result;
   }
 
   withdraw(actor: BoardActor, id: string, why: string): BriefAction {
@@ -339,6 +474,11 @@ export class BriefService {
     const row = this.#store.brief(id);
     if (!row || !this.#canSee(row, who)) return { ok: false, problem: "unknown" };
     if (!this.#isAsker(row, who)) return { ok: false, problem: "not_allowed" };
+    if (signedBrief(row.brief)) {
+      why = null;
+      if (row.tokenId !== who.token) return { ok: false, problem: "not_allowed" };
+      if (openOnly || this.#letterDelivery(row)?.state !== "open") return { ok: false, problem: "not_open" };
+    }
     if (openOnly && row.state !== "open") return { ok: false, problem: "not_open" };
     if (!openOnly && row.state !== "open" && row.state !== "draft") return { ok: false, problem: "not_open" };
     const now = this.#now();
@@ -418,10 +558,12 @@ export class BriefService {
     return row.askerKind === who.kind && row.askerName === who.name;
   }
   #canSee(row: BriefRecord, who: Filer): boolean {
+    if (signedBrief(row.brief)) return row.tokenId === who.token && this.#isLetterBridge(who);
     if (who.kind === "manager") return true;
     return row.filedByKind === "worker" && row.filedByName === who.name;
   }
   #listed(row: BriefRecord, who: Filer, drafts: boolean): boolean {
+    if (signedBrief(row.brief)) return this.#canSee(row, who);
     if (who.kind === "worker") return row.filedByKind === "worker" && row.filedByName === who.name;
     if (row.state === "draft") return drafts;
     return row.askerKind === "manager" && row.askerName === who.name;

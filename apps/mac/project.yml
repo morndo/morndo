@@ -109,6 +109,24 @@ targets:
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/Morndo.app/Contents/MacOS/Morndo
         BUNDLE_LOADER: $(TEST_HOST)
         ENABLE_HARDENED_RUNTIME: NO
+  # Run the signer in isolation, without starting an app or loading sign-in state.
+  LetterSignerTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Morndo/LetterSigner
+      - path: LetterSignerTests
+      - path: ../../crates/post/tests
+        includes:
+          - refused-characters.json
+          - pair-code-v1.json
+        buildPhase: resources
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) LETTER_SIGNER_TESTS
+        PRODUCT_BUNDLE_IDENTIFIER: com.morndo.LetterSignerTests
+        GENERATE_INFOPLIST_FILE: YES
+        ENABLE_HARDENED_RUNTIME: NO
   MorndoUITests:
     type: bundle.ui-testing
     platform: macOS
@@ -134,6 +152,7 @@ schemes:
     test:
       targets:
         - MorndoTests
+        - LetterSignerTests
         - MorndoUITests
     run:
       config: Debug

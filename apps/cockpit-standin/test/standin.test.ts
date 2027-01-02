@@ -2,12 +2,13 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { WebSocket as NodeSocket } from "ws";
 import { validate, type DecisionView } from "@morndo/cockpit-api";
+import { start } from "../src/main.ts";
 import { World } from "../src/world.ts";
 
 const BASE = "/api/cockpit";
 
-async function boot(module: "gtm" | "dev"): Promise<{ url: string; stop: () => Promise<void> }> {
-  const child: ChildProcess = spawn(process.execPath, ["apps/cockpit-standin/src/main.ts", "--module", module, "--port", "0"], {
+async function boot(module: "gtm" | "dev", ...flags: string[]): Promise<{ url: string; stop: () => Promise<void> }> {
+  const child: ChildProcess = spawn(process.execPath, ["apps/cockpit-standin/src/main.ts", "--module", module, "--port", "0", ...flags], {
     stdio: ["ignore", "pipe", "pipe"],
   });
   let out = "";
@@ -74,6 +75,77 @@ async function act(url: string, command: unknown): Promise<{ status: number; bod
 }
 
 describe("cockpit stand-in", () => {
+  it("serves letter cards in every delivery state and refuses a plain send tap", async () => {
+    const { url, stop } = await boot("dev", "--letters");
+    try {
+      for (const [suffix, doneNote] of Object.entries({
+        open: "", "on-its-way": "On its way", sent: "Letter sent",
+        "draft-changed": "Not sent: draft changed", "signature-expired": "Not sent: signature expired",
+        stopped: "Not sent: letters stopped", "mailbox-unreachable": "Not sent: mailbox not reachable (still trying)",
+        unanswered: "Not sent: nobody answered in time",
+      })) {
+        const card = await get(url, "/decisions/sample-letter-" + suffix);
+        expect(card.status).toBe(200);
+        const waiting = suffix === "stopped" || suffix === "mailbox-unreachable";
+        if (waiting) {
+          expect(card.body).toMatchObject({ letterDelivery: { deliverable_until: expect.any(Number) } });
+          const cutoff = (card.body.letterDelivery as { deliverable_until: number }).deliverable_until;
+          expect(card.body.doneNote).toBe(doneNote + " · Can still be delivered until " + new Date(cutoff * 1000).toISOString());
+        } else {
+          expect(card.body.doneNote).toBe(doneNote);
+        }
+        if (waiting || suffix === "open" || suffix === "on-its-way") {
+          expect(card.body).toMatchObject({
+            letter: { subject: "Seed trays", reply: "reed@cove/aaaaaaaaaaaaaaaa" },
+            answers: { subject: "Collecting the trays", opening: "When will the trays be ready?" },
+          });
+        } else {
+          expect(card.body).toMatchObject({ letterSummary: { subject: "Seed trays" }, letterDelivery: { deliverable_until: null } });
+          expect(card.body).not.toHaveProperty("letter");
+        }
+        if (suffix === "sent") expect(card.body).toMatchObject({ letterDelivery: { accepted_at: expect.any(Number) } });
+      }
+      const long = await get(url, "/decisions/sample-letter-long");
+      expect(long.body).toMatchObject({ letter: { reply: null, thread: expect.any(String) } });
+      expect((long.body.letter as { thread: string; id: string }).thread)
+        .toBe((long.body.letter as { id: string }).id);
+      const failed = await get(url, "/decisions/sample-letter-still-deliverable");
+      expect(failed.body).toMatchObject({
+        letterSummary: { subject: "Seed trays" },
+        answers: null,
+        letterDelivery: { state: "not_sent", reason: "draft_changed", deliverable_until: expect.any(Number) },
+      });
+      expect(failed.body).not.toHaveProperty("letter");
+      const decisionId = "sample-letter-open";
+      const unsigned = await act(url, { type: "decision.choose", decisionId, option: "A" });
+      expect(unsigned.body).toMatchObject({ code: "letter_signature_required", detail: "This letter needs the next version of Morndo for Mac. Nothing was sent." });
+      expect((await act(url, { type: "decision.choose", decisionId, option: "B" })).status).toBe(200);
+      expect((await get(url, "/decisions/" + decisionId)).body).toMatchObject({ doneNote: "Not sent: owner chose not to send" });
+    } finally { await stop(); }
+  });
+
+  it("retires the sample delivery windows when a letter can no longer arrive", async () => {
+    let now = Date.parse("2026-11-16T08:45:00+01:00");
+    const server = await start("dev", 0, () => new Date(now).toISOString(), undefined, { seedLetters: true });
+    const url = "http://127.0.0.1:" + server.port;
+    try {
+      const stopped = "/decisions/sample-letter-stopped";
+      const changed = "/decisions/sample-letter-still-deliverable";
+      const opened = await get(url, stopped);
+      const cutoff = (opened.body.letterDelivery as { deliverable_until: number }).deliverable_until;
+      now = (cutoff + 1) * 1000;
+      const expired = await get(url, stopped);
+      expect(expired.body).toMatchObject({
+        letterSummary: { subject: "Seed trays" }, answers: null,
+        letterDelivery: { state: "not_sent", reason: "signature_expired", deliverable_until: null },
+      });
+      expect(expired.body).not.toHaveProperty("letter");
+      expect((await get(url, changed)).body).toMatchObject({
+        letterDelivery: { state: "not_sent", reason: "draft_changed", deliverable_until: null },
+      });
+    } finally { await server.close(); }
+  });
+
   it("serves the go-to-market mock and keeps one decision consistent", async () => {
     const { url, stop } = await boot("gtm");
     try {

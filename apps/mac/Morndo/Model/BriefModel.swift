@@ -29,9 +29,11 @@ final class BriefModel {
             let loaded = try await hub.read(Cockpit.BriefView.self, "/brief")
             let receivedAt = Date()
             onReadDecisions(loaded.decisions)
+            #if !os(macOS)
             details = await DecisionModel.readDetails(
                 for: loaded.decisions.filter { $0.state == .open && $0.canDecide && $0.rule == nil }.map(\.id), hub: hub
             )
+            #endif
             let writtenChanged = view?.written != loaded.written
             view = loaded
             readAt = receivedAt
@@ -46,9 +48,14 @@ final class BriefModel {
 
     var lede: String { view?.lede ?? "" }
     func approveLabel(for id: Cockpit.DecisionId) -> String {
+        #if os(macOS)
+        guard let row = view?.decisions.first(where: { $0.id == id }), row.state == .open, row.canDecide else { return "" }
+        return row.approveLabel ?? (row.rule == nil ? "" : "Approve")
+        #else
         if let detail = details[id] { return DecisionModel.inlineLabel(for: detail) }
         if view?.decisions.contains(where: { $0.id == id && $0.rule == nil }) == true { return "" }
         return "Approve"
+        #endif
     }
 
     /// Whether the hub sent a picture for the day.
@@ -127,7 +134,16 @@ final class BriefModel {
     func doneNote(_ decision: Cockpit.BriefDecision) -> String { decision.doneNote }
 
     func approve(_ id: Cockpit.DecisionId, detail: Cockpit.DecisionView? = nil) async {
-        if let detail = detail ?? details[id], let word = DecisionModel.completionWord(for: detail) {
+        #if os(macOS)
+        let row = view?.decisions.first { $0.id == id }
+        guard row?.approveLabel != "", detail?.letter == nil, detail?.letterSummary == nil,
+              detail?.letterDelivery == nil else { return }
+        let word = detail.flatMap(DecisionModel.completionWord)
+            ?? (row?.need == .task && row?.rule == nil ? row?.doneLabel : nil)
+        #else
+        let word = (detail ?? details[id]).flatMap(DecisionModel.completionWord)
+        #endif
+        if let word {
             await run(.decisionChange(.init(decisionId: id, text: word)), at: .decision(id))
         } else {
             await run(.decisionApprove(.init(decisionId: id)), at: .decision(id))

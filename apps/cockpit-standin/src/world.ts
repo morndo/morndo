@@ -1,3 +1,4 @@
+import { isLetter, isLetterApproval, LETTER_REASONS, LETTER_RECEIPT_GRACE_SECONDS, letterCanStillArrive, letterNote, letterSummary, quickDecisionLabel, sameLetter, SIGN_LETTER, type LetterApproval, type LetterDelivery } from "@morndo/domain";
 import { readerCopy } from "./viewer-copy.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
@@ -306,7 +307,7 @@ export class World {
 
   constructor(module: Module, origin = () => "https://status.example.test", newLaneId?: () => string,
     initialAt = DEMO_AT, seedDecision?: (decision: DecisionView) => DecisionView,
-    seedManager?: (view: ThreadView) => ThreadView, phoneAgents: readonly PhoneAgentSeed[] = [],
+    seedManager?: (view: ThreadView) => ThreadView, phoneAgents: readonly PhoneAgentSeed[] = [], seedLetters = false,
   ) {
     this.now = initialAt;
     this.phoneFixture = seedManager !== undefined;
@@ -390,6 +391,7 @@ export class World {
     }
     if (manager && seedManager) this.threads.set("manager", seedManager(manager));
     this.seedOwnerAsks();
+    if (seedLetters) this.seedLetterDecisions();
     for (const thread of this.threads.values()) {
       if (!thread.id.startsWith("topic:")) continue;
       for (const message of thread.messages) {
@@ -701,13 +703,20 @@ export class World {
       case "decision.approve": return this.setDecision(command.decisionId, "approved", viewer);
       case "decision.decline": return this.setDecision(command.decisionId, "declined", viewer);
       case "decision.undo": return this.setDecision(command.decisionId, "open", viewer);
-      case "decision.choose": return this.choose(command.decisionId, command.option, viewer);
+      case "decision.choose": return this.choose(command.decisionId, command.option, viewer,
+        isLetterApproval(command.letterApproval) ? command.letterApproval : undefined);
       case "decision.change": {
         this.requireOwner(viewer);
         const decision = requireRecord(this.decisions.get(command.decisionId), "decision");
         if (decision.state !== "open") throw new Problem("conflict", "The decision is already settled.");
         const wasLater = decision.laterUntil != null;
         decision.laterUntil = null;
+        if (isLetter(decision.letter)) {
+          const letterDelivery: LetterDelivery = { state: "not_sent", reason: "declined", accepted_at: null, deliverable_until: null };
+          Object.assign(decision, { state: "answered", letterDelivery, doneNote: letterNote(letterDelivery), canDecide: false, canUndo: false,
+            letter: undefined, letterSummary: letterSummary(decision.letter), answers: null });
+          return done(this.decisionEvents(decision));
+        }
         // The phone follows the hub. The Mac demo also uses change for a revision request.
         if (this.phoneFixture || decision.need === "task" || wasLater) {
           this.chosen.set(decision.id, decision.doneNote);
@@ -1394,12 +1403,73 @@ export class World {
     };
   }
 
+  private seedLetterDecisions() {
+    const template = [...this.decisions.values()][0];
+    if (!template) return;
+    const now = Math.floor(Date.parse(this.now) / 1000);
+    const cutoff = now + 1800;
+    const cases: LetterDelivery[] = [
+      { state: "open", reason: null, accepted_at: null, deliverable_until: null },
+      { state: "on_its_way", reason: null, accepted_at: null, deliverable_until: cutoff },
+      { state: "sent", reason: null, accepted_at: now, deliverable_until: null },
+      ...Object.keys(LETTER_REASONS).map(reason => {
+        const waiting = ["stopped", "mailbox_unreachable", "mailbox_busy", "mailbox_receipt_pending"].includes(reason);
+        return {
+          state: waiting ? "on_its_way" as const : "not_sent" as const,
+          reason: reason as keyof typeof LETTER_REASONS, accepted_at: null,
+          deliverable_until: waiting ? cutoff : null,
+        };
+      }),
+    ];
+    const seed = (id: string, index: number, letterDelivery: LetterDelivery | undefined, version = 1, long = false) => {
+      const letter_id = index.toString(16).padStart(16, "0");
+      const open = !letterDelivery || letterDelivery.state === "open";
+      const full = open || letterDelivery?.state === "on_its_way";
+      const reply = long ? null : "reed@cove/aaaaaaaaaaaaaaaa";
+      const letter = {
+        purpose: "letter-send" as const, version, sender_line: "reed@cove#" + "0".repeat(26),
+        receiver_line: "larch@fern#" + "4".repeat(26), id: letter_id,
+        thread: reply ?? letter_id, subject: "Seed trays", reply,
+        body: long
+          ? "Three seed trays are ready. **Please bring a cloth.**\nhttps://fern.example/trays\n\n" +
+            "Keep the trays flat while you carry them. Leave a little room around the handles.\n\n".repeat(20) +
+            "See you beside the garden gate.\n"
+          : "Three seed trays are ready.\n\tPlease bring a cloth.\n",
+      };
+      this.decisions.set(id, {
+        ...structuredClone(template), id, title: "Letter about the seed trays", shortTitle: "Seed trays",
+        state: open ? "open" : "answered", canDecide: open, canUndo: false,
+        doneNote: letterDelivery ? letterNote(letterDelivery) : "", topicName: "Letters", laneId: null,
+        goalChange: null, release: null, rule: null, laterUntil: null,
+        dueAt: new Date(Date.parse(this.now) + 60 * 60 * 1000).toISOString(),
+        blocks: [], sections: [], context: "The trays are ready for collection.", contextKind: "screen",
+        numbers: [], nextSteps: [], opportunity: null, risk: null, proof: null,
+        ...(letterDelivery ? { letterDelivery } : {}),
+        ...(full
+          ? { letter, answers: reply ? { subject: "Collecting the trays", opening: "When will the trays be ready?" } : null }
+          : { letterSummary: letterSummary(letter), answers: null }),
+        options: [{ key: "B", label: "Do not send", recommended: true }, { key: "A", label: "Send it", recommended: false }],
+      });
+    };
+    cases.forEach((delivery, index) => {
+      seed("sample-letter-" + (delivery.reason ?? delivery.state).replaceAll("_", "-"), index, delivery);
+    });
+    seed("sample-letter-still-deliverable", cases.length + 3, {
+      state: "not_sent", reason: "draft_changed", accepted_at: null, deliverable_until: cutoff,
+    });
+    seed("sample-letter-long", cases.length, cases[0], 1, true);
+    seed("sample-letter-older-hub", cases.length + 1, undefined);
+    seed("sample-letter-future-format", cases.length + 2, cases[0], 2);
+  }
+
   private queue(viewer: Actor): DecisionQueueView {
     const owner = viewer.id === this.owner.id;
     const items = [...this.decisions.values()].filter(d => this.fullTopic(d.topicId, viewer)).map(d => ({
       id: d.id, title: d.title, state: d.state, topicName: d.topicName, target: target("decision", d.id), goalChange: this.decisionGoalChange(d, viewer), proposer: d.proposer,
-      canDecide: this.hasDecisionRight(d, viewer), need: d.need ?? "decision" as const,
+      canDecide: this.hasDecisionRight(d, viewer) && (!d.letterDelivery || d.state === "open"),
+      ...(d.letterDelivery && owner ? { letterDelivery: d.letterDelivery } : {}), need: d.need ?? "decision" as const,
       laterUntil: owner ? d.laterUntil ?? null : null, doneLabel: d.doneLabel ?? null,
+      approveLabel: d.state === "open" ? quickDecisionLabel("decide", d) : "",
       dueAt: d.dueAt, minutes: d.minutes, ifNoAnswer: d.ifNoAnswer,
     }));
     const group = (item: typeof items[number]) =>
@@ -1410,7 +1480,7 @@ export class World {
 
   private decisionView(id: string, viewer: Actor): DecisionView {
     const decision = requireRecord(this.decisions.get(id), "decision");
-    if (!this.fullTopic(decision.topicId, viewer)) throw new Problem("forbidden", "That decision is outside this reader’s access.");
+    if (!this.fullTopic(decision.topicId, viewer) || (decision.letterDelivery && viewer.id !== this.owner.id)) throw new Problem("forbidden", "That decision is outside this reader’s access.");
     const queue = this.queue(viewer);
     const lane = decision.state === "approved" && decision.laneId ? this.lane(decision.laneId) : undefined;
     // A step is done when the decision's own OK is, or when the lane has the very same step done; nothing else moves.
@@ -1431,7 +1501,9 @@ export class World {
   }
 
   private decisionPermission(decision: DecisionView, viewer: Actor): Pick<DecisionView, "canDecide" | "whyYours"> {
-    if (this.hasDecisionRight(decision, viewer)) return { canDecide: true, whyYours: decision.whyYours };
+    if (this.hasDecisionRight(decision, viewer)) return {
+      canDecide: !decision.letterDelivery || decision.state === "open", whyYours: decision.whyYours,
+    };
     const holder = this.decisionHolder(decision).shortName;
     const reason = readerCopy(decision.whyYours?.replace(/^(?:Yours|.+ decides):\s*/, "") ?? null, this.owner.shortName);
     return { canDecide: false, whyYours: reason ? `${holder} decides: ${reason}` : `${holder} decides.` };
@@ -1445,6 +1517,7 @@ export class World {
       id: d.id, topicId: d.topicId, topicName: d.topicName, title: d.title, dueAt: d.dueAt, whyYours: d.whyYours ?? "",
       context: this.decisionDetail(d, viewer, d.cardContext), minutes: d.minutes, doneNote: d.doneNote, laneId: d.laneId, state: d.state, rule: d.rule, proposer: d.proposer,
       canDecide: true, need: d.need ?? "decision", laterUntil: null, doneLabel: d.doneLabel ?? null,
+      approveLabel: d.state === "open" ? quickDecisionLabel("brief", d) : "",
     }));
     const open = view.decisions.filter(d => d.state === "open");
     view.openCount = open.length;
@@ -1744,8 +1817,10 @@ export class World {
       const decision = goal.decision?.decisionId && this.decisions.get(goal.decision.decisionId);
       // As the decision's own page says it: the owner always may, a teammate through a decision right.
       if (goal.decision) goal.decision.canDecide = decision ? this.hasDecisionRight(decision, viewer) : viewer.id === this.owner.id;
-      if (goal.decision && decision && (decision.state !== "open" || !this.hasDecisionRight(decision, viewer))) {
-        goal.decision.approveLabel = null;
+      if (goal.decision && decision) {
+        goal.decision.approveLabel = decision.state === "open" && this.hasDecisionRight(decision, viewer)
+          ? quickDecisionLabel("topic", { ...decision, approveLabel: goal.decision.approveLabel ?? "" }) || null
+          : null;
       }
       if (goal.decision && decision && decision.state === "approved") {
         goal.decision.title = goal.decision.done ?? goal.decision.title;
@@ -3349,12 +3424,24 @@ export class World {
   }
 
   /** Any option of an open decision, the recommended one included. */
-  private choose(id: string, key: string, viewer: Actor): Effect {
+  private choose(id: string, key: string, viewer: Actor, proof?: LetterApproval): Effect {
     const decision = requireRecord(this.decisions.get(id), "decision");
     this.requireDecisionRight(decision, viewer);
     const option = decision.options?.find(item => item.key === key);
     if (!option) throw new Problem("conflict", "This question has no such option. Read it again.");
     if (decision.state !== "open") throw new Problem("conflict", "The decision is already settled.");
+    if (isLetter(decision.letter)) {
+      if (viewer.id !== this.owner.id || (key === "A" && !proof)) throw new Problem("letter_signature_required", SIGN_LETTER);
+      if (key === "A" && proof && !sameLetter(decision.letter, proof.letter)) {
+        throw new Problem("letter_approval_mismatch", "The signed letter differs from the filed letter.");
+      }
+      const letterDelivery: LetterDelivery = key === "A"
+        ? { state: "on_its_way", reason: null, accepted_at: null, deliverable_until: proof ? proof.expires_at + LETTER_RECEIPT_GRACE_SECONDS : null }
+        : { state: "not_sent", reason: "declined", accepted_at: null, deliverable_until: null };
+      Object.assign(decision, { state: "answered", letterDelivery, doneNote: letterNote(letterDelivery), canUndo: false, laterUntil: null,
+        ...(key === "A" ? {} : { letter: undefined, letterSummary: letterSummary(decision.letter), answers: null }) });
+      return done(this.decisionEvents(decision));
+    }
     const note = decision.doneNote;
     Object.assign(decision, { state: "answered", doneNote: `Sent: ${option.label}`, canUndo: true, laterUntil: null });
     this.chosen.set(id, note);
@@ -3373,6 +3460,10 @@ export class World {
   private setDecision(id: string, state: "approved" | "declined" | "open", viewer: Actor): Effect {
     const decision = requireRecord(this.decisions.get(id), "decision");
     this.requireDecisionRight(decision, viewer);
+    if (decision.letterDelivery) {
+      if (state === "approved") return this.choose(id, "B", viewer);
+      throw new Problem("conflict", "Choose an option or answer in your own words.");
+    }
     const note = this.chosen.get(id);
     if (state === "open" && note !== undefined) return this.takeBackChoice(id, note, viewer);
     if (decision.state === state) return done();
@@ -3931,6 +4022,17 @@ export class World {
     return events;
   }
 
+  private retireLetterSample(decision: DecisionView, reason: keyof typeof LETTER_REASONS) {
+    if (decision.letter) {
+      decision.letterSummary = letterSummary(decision.letter);
+      delete decision.letter;
+    }
+    const delivery: LetterDelivery = { state: "not_sent", reason, accepted_at: null, deliverable_until: null };
+    decision.answers = null;
+    decision.letterDelivery = delivery;
+    decision.doneNote = letterNote(delivery);
+  }
+
   private tick(at: string): Event[] {
     const now = Date.parse(at);
     if (now <= Date.parse(this.now)) return [];
@@ -3955,6 +4057,15 @@ export class World {
       }
     }
     for (const decision of this.decisions.values()) {
+      const delivery = decision.letterDelivery;
+      if (delivery?.deliverable_until != null && !letterCanStillArrive(delivery.deliverable_until, now)) {
+        const expired = delivery.state === "on_its_way"
+          ? "signature_expired" : delivery.reason;
+        if (expired && Object.hasOwn(LETTER_REASONS, expired)) {
+          this.retireLetterSample(decision, expired as keyof typeof LETTER_REASONS);
+          events.push(...this.decisionEvents(decision));
+        }
+      }
       const { deadline } = this.laterTerms(decision);
       if (decision.state === "open" && deadline !== null && deadline > now && deadline < Date.parse(this.nextBrief(this.prefsOf(this.owner).briefsPerDay))) {
         this.alertOnce(events, target("decision", decision.id), "This decision is due before the next brief.");
@@ -3962,6 +4073,10 @@ export class World {
       if (decision.state === "open" && deadline !== null && deadline <= now) {
         decision.state = "expired";
         decision.laterUntil = null;
+        if (decision.letter && decision.letterDelivery?.state === "open") {
+          decision.state = "answered";
+          this.retireLetterSample(decision, "unanswered");
+        }
         events.push({ type: "decision.expired", decisionId: decision.id }, ...this.decisionEvents(decision));
       }
       const release = decision.release;

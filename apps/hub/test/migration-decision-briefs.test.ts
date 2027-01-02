@@ -46,3 +46,26 @@ it("adds Later while an older hub can still open the database", () => {
     expect(db.prepare("SELECT ask_id FROM decision_later").all()).toEqual([{ ask_id: "ny-sample" }]);
   } finally { db.close(); }
 });
+
+it("adds letter receipts to a copy of the v53 store without rewriting a brief or its answer", async () => {
+  const dir = tempDir();
+  const old = new Database(join(dir, "v53.db"));
+  const snapshot = join(dir, "hub.db");
+  const saved = JSON.stringify({ at: 100, choice: { kind: "option", key: "A", label: "Approve" } });
+  const brief = JSON.stringify({ topic: "Sample trays", headline: "Choose option A for the trays" });
+  try {
+    migrate(old, MIGRATIONS.filter(step => step.version <= 53));
+    old.prepare(`INSERT INTO decision_briefs
+      (id, version, asker_kind, asker_name, token_id, filed_by_kind, filed_by_name, brief, state, filed_at)
+      VALUES ('d-1', 1, 'manager', 'sample', 'sample-agent', 'manager', 'sample', ?, 'settled', 99)`).run(brief);
+    old.prepare("INSERT INTO decisions (escalation_id, at, body) VALUES ('d-1', 100, ?)").run(saved);
+    await old.backup(snapshot);
+  } finally { old.close(); }
+  const db = new Database(snapshot);
+  try {
+    expect(migrate(db)).toEqual({ from: 53, to: 57 });
+    expect(db.prepare("SELECT body FROM decisions WHERE escalation_id = 'd-1'").get()).toEqual({ body: saved });
+    expect(db.prepare("SELECT brief, state, letter_delivery FROM decision_briefs WHERE id = 'd-1'").get())
+      .toEqual({ brief, state: "settled", letter_delivery: null });
+  } finally { db.close(); }
+});

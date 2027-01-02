@@ -1,3 +1,4 @@
+import { isLetterApproval, SIGN_LETTER } from "@morndo/domain";
 import { isManagerThread, type ManagerChat } from "./manager-chat.ts";
 // The cockpit's one command pipeline (H2, ADR-0048). Every command goes through the same steps, in this order, so no command
 // built later can skip one: validate the body against the contract, the update hold, the passkey window, a command the
@@ -504,7 +505,7 @@ export class CockpitCommands {
       choice = { kind: "words", text: command.text };
     } else if (command.type === "decision.choose") {
       if (!ask.options.some(option => option.key === command.option)) return problem(409, "conflict", "This question has no such option. Read it again.");
-      choice = { kind: "option", key: command.option };
+      choice = { kind: "option", key: command.option, ...(isLetterApproval(command.letterApproval) ? { letterApproval: command.letterApproval } : {}) };
     } else {
       const option = recommendedOption(ask);
       if (!option) return problem(409, "conflict", "This question is answered in your own words.");
@@ -521,6 +522,9 @@ export class CockpitCommands {
     try {
       const result = await escalations.answer(caller, ask.id, choice, cockpitKey(key, caller.person), seen);
       if (!result.ok) {
+        if (result.problem === "letter_signature_required" || result.problem === "letter_approval_mismatch") {
+          return problem(409, result.problem, result.message ?? SIGN_LETTER);
+        }
         if (result.problem === "step_up") return problem(403, "step_up_required", "This command needs a fresh passkey.");
         if (result.problem === "changed" || (result.item && result.item.version !== seen)) return changed();
         if (result.problem === "unknown" || result.problem === "no_pane") return problem(404, "notFound", result.message ?? "This decision is no longer available.");

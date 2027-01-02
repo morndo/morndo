@@ -225,6 +225,8 @@ struct PagePane: View {
     @State private var pageSize: CGSize = .zero
     /// The decide bar's height with its foot, for the chat that stands above it on a narrow page.
     @State private var barHeight: CGFloat = 0
+    @State private var letterBar: LetterFrame?
+    @State private var letterViewport: LetterFrame?
     /// The page and a chat kept beside it, together: the room the docked chat shares with the page.
     @State private var paneWidth: CGFloat = 0
     /// The feed has been reconnecting for long enough to say so (`Reconnecting.grace`).
@@ -232,6 +234,19 @@ struct PagePane: View {
     /// The page's scroll position, to bring a comment's target into view.
     @State private var pagePosition = ScrollPosition()
     @Environment(\.motion) private var motion
+
+    private func noticeWords(_ notice: AppModel.Notice) -> String {
+        guard model.decision?.isLetter == true || (model.page == .settings && model.lettersSettingsOpen) else {
+            return notice.words
+        }
+        switch notice {
+        case .reconnecting: return "Reconnecting to Morndo's server…"
+        case .unreachable: return "Morndo's server isn't answering. We'll keep trying."
+        case .cannotReach: return "Morndo's server couldn't be reached. Check the server address and try again."
+        case .noCockpit: return "That address doesn't serve the Morndo app. Check the server address."
+        case .sidebarUnavailable: return "Morndo couldn't load the sidebar."
+        }
+    }
 
     private func noticeAction(for notice: AppModel.Notice) -> (String, () -> Void) {
         switch notice {
@@ -276,7 +291,7 @@ struct PagePane: View {
                               action: ("Try again", { Task { await lane.load() } }), id: "shell.offline")
                 } else if let notice = model.notice, notice != .reconnecting || reconnectingSaid {
                     NoticeBar(
-                        words: notice.words,
+                        words: noticeWords(notice),
                         tone: notice == .reconnecting ? Palette.warn : Palette.bad,
                         action: noticeAction(for: notice)
                     )
@@ -375,8 +390,11 @@ struct PagePane: View {
 
     private var otherPage: some View {
         ScrollViewReader { proxy in
-            ScrollView {
+            let scroll = ScrollView {
                 PageContent(model: model)
+                    .environment(\.letterBar, letterBar?.paneSize == pageSize ? letterBar : nil)
+                    .environment(\.letterViewport, letterViewport?.paneSize == pageSize ? letterViewport : nil)
+                    .environment(\.letterBarClearance, barHeight)
                     .frame(maxWidth: .infinity)
                     .commentLayer(model)
                     .background(NoBounce())
@@ -393,15 +411,33 @@ struct PagePane: View {
             .onChange(of: model.brief.actionFailure?.place) { _, place in
                 if model.page == .brief, place != nil { proxy.scrollTo(BriefFailureLine.scrollID) }
             }
+            .onGeometryChange(for: LetterFrame?.self) { [identity = model.decision.map(ObjectIdentifier.init),
+                                                        paneSize = pageSize] proxy in
+                guard let identity else { return nil }
+                return LetterFrame(decision: identity, frame: proxy.frame(in: .global), paneSize: paneSize)
+            } action: { letterViewport = $0 }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if case .decision = model.page, let decision = model.decision {
                     DecisionBar(model: model, decision: decision, placement: barPlacement)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
+                        .onGeometryChange(for: LetterFrame?.self) { [isLetter = decision.isLetter, paneSize = pageSize,
+                                                                               identity = ObjectIdentifier(decision)] proxy in
+                            guard isLetter, proxy.size.height > 0 else { return nil }
+                            return LetterFrame(decision: identity, frame: proxy.frame(in: .global), paneSize: paneSize)
+                        } action: { letterBar = $0 }
                 } else if model.page == .manager {
                     ManagerDock(model: model)
                 }
             }
             .accessibilityIdentifier("shell.content")
+            #if DEBUG
+            scroll.onReceive(NotificationCenter.default.publisher(for: DebugSnapshots.scrollLetterToEnd)) { _ in
+                guard model.decision?.isLetter == true else { return }
+                pagePosition.scrollTo(edge: .bottom)
+            }
+            #else
+            scroll
+            #endif
         }
         .id(model.page)
     }

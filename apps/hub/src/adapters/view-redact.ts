@@ -10,7 +10,8 @@
 // something is shown whole. That is a session permission's title and shown input on the board, and in the relay a
 // pending action's input (an action.requested event, a snapshot's pending actions, session.action's answer). Every
 // other view keeps redactKeyMaterial.
-import { PAGE_SLUG, parseSessionLaneId, redactLiteralViewValue, redactViewValue } from "@morndo/protocol";
+import { isLetter, isLetterApproval, letterHasRedactedField } from "@morndo/domain";
+import { PAGE_SLUG, parseSessionLaneId, redactKeyMaterial, redactLiteralViewValue, redactViewValue } from "@morndo/protocol";
 
 export { redactSessionFrame } from "@morndo/protocol";
 
@@ -19,6 +20,9 @@ const OPAQUE = new Set(["publicKey", "signature", "challenge"]);
 function isRecord(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object";
 }
+
+const safeLetter = (value: unknown) => isLetter(value) &&
+  !letterHasRedactedField(value, redactKeyMaterial);
 
 // A board item that asks to approve a session lane's tool call: a session lane's ask answered by a tap, its shown
 // input as screen text (session-asks.ts, permissionView).
@@ -70,5 +74,21 @@ export function redactResponse(path: string, body: unknown): unknown {
   if (path === "/api/relay" || path === "/api/identity" || path === "/api/identity/prove" || path === "/api/push/key"
     || path.startsWith("/api/pair/") || path.startsWith("/api/login/") || path.startsWith("/api/stepup/")
     || path.startsWith("/api/signins")) return body;
-  return redactFeed(body);
+  const clean = redactFeed(body);
+  // Only these routes project validated, literal signing fields. The rest of the response keeps its normal redaction.
+  if (!isRecord(body) || !isRecord(clean)) return clean;
+  if (/^\/api\/cockpit\/decisions\/[^/]+$/.test(path) && safeLetter(body.letter)) {
+    return { ...clean, letter: body.letter };
+  }
+  if (/^\/api\/agent\/decisions\/[^/]+$/.test(path) && isRecord(body.request) && isRecord(clean.request) && safeLetter(body.request.letter)) {
+    const { request } = body;
+    return { ...clean, request: {
+      ...clean.request, letter: request.letter,
+      ...(isRecord(clean.request.brief) ? { brief: { ...clean.request.brief, letter: request.letter } } : {}),
+      ...(isRecord(request.answer) && isRecord(clean.request.answer) && isLetterApproval(request.answer.letterApproval) &&
+        safeLetter(request.answer.letterApproval.letter)
+        ? { answer: { ...clean.request.answer, letterApproval: request.answer.letterApproval } } : {}),
+    } };
+  }
+  return clean;
 }

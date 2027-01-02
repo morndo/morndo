@@ -115,6 +115,7 @@ export async function start(
   module: Module, port: number, clock?: () => string, host?: SessionHost, options?: {
     auth?: boolean;
     managerSession?: string;
+    seedLetters?: boolean;
     seedDecision?: (decision: DecisionView) => DecisionView;
     overview?: () => OverviewView;
     projectBrief?: (brief: BriefView) => BriefView;
@@ -143,7 +144,7 @@ export async function start(
     if (!world) {
       const at = now();
       const initialAt = Date.parse(at) < Date.parse(DEMO_AT) ? at : DEMO_AT;
-      world = new World(active, origin, host ? () => `new-${randomUUID()}` : undefined, initialAt, options?.seedDecision, options?.seedManager, options?.phoneAgents);
+      world = new World(active, origin, host ? () => `new-${randomUUID()}` : undefined, initialAt, options?.seedDecision, options?.seedManager, options?.phoneAgents, options?.seedLetters);
       worlds.set(active, world);
     }
     world.setMacTrusted(macTrusted);
@@ -473,7 +474,7 @@ if (invokedDirectly()) {
   } else {
     const host = socketPath && cwd ? { socketPath, cwd, allowTerminalLanes: process.argv.includes("--allow-terminal-lanes") } : undefined;
     const managerSession = argument("--manager-session", "");
-    const options = { ...(process.argv.includes("--auth") ? { auth: true } : {}), ...(managerSession ? { managerSession } : {}) };
+    const options = { ...(process.argv.includes("--letters") ? { seedLetters: true } : {}), ...(process.argv.includes("--auth") ? { auth: true } : {}), ...(managerSession ? { managerSession } : {}) };
     start(module, port, undefined, host, Object.keys(options).length ? options : undefined).then(hub => {
       const stop = () => {
         void hub.close().catch(() => { process.exitCode = 1; });

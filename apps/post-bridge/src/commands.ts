@@ -1,9 +1,11 @@
+import type { LetterReason } from "@morndo/domain";
 import { spawn } from "node:child_process";
 import { constants, lstatSync, openSync, fstatSync, readFileSync, closeSync } from "node:fs";
 import { isAbsolute, dirname, join, resolve } from "node:path";
 
 export class Failure extends Error {}
 export class CommandFailure extends Failure {
+  letterReason?: LetterReason;
   readonly code: number | null;
 
   constructor(label: string, code: number | null, reason: string | null) {
@@ -98,6 +100,7 @@ export function commands(config: Settings) {
       let reason: string | undefined;
       let size = 0;
       const stdout: Buffer[] = [];
+      let releaseError = "";
       const end = (why: string) => {
         reason ??= why;
         // The configured CLI may launch a helper that inherits its pipes.
@@ -120,14 +123,28 @@ export function commands(config: Settings) {
         count(chunk);
         if (!reason) stdout.push(chunk);
       });
-      child.stderr.on("data", count);
+      child.stderr.on("data", (chunk: Buffer) => {
+        count(chunk);
+        if (label === "post release" && releaseError.length < 512) releaseError += chunk.subarray(0, 512).toString("utf8");
+      });
       child.stdin.on("error", () => {});
       child.once("error", () => { reason ??= "spawn-failed"; });
       child.once("close", (code, signal) => {
         clearTimeout(timer);
         clearInterval(watch);
         if (reason === "stop") reject(new Stop());
-        else if (reason || code !== 0) reject(new CommandFailure(label, reason ? null : code, reason ?? signal));
+        else if (reason || code !== 0) {
+          const error = new CommandFailure(label, reason ? null : code, reason ?? signal);
+          if (label === "post release" && code === 67) {
+            error.letterReason = releaseError.includes("the owner approval expired") ? "signature_expired"
+              : releaseError.includes("the owner's signature does not match") || releaseError.includes("an owner key is unpinned")
+                ? "wrong_owner" : "approval_refused";
+          }
+          if (label === "post release" && code === 76 && releaseError.includes("the mailbox did not give a timed receipt")) {
+            error.letterReason = "mailbox_receipt_pending";
+          }
+          reject(error);
+        }
         else resolve(Buffer.concat(stdout).toString("utf8"));
       });
       child.stdin.end(input);

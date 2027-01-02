@@ -52,7 +52,7 @@ fn history_only_reveals_incoming_words_after_an_open() {
     let _fixture = isolated_mailboxes();
     let p = pair();
     p.b.send("alice@lab", "outgoing iris");
-    p.a.run(&[
+    p.a.transmit(&[
         "send",
         "bob@lab",
         "marker-yarrow",
@@ -149,7 +149,6 @@ fn a_lookup_failure_fences_one_sender_at_every_position_in_a_fetch() {
         );
         p.proxy.honest();
         assert_eq!(p.b.run(&["list"]).ok().lines().len(), 6);
-        assert_eq!(p.b.state()["peers"][blocked]["received"], 2);
     }
 }
 
@@ -181,7 +180,6 @@ fn a_failed_ack_keeps_the_sender_fenced_at_each_position_and_lets_others_continu
         assert_eq!(lines.len(), 6 + earlier);
         assert_eq!(lines.iter().filter(|l| l[1] == blocked).count(), earlier);
         let state = p.b.state();
-        assert_eq!(state["peers"][blocked]["received"], earlier);
         assert_eq!(
             state["rates"][blocked].as_array().map_or(0, Vec::len),
             earlier
@@ -197,7 +195,6 @@ fn a_failed_ack_keeps_the_sender_fenced_at_each_position_and_lets_others_continu
         );
         p.proxy.honest();
         assert_eq!(p.b.run(&["list"]).ok().lines().len(), 9);
-        assert_eq!(p.b.state()["peers"][blocked]["received"], 3);
     }
 }
 
@@ -220,7 +217,6 @@ fn a_damaged_sender_session_does_not_stop_the_rest_of_a_fetch() {
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0][1], "carol@lab");
     let mut state = p.b.state();
-    assert_eq!(state["peers"]["alice@lab"]["received"], 1);
     assert_eq!(state["rates"]["alice@lab"].as_array().unwrap().len(), 1);
     assert_eq!(mailbox_queue(&p).as_array().unwrap().len(), 2);
     state["peers"]["alice@lab"]["sessions"] = original;
@@ -241,8 +237,8 @@ fn draft_digest_and_history_name_the_whole_line() {
         .collect();
     assert_eq!(p.a.json(&["drafts"])["letters"][0]["line"], line);
     assert_eq!(draft["digest"], expected);
-    p.a.run(&["release", draft["id"].as_str().unwrap(), &expected])
-        .ok();
+    let id = draft["id"].as_str().unwrap();
+    p.a.release(id, &p.a.proof(id)).ok();
     assert_eq!(p.a.json(&["history"])["letters"][0]["line"], line);
     assert!(p.b.read().contains("seed tray"));
 }
@@ -253,9 +249,9 @@ fn removal_discards_drafts_and_release_still_checks_the_current_line() {
     let p = draft_pair();
     let draft = saved_draft(&p);
     let original = p.a.state()["letters"][0].clone();
-    let replacement = replace_cove(&p);
     let id = draft["id"].as_str().unwrap();
-    let digest = draft["digest"].as_str().unwrap();
+    let proof = p.a.proof(id);
+    let replacement = replace_cove(&p);
     let before = p.proxy.bytes();
     assert_eq!(p.a.json(&["history"])["letters"][0]["state"], "discarded");
     assert!(
@@ -264,7 +260,7 @@ fn removal_discards_drafts_and_release_still_checks_the_current_line() {
             .unwrap()
             .is_empty()
     );
-    assert_ne!(p.a.run(&["release", id, digest]).code, Some(0));
+    assert_ne!(p.a.release(id, &proof).code, Some(0));
     // Simulate an old draft surviving a local edit to the correspondence state.
     let mut state = p.a.state();
     state["letters"][0] = original;
@@ -273,7 +269,7 @@ fn removal_discards_drafts_and_release_still_checks_the_current_line() {
         serde_json::to_vec(&state).unwrap(),
     )
     .unwrap();
-    assert_ne!(p.a.run(&["release", id, digest]).code, Some(0));
+    assert_ne!(p.a.release(id, &proof).code, Some(0));
     assert_eq!(p.proxy.bytes(), before);
     assert!(replacement.read().is_empty());
 }
@@ -307,13 +303,13 @@ fn stopped_commands_refuse_before_changes_and_join_can_resume_at_another_mailbox
     let state = pending.state();
     for command in [
         vec!["key", "larch@heath"],
-        vec!["add", &p.a.line()],
+        vec!["add", &p.a.line(), "--owner", p.a.owner_key()],
         vec!["join", "--mailbox", &p.proxy.url],
         vec!["send", "alder@fern", "note"],
         vec!["list"],
         vec!["read"],
         vec!["wait", "--seconds", "0"],
-        vec!["release", "0000000000000000", "synthetic-digest"],
+        vec!["release", "0000000000000000"],
     ] {
         assert_eq!(pending.run(&command).code, Some(70), "{command:?}");
     }
@@ -375,7 +371,7 @@ fn an_unconfirmed_key_refresh_does_not_hide_delivered_letters() {
         p.mail
             .admit(&home, &format!("clave{i}@lab"), &p.proxy.url, false);
         let claim = serde_json::to_vec(&json!({
-            "from": home.state()["name"], "token": home.state()["token"], "name": "bob@lab"
+            "from": home.state()["name"]["line"], "token": home.state()["token"], "name": "bob@lab"
         }))
         .unwrap();
         for _ in 0..2 {
@@ -464,7 +460,7 @@ fn history_pages_keep_a_stable_sender_cursor_and_hide_unopened_words() {
         proxy: _proxy,
     } = draft_pair();
     for text in ["First sample.", "Second sample.", "Third sample."] {
-        sender.run(&["send", "alder@fern", text]).ok();
+        sender.transmit(&["send", "alder@fern", text]).ok();
     }
     receiver.run(&["list"]).ok();
     let path = receiver.0.join("state.json");

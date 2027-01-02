@@ -143,3 +143,25 @@ describe("board_proofs (28) on top of usage (26, 27)", () => {
     }
   });
 });
+
+it.each([0, 53, 54])("migrates schema %i to the signed-letter floor with its rows intact", from => {
+  const db = new Database(join(tempDir(), "letters.db"));
+  try {
+    if (from > 0) {
+      migrate(db, upTo(from));
+      db.prepare("INSERT INTO board_merges (key, repo, sha, at, by) VALUES ('T-1', 'o/r', 'abc1234', 5, 'lane-a')").run();
+    }
+    if (from === 54) db.prepare("INSERT INTO overview_sheets VALUES (3, ?)").run('{"summary":"Sample overview"}');
+    expect(migrate(db)).toEqual({ from, to: 57 });
+    expect(version(db)).toBe(57);
+    expect(floor(db)).toEqual([{ id: 1, floor: 57 }]);
+    expect(db.prepare("SELECT key FROM board_merges").all()).toEqual(from === 0 ? [] : [{ key: "T-1" }]);
+    expect(db.prepare("SELECT * FROM overview_sheets").all()).toEqual(
+      from === 54 ? [{ version: 3, sheet: '{"summary":"Sample overview"}' }] : [],
+    );
+    expect(db.prepare("PRAGMA table_info(decision_briefs)").all()).toContainEqual(
+      expect.objectContaining({ name: "letter_delivery" }),
+    );
+    expect(() => migrate(db, upTo(56))).toThrow(expect.objectContaining({ name: "DatabaseFromFuture" }));
+  } finally { db.close(); }
+});

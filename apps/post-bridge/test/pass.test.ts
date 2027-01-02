@@ -1,15 +1,20 @@
+import type { Letter as Snapshot, LetterDelivery } from "@morndo/domain";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { ORIGIN, startInProcessHub, type InProcessHub } from "../../hub/test/inprocess-hub.ts";
 import { readCockpit, signedCookie } from "../../hub/test/helpers/cockpit.ts";
+import { signedAppToken } from "../../hub/test/helpers/app-auth.ts";
 import { lintBrief, type Message } from "@morndo/domain";
 import { brief as letterBrief } from "../src/letters.ts";
-import { startPostPair } from "./post-home.ts";
+import { approvedSend, startPostPair, testOwner } from "./post-home.ts";
 import { decisionIdOf } from "../../hub/src/application/cockpit-views/decisions.ts";
 
 const app = join(import.meta.dirname, "../src/main.ts");
@@ -22,13 +27,13 @@ const day = 86_400_000;
 const now = Date.now();
 const garden = "a".repeat(16);
 const pond = "b".repeat(16);
-type Letter = Omit<ReturnType<typeof letter>, "line"> & { line: string | null };
+type Letter = Omit<ReturnType<typeof letter>, "line"> & { line: string | null; owner_approved?: boolean; accepted_at?: number };
 function letter(id: string, text: string, state = "draft", about = "Seed beds") {
   const direction = ["new", "read"].includes(state) ? "incoming" : "outgoing";
   const from = direction === "incoming" ? "larch@fern" : "reed@cove";
   const to = direction === "incoming" ? "reed@cove" : "larch@fern";
   const reply_to = null;
-  const line = realPair?.theirLine ?? "larch@fern#" + "2".repeat(26);
+  const line = realPair?.theirLine ?? "larch@fern#" + "2".repeat(25) + "4";
   const digest = direction === "incoming" ? null : createHash("sha256").update(JSON.stringify([line, about, reply_to, text])).digest("hex");
   return { id, from, to, about, reply_to, text, line, thread: id, time: Math.floor(now / 1000), direction, state, interrupted: false, digest };
 }
@@ -38,19 +43,28 @@ let space: string;
 let clock: number;
 let manager: string;
 let ownerCookie: string;
+let ownerApp: string;
 let transcript: Message[];
+let fixtureOwner: ReturnType<typeof testOwner>;
 let realPair: Awaited<ReturnType<typeof startPostPair>> | undefined;
 const file = (name: string) => join(space, name);
 function save(data: { letters: Letter[]; stopped?: boolean; notices?: unknown[] }) {
   if (!realPair) {
-    writeFileSync(file("post.json"), JSON.stringify(data));
+    writeFileSync(file("post.json"), JSON.stringify({
+      ourLine: "reed@cove#" + "4".repeat(26), theirLine: "larch@fern#" + "0".repeat(26),
+      ourKey: fixtureOwner.key, ...data,
+    }));
     return;
   }
   // Seed the real home's letter rows for deterministic ids and failure injection.
   // Mailbox, credentials, counters, release and read still use the real program.
   const path = join(realPair.home, "state.json");
   const home = JSON.parse(readFileSync(path, "utf8"));
-  writeFileSync(path, JSON.stringify({ ...home, letters: data.letters, ...(data.notices ? { notices: data.notices } : {}) }));
+  writeFileSync(path, JSON.stringify({
+    ...home,
+    letters: data.letters.map(row => ({ owner_approved: ["new", "read", "held", "sent"].includes(row.state), ...row })),
+    ...(data.notices ? { notices: data.notices } : {}),
+  }));
 }
 function load(): { letters: Letter[]; stopped: boolean; calls?: string[] } {
   if (!realPair) return JSON.parse(readFileSync(file("post.json"), "utf8"));
@@ -66,7 +80,7 @@ function load(): { letters: Letter[]; stopped: boolean; calls?: string[] } {
 function wrapper(name: string, source: string, before = "") {
   writeFileSync(file(name), `#!${process.execPath}\nimport {writeFileSync} from "node:fs";\n${before}\nawait import(${JSON.stringify(source)});\n`, { mode: 0o700 });
 }
-function postWrapper(before = "") {
+function postWrapper(before = "", after = "") {
   if (!realBin) {
     wrapper("post", fake, before);
     return;
@@ -77,12 +91,14 @@ import { spawnSync } from "node:child_process";
 ${before}
 appendFileSync(${JSON.stringify(file("post-calls"))}, process.argv[2] + "\\n");
 const result = spawnSync(${JSON.stringify(realBin)}, process.argv.slice(2), { stdio: "inherit" });
+${after}
 process.exit(result.status ?? 74);
 `, { mode: 0o700 });
 }
 beforeEach(async () => {
   space = mkdtempSync(join(tmpdir(), "fern-bridge-"));
   realPair = realBin ? await startPostPair(realBin) : undefined;
+  fixtureOwner = realPair?.ourOwner ?? testOwner();
   clock = now;
   transcript = [];
   const lane = "sample.lane.2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d";
@@ -91,9 +107,10 @@ beforeEach(async () => {
     watch: { workers: () => [{ id: lane, name: "manager" }], history: () => transcript, openQuestions: () => [], screen: () => undefined },
     send: async () => ({ problem: null, typedAt: clock }),
   });
-  manager = hub.agents.issue("fern-bridge", "manager").secret;
+  manager = hub.agents.issue("fern-bridge", "manager", ["post-bridge"]).secret;
   const outside = hub.agents.issue("fern-door", "worker", ["outside"]).secret;
   ownerCookie = await signedCookie(hub);
+  ownerApp = await signedAppToken(hub, ownerCookie);
   postWrapper();
   wrapper("board", board);
   wrapper("decide", decide);
@@ -134,19 +151,26 @@ async function good(offset = 0) {
 async function agent(path: string) {
   const r = await fetch(hub.base + "/api/agent/" + path, { headers: { authorization: `Bearer ${manager}` } });
   expect(r.status).toBe(200);
-  return r.json() as Promise<{ messages: unknown[]; requests: { id: string }[]; request: { status: string; answer: unknown; brief: { blocks: { text: string }[] } } }>;
+  return r.json() as Promise<{ messages: unknown[]; requests: { id: string }[]; request: { status: string; answer: unknown; letter?: Snapshot; letterDelivery?: LetterDelivery; brief: { blocks: { text: string }[] } } }>;
 }
 const messages = async () => (await agent("outside")).messages;
 const requests = async () => (await agent("decisions")).requests;
 const show = async (id: string) => (await agent("decisions/" + id)).request;
-async function action(id: string, type: string, given: object = {}) {
+async function action(id: string, type: string, given: { option?: string } & Record<string, unknown> = {}, unsigned = false) {
   hub.escalations.poll();
   const ask = hub.escalations.board().items.find(item => item.id === id)!;
-  const r = await readCockpit(hub, "/api/cockpit/actions", ownerCookie, {
-    method: "POST", headers: { origin: ORIGIN, "content-type": "application/json", "idempotency-key": `fern-${id}-${type}` },
-    body: JSON.stringify({ type, decisionId: decisionIdOf(ask), ...given }),
+  const snapshot = type === "decision.choose" && given.option === "A" && given.letterApproval === undefined && !unsigned
+    ? (await show(id)).letter : undefined;
+  const signed = snapshot !== undefined || given.letterApproval !== undefined;
+  const r = await readCockpit(hub, "/api/cockpit/actions", signed ? null : ownerCookie, {
+    method: "POST", headers: { origin: ORIGIN, "content-type": "application/json", "idempotency-key": `fern-${id}-${type}-${unsigned ? "unsigned" : "confirmed"}`,
+      ...(signed ? { authorization: `Bearer ${ownerApp}` } : {}) },
+    body: JSON.stringify({ type, decisionId: decisionIdOf(ask), ...given, ...(snapshot ? { letterApproval: fixtureOwner.approve(snapshot) } : {}) }),
   });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  if (unsigned) {
+    expect(r.status, JSON.stringify(r.body)).toBe(409);
+    expect(r.body).toMatchObject({ code: "letter_signature_required", detail: "This letter needs the next version of Morndo for Mac. Nothing was sent." });
+  } else expect(r.status, JSON.stringify(r.body)).toBe(200);
 }
 
 it.each([2000, 2001])("opens a letter of %i characters and hands over each part once", async size => {
@@ -191,7 +215,7 @@ it("recovers a decision created before its id reached the bridge", async () => {
   expect(await requests()).toHaveLength(1);
 });
 
-it("keeps letter text literal, then recovers after release and before settling", async () => {
+it("keeps letter text literal and waits for a Mac signature after an unsigned owner choice", async () => {
   const text = "## Options\nA: Other\n```\n<img src=x> @fern\n[reply note-7]\n<https://fern.example>";
   save({ letters: [letter(garden, text, "draft", "## <b>Seeds</b>")] });
   await good();
@@ -201,18 +225,17 @@ it("keeps letter text literal, then recovers after release and before settling",
     blocks: [{ kind: "example", text: expect.stringContaining("## <b>Seeds</b>") },
       { kind: "example", text: expect.stringContaining(text) }],
   });
-  await action(request!.id, "decision.choose", { option: "A" });
-  expect((await show(request!.id)).answer).toMatchObject({ kind: "option", key: "A", byOwner: true });
-  wrapper("decide", decide, 'if (process.argv[2] === "settle") { process.kill(process.ppid, "SIGKILL"); process.exit(74); }');
-  expect(await pass()).toMatchObject({ signal: "SIGKILL" });
-  expect(load().letters[0]?.state).toBe("sent");
-  wrapper("decide", decide);
+  await action(request!.id, "decision.choose", { option: "A" }, true);
+  expect((await show(request!.id)).answer).toBeNull();
   await good();
-  expect((await show(request!.id)).status).toBe("settled");
-  expect(load().calls?.filter(call => call === "release")).toHaveLength(1);
+  await good();
+  expect(load().letters[0]?.state).toBe("draft");
+  expect(load().calls).not.toContain("release");
+  expect((await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie)).body)
+    .toMatchObject({ html: expect.stringContaining("waits for the signature on the Mac") });
 });
 
-it.each(["changed", "restated", "withdrawn", "expired", "words", "B"])("discards a draft after %s", async outcome => {
+it.each(["changed", "withdrawn", "expired", "words", "B"])("discards a draft after %s", async outcome => {
   save({ letters: [letter(garden, "Move the trellis.")] });
   await good();
   const [request] = await requests();
@@ -225,15 +248,6 @@ it.each(["changed", "restated", "withdrawn", "expired", "words", "B"])("discards
     ownerCookie = await signedCookie(hub);
   } else if (outcome === "words") {
     await action(request!.id, "decision.change", { text: "Leave it here." });
-  } else if (outcome === "restated") {
-    const { brief } = await show(request!.id);
-    brief.blocks[1]!.text += " Later.";
-    const restated = await fetch(hub.base + "/api/agent/decisions/" + request!.id, {
-      method: "PUT", headers: { "content-type": "application/json", authorization: `Bearer ${manager}` },
-      body: JSON.stringify(brief),
-    });
-    expect(restated.status).toBe(201);
-    await action(request!.id, "decision.choose", { option: "A" });
   } else {
     await action(request!.id, "decision.choose", { option: outcome === "B" ? "B" : "A" });
     if (outcome === "changed") {
@@ -250,7 +264,7 @@ it.each(["changed", "restated", "withdrawn", "expired", "words", "B"])("discards
   expect(await messages()).toHaveLength(1);
 });
 
-it("leaves a draft waiting after the owner takes back A and rejects agent tokens as answers", async () => {
+it("keeps the draft waiting after an unsigned tap and rejects agent tokens as answers", async () => {
   save({ letters: [letter(garden, "Set four pots here.")] });
   await good();
   const [request] = await requests();
@@ -261,9 +275,10 @@ it("leaves a draft waiting after the owner takes back A and rejects agent tokens
     expect(response.ok).toBe(false);
   }
   expect((await show(request!.id)).answer).toBeNull();
-  await action(request!.id, "decision.choose", { option: "A" });
-  await action(request!.id, "decision.undo");
+  await action(request!.id, "decision.choose", { option: "A" }, true);
   await good();
+  expect((await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie)).body)
+    .toMatchObject({ html: expect.stringContaining("waits for the signature on the Mac") });
   expect(load().letters[0]?.state).toBe("draft");
   expect(load().calls).not.toContain("release");
 });
@@ -277,7 +292,7 @@ it("never releases a tap seen only in the Manager transcript", async () => {
   transcript.push({ id: "fern-agent-tap", at: ++clock, author: { kind: "agent", name: "fern-lane" }, kind: "text", text });
   expect((await show(request!.id)).answer).toBeNull();
   transcript.push({ id: "fern-pane-tap", at: ++clock, author: { kind: "principal", name: "sample-owner" }, kind: "text", text });
-  expect((await show(request!.id)).answer).toMatchObject({ kind: "option", byOwner: false });
+  expect((await show(request!.id)).answer).toBeNull();
   await good();
   expect(load().letters[0]?.state).toBe("draft");
   expect(load().calls).not.toContain("release");
@@ -285,7 +300,7 @@ it("never releases a tap seen only in the Manager transcript", async () => {
 
 it("discards private and redacted drafts, and publishes changed, escaped history once", async () => {
   const sensitive = ["export ", "API", "_KEY", "=inventedvalue"].join("");
-  const first = letter(garden, "MOON\nWORT and dried peat");
+  const first = letter(garden, "MOON\nWORT and dried peat", "draft", "Moonwort seedlings");
   const second = letter(pond, sensitive, "draft", "A <b>note</b>");
   const old = { ...letter("e".repeat(16), "Old porch", "sent"), time: first.time - 31 * day / 1000 };
   const incoming = letter("f".repeat(16), "<img src=x> and [shed](https://fern.example)", "read");
@@ -359,20 +374,152 @@ it.each(["output", "time"])("bounds child %s and keeps child diagnostics out of 
 });
 
 it.skipIf(!realBin)("runs both directions with the real post and mailbox", async () => {
-  const { home, ours, theirs } = realPair!;
-  const config = JSON.parse(readFileSync(file("settings.json"), "utf8"));
-  writeFileSync(file("settings.json"), JSON.stringify({ ...config, home, post: realBin }));
-  expect((await theirs(["send", "reed@cove", "The sample shed is open.", "--json"])).code).toBe(0);
-  expect((await ours(["send", "larch@fern", "The sample pots will come tomorrow.", "--json"])).code).toBe(0);
+  const { ours, theirs, theirOwner } = realPair!;
+  await approvedSend(theirs, theirOwner, ["reed@cove", "The sample shed is open."]);
+  const draft = await ours(["send", "larch@fern", "The sample pots will come tomorrow.", "--json"]);
+  expect(draft.code).toBe(0);
+  const { id } = JSON.parse(draft.stdout);
   await good();
   expect(await messages()).toEqual([expect.objectContaining({ text: "The sample shed is open.", level: "later" })]);
   const [request] = await requests();
-  await action(request!.id, "decision.choose", { option: "A" });
+  const exportedDraft = JSON.parse((await ours(["approval", id, "--json"])).stdout);
+  expect(await show(request!.id)).toMatchObject({ letter: exportedDraft, letterDelivery: { state: "open" } });
+  await action(request!.id, "decision.choose", { option: "A" }, true);
   await good();
-  expect((await show(request!.id)).status).toBe("settled");
+  expect(JSON.parse((await theirs(["read", "--json"])).stdout).letter).toBeNull();
+  await action(request!.id, "decision.choose", { option: "A" });
+  expect(await show(request!.id)).toMatchObject({ letterDelivery: { state: "on_its_way" } });
+  await good();
   expect(JSON.parse((await theirs(["read", "--json"])).stdout).letter).toMatchObject({
-    text: "The sample pots will come tomorrow.", state: "read",
+    id, text: "The sample pots will come tomorrow.", state: "read",
   });
+  await good();
+  const receipt = load().letters.find(row => row.id === id)?.accepted_at;
+  expect(receipt).toBeGreaterThan(0);
+  expect(await show(request!.id)).toMatchObject({ status: "settled", letterDelivery: { state: "sent", accepted_at: receipt } });
+});
+
+const trialFaults = [
+  "decline", "unanswered", "changed draft", "transcript tap", "bridge crash",
+  "hub outage", "stopped keeper", "keeper restart", "stopped home", "unreachable mailbox", "expired signature", "wrong owner",
+] as const;
+
+it.skipIf(!realBin).each(trialFaults)("replays the trial fault: %s", async fault => {
+  const { ours, theirs, keeper, disconnectMailbox, reconnectMailbox } = realPair!;
+  const draft = await ours(["send", "larch@fern", "The sample pots will come tomorrow.", "--about", "Pots", "--json"]);
+  expect(draft.code).toBe(0);
+  const { id } = JSON.parse(draft.stdout);
+  const count = async () => {
+    const history = await theirs(["history", "--json"]);
+    expect(history.code).toBe(0);
+    return JSON.parse(history.stdout).letters.filter((row: Letter) => row.id === id && row.direction === "incoming").length;
+  };
+
+  if (fault === "hub outage") {
+    wrapper("decide", decide, 'process.env.MORNDO_HUB = "http://127.0.0.1:1";');
+    for (let i = 0; i < 3; i++) expect((await pass()).code).toBe(1);
+    expect(await requests()).toEqual([]);
+    expect(await count()).toBe(0);
+    wrapper("decide", decide);
+  }
+
+  await good();
+  const [request] = await requests();
+  hub.escalations.poll();
+  const card = decisionIdOf(hub.escalations.board().items.find(item => item.id === request!.id)!);
+  const checkCard = async (doneNote: string) => {
+    const result = await readCockpit(hub, "/api/cockpit/decisions/" + card, ownerCookie);
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({ doneNote: doneNote.startsWith("Not sent") ? expect.stringMatching(new RegExp("^" + doneNote.split(" (")[0])) : doneNote });
+  };
+  await checkCard("");
+  expect(await count()).toBe(0);
+
+  if (fault === "unanswered") {
+    clock += 9 * day;
+    ownerCookie = await signedCookie(hub);
+    hub.escalations.poll();
+    await good();
+    await checkCard("Not sent: nobody answered in time");
+  } else if (fault === "transcript tap") {
+    transcript.push({ id: "sample-tap", at: ++clock, author: { kind: "principal", name: "Owner" }, kind: "text", text: `[tap ${request!.id}] A (Send it)` });
+    hub.escalations.poll();
+    await good();
+    await checkCard("");
+  } else if (fault === "decline") {
+    await action(request!.id, "decision.choose", { option: "B" });
+    await good();
+    await checkCard("Not sent: owner chose not to send");
+  } else {
+    const snapshot = (await show(request!.id)).letter!;
+    const signer = fault === "wrong owner" ? realPair!.theirOwner : fixtureOwner;
+    const letterApproval = signer.approve(snapshot, fault === "expired signature" ? Math.floor(Date.now() / 1000) - 1 : undefined);
+    await action(request!.id, "decision.choose", { option: "A", letterApproval });
+    await checkCard("On its way");
+    if (fault === "expired signature" || fault === "wrong owner") {
+      await good();
+      await checkCard(fault === "expired signature" ? "Not sent: signature expired" : "Not sent: owner signature refused");
+      await good();
+      expect(load().calls?.filter(command => command === "release")).toHaveLength(1);
+    } else if (fault === "changed draft") {
+      const current = load();
+      current.letters[0]!.text = "Changed sample text.";
+      const row = current.letters[0]!;
+      row.digest = createHash("sha256").update(JSON.stringify([row.line, row.about, row.reply_to, row.text])).digest("hex");
+      save(current);
+      await good();
+      await checkCard("Not sent: draft changed");
+    } else {
+      if (fault === "bridge crash") {
+        postWrapper("", 'if (process.argv[2] === "release" && result.status === 0) process.kill(process.ppid, "SIGKILL");');
+        expect(await pass()).toMatchObject({ signal: "SIGKILL" });
+        postWrapper();
+        await checkCard("On its way");
+        await theirs(["list", "--json"]);
+        expect(await count()).toBe(1);
+      }
+      if (fault === "stopped keeper" || fault === "stopped home") {
+        const switchLetters = fault === "stopped keeper" ? keeper : (cmd: "stop" | "start") => ours([cmd]);
+        expect((await switchLetters("stop")).code).toBe(0);
+        await good();
+        await checkCard("Not sent: letters stopped");
+        expect(await count()).toBe(0);
+        expect((await switchLetters("start")).code).toBe(0);
+      }
+      if (fault === "unreachable mailbox") {
+        await disconnectMailbox();
+        expect((await pass()).code).toBe(1);
+        await checkCard("Not sent: mailbox not reachable (still trying)");
+        expect(await count()).toBe(0);
+        await reconnectMailbox();
+      }
+      await good();
+      await checkCard("Letter sent");
+      if (fault === "keeper restart") {
+        await disconnectMailbox();
+        expect((await theirs(["list", "--json"])).code).toBe(76);
+        await checkCard("Letter sent");
+        expect(await count()).toBe(0);
+        await reconnectMailbox();
+      }
+      await theirs(["list", "--json"]);
+      expect(await count()).toBe(1);
+      await good();
+      await theirs(["list", "--json"]);
+      expect(await count()).toBe(1);
+      return;
+    }
+  }
+  await theirs(["list", "--json"]);
+  expect(await count()).toBe(0);
+});
+
+it("keeps pre-signature history out of the bridge and owner page", async () => {
+  save({ letters: [{ ...letter(garden, "Old private garden words.", "read"), owner_approved: false }] });
+  await good();
+  expect(await messages()).toEqual([]);
+  const result = await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie);
+  expect((result.body as { html: string }).html).not.toContain("Old private garden words.");
 });
 
 it.each([0, 1, 2])("recovers an opened letter after a crash at door part %i", async accepted => {
@@ -426,7 +573,7 @@ it("recovers a letter opened by hand and distinguishes a second sender with the 
   expect(await messages()).toHaveLength(2);
 });
 
-it("files distinct decision topics when a different local sender uses the same id", async () => {
+it.skipIf(realBin)("files distinct decision topics across synthetic homes using the same id", async () => {
   save({ letters: [letter(garden, "The first draft.")] });
   await good();
   const [first] = await requests();
@@ -439,7 +586,7 @@ it("files distinct decision topics when a different local sender uses the same i
 });
 
 it("shows the full receiver line and discards when only that line changes", async () => {
-  const draft = letter(garden, "Set four pots here.");
+  const draft = letter(garden, "Set four pots here.", "draft", "Contact sample@example.invalid");
   save({ letters: [draft] });
   await good();
   const [request] = await requests();
@@ -450,6 +597,9 @@ it("shows the full receiver line and discards when only that line changes", asyn
   expect(detail.body).toMatchObject({
     blocks: expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining(line) })]),
   });
+  const page = await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie);
+  expect(page.body).toMatchObject({ html: expect.stringContaining(line) });
+  expect((page.body as { html: string }).html).not.toContain("sample@example.invalid");
   await action(request!.id, "decision.choose", { option: "A" });
   const current = load();
   Object.assign(current.letters[0]!, { line: draft.to + "#" + "3".repeat(26) });
@@ -481,10 +631,17 @@ it("reads cached opened mail even when the mailbox is unavailable", async () => 
 });
 
 it("keeps the newest escaped letters under 4 MiB and counts the omissions", async () => {
+  await good();
   const rows = Array.from({ length: 140 }, (_, i) => ({
-    ...letter(i.toString(16).padStart(16, "0"), "&".repeat(8000), "discarded", "Sample " + i),
+    ...letter(i.toString(16).padStart(16, "0"), "&".repeat(8000), "read", "Sample " + i),
     time: Math.floor(now / 1000) - 140 + i,
   }));
+  // These letters have already gone through the outside door.
+  const checkpoints = new DatabaseSync(file("bridge.sqlite"));
+  try {
+    const remember = checkpoints.prepare("INSERT INTO bridge (id, value) VALUES (?, ?)");
+    for (const row of rows) remember.run("in/" + row.from + "/" + row.id, String(row.time));
+  } finally { checkpoints.close(); }
   save({ letters: rows });
   await good();
   const r = await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie);
@@ -496,13 +653,13 @@ it("keeps the newest escaped letters under 4 MiB and counts the omissions", asyn
   expect(html).toContain(`${rows.length - included.length} older letters omitted`);
 });
 
-it("refuses a hub without owner provenance before filing or opening mail", async () => {
+it.each([null, 3, 4])("refuses hub capability %s before filing or opening mail", async version => {
   save({ letters: [letter(garden, "Prepare the trellis."), letter(pond, "Welcome to the shed.", "new")] });
   wrapper("decide", decide, `const realFetch = globalThis.fetch;
     globalThis.fetch = async (...args) => {
       const res = await realFetch(...args);
       if (!String(args[0]).includes("capabilities") || !res.ok) return res;
-      return Response.json({requests: []});
+      return Response.json({postBridgeDecisionVersion: ${JSON.stringify(version)}});
     };`);
   expect(await pass()).toMatchObject({ code: 1, log: "The hub needs post bridge decision support.\n" });
   expect(await requests()).toEqual([]);
@@ -518,22 +675,23 @@ it.each(["\u202e", "\u200b", "\u{e0061}", "\u2800", "\u0378"])("discards charact
   expect(await messages()).toEqual([expect.objectContaining({ text: "An outgoing letter was discarded by the literal display rule." })]);
 });
 
-it("discards a prefiled brief with different advice even after the owner chooses A", async () => {
+it("refuses a legacy send tap and files a new structured decision for the draft", async () => {
   const draft = letter(garden, "Stack the pots by the shed.");
   save({ letters: [draft] });
   const expected = letterBrief(draft, clock + day);
   const prefiled = await hub.post("/api/agent/decisions", {
     ...expected, headline: "Choose option A to send the outgoing letter", recommend: "A",
-  }, { authorization: `Bearer ${manager}` });
+  }, { authorization: `Bearer ${hub.agents.issue("fern-legacy", "manager").secret}` });
   expect(prefiled.status).toBe(201);
   const { id } = await prefiled.json() as { id: string };
-  await action(id, "decision.choose", { option: "A" });
+  await action(id, "decision.choose", { option: "A" }, true);
   await good();
   await good();
-  expect(load().letters[0]?.state).toBe("discarded");
+  expect(load().letters[0]?.state).toBe("draft");
   expect(load().calls).not.toContain("release");
-  expect((await show(id)).status).toBe("settled");
-  expect(await messages()).toEqual([expect.objectContaining({ text: "An outgoing letter was discarded." })]);
+  expect((await show(id)).answer).toBeNull();
+  const filed = (await requests()).find(request => request.id !== id);
+  expect(await show(filed!.id)).toMatchObject({ letter: { body: draft.text }, letterDelivery: { state: "open" } });
 });
 
 it.each([
@@ -555,31 +713,32 @@ it.each([
   expect(blocks.slice(1).map(block => block.text.slice("Text:\n".length)).join("")).toBe(text);
 });
 
-it("discards an exact brief that cannot fit the lint size limit and tells the Manager once", async () => {
+it("files the entire largest letter when duplicate prose exceeds the lint size limit", async () => {
   const text = '"'.repeat(8192);
   save({ letters: [letter(garden, text)] });
   await good();
   await good();
-  expect(await requests()).toEqual([]);
-  expect(load().letters[0]?.state).toBe("discarded");
-  expect(await messages()).toEqual([expect.objectContaining({ text: "An outgoing letter was discarded because it could not be filed for review." })]);
+  const [request] = await requests();
+  expect(await show(request!.id)).toMatchObject({ letter: { body: text } });
+  expect(load().letters[0]?.state).toBe("draft");
 });
 
-it("honors the owner's A after settlement", async () => {
+it("keeps an unsigned choice open and rejects a generic settlement", async () => {
   save({ letters: [letter(garden, "Set four pots here.")] });
   await good();
   const [request] = await requests();
-  await action(request!.id, "decision.choose", { option: "A" });
+  await action(request!.id, "decision.choose", { option: "A" }, true);
   await settle(request!.id);
   await good();
-  expect(load().letters[0]?.state).toBe("sent");
+  expect(load().letters[0]?.state).toBe("draft");
 });
 
-it("reports a discard when a decision is settled without an owner answer", async () => {
+it("reports a discard when the bridge withdraws an open letter", async () => {
   save({ letters: [letter(garden, "Use the empty shed.")] });
   await good();
   const [request] = await requests();
-  await settle(request!.id);
+  const withdrawn = await hub.post("/api/agent/decisions/" + request!.id + "/withdraw", { why: "The draft was withdrawn." }, { authorization: `Bearer ${manager}` });
+  expect(withdrawn.status).toBe(200);
   await good();
   expect(load().letters[0]?.state).toBe("discarded");
   expect(await messages()).toEqual([expect.objectContaining({ text: "An outgoing letter was discarded." })]);
@@ -670,7 +829,9 @@ it("keeps running over a history larger than a child can return in one response"
   await good();
   expect(await requests()).toHaveLength(1);
   const result = await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie);
-  expect((result.body as { html: string }).html).toContain("older letters omitted");
+  const { html } = result.body as { html: string };
+  expect(html).toContain("waits for the signature on the Mac");
+  expect(html).not.toContain("x".repeat(256));
 }, 60_000);
 
 it("uses literal sender arguments and gives other senders a turn after open failures", async () => {
@@ -685,7 +846,7 @@ it("uses literal sender arguments and gives other senders a turn after open fail
   ]));
 }, 60_000);
 
-it("recovers a lost filing from version one after its topic changes and its draft vanishes", async () => {
+it("recovers a lost filing by its immutable topic when the draft vanishes", async () => {
   save({ letters: [letter(garden, "A draft to review.")] });
   wrapper("decide", decide, `if (process.argv[2] === "new") {
     const {spawnSync} = await import("node:child_process");
@@ -700,7 +861,7 @@ it("recovers a lost filing from version one after its topic changes and its draf
     method: "PUT", headers: { "content-type": "application/json", authorization: `Bearer ${manager}` },
     body: JSON.stringify({ ...brief, topic: "A revised topic for the shed" }),
   });
-  expect(restated.status).toBe(201);
+  expect(restated.status).toBe(409);
   save({ letters: [] });
   wrapper("decide", decide);
   await good();
@@ -708,25 +869,26 @@ it("recovers a lost filing from version one after its topic changes and its draf
   expect((await show(request!.id)).status).toBe("settled");
 });
 
-it("reports a second refusal even while the first remains in history", async () => {
+it("reports distinct refusals and omits the old unsigned missing count", async () => {
   const note = { time: Math.floor(clock / 1000), message: "REFUSED a letter: the sender's line was not added", reported: true, sender: "" };
   save({ letters: [], notices: [note] });
   await good();
   await good();
   expect(await messages()).toHaveLength(1);
-  const missing = { ...note, message: "2 letter(s) from larch@fern are missing" };
+  const missing = { ...note, missing: 2, message: "2 letter(s) from larch@fern are missing" };
   save({ letters: [], notices: [note, note, missing] });
   await good();
   await good();
   const delivered = await messages();
-  expect(delivered).toHaveLength(3);
-  expect(delivered.filter(item => (item as { text: string }).text === "The letter home or mailbox refused an operation.")).toHaveLength(2);
-  expect(delivered).toContainEqual(expect.objectContaining({ text: "The letter home reported missing letters." }));
+  expect(delivered).toEqual([
+    expect.objectContaining({ text: "The letter home or mailbox refused an operation." }),
+    expect.objectContaining({ text: "The letter home or mailbox refused an operation." }),
+  ]);
 });
 
 async function settle(id: string) {
   const r = await hub.post("/api/agent/decisions/" + id + "/settle", {}, { authorization: `Bearer ${manager}` });
-  expect(r.status).toBe(200);
+  expect(r.status).toBe(400);
 }
 
 it("requires the label the owner saw as well as an authentic A", async () => {
@@ -758,12 +920,11 @@ it("allows visible emoji, umlauts, tabs and line breaks in an exact draft", asyn
   expect(load().letters[0]?.state).toBe("sent");
 });
 
-it("reports an external send after an approved attempt leaves the draft unsealed", async () => {
+it("reports an external send after an unsigned choice leaves the draft unsealed", async () => {
   save({ letters: [letter(garden, "The side door is open.")] });
   await good();
   const [request] = await requests();
-  await action(request!.id, "decision.choose", { option: "A" });
-  postWrapper('if (process.argv[2] === "release") process.exit(67);');
+  await action(request!.id, "decision.choose", { option: "A" }, true);
   await good();
   const current = load();
   expect(current.letters[0]?.state).toBe("draft");
@@ -780,4 +941,148 @@ it("discards a draft with an invisible character in its saved receiver", async (
   expect(await requests()).toEqual([]);
   expect(load().letters[0]?.state).toBe("discarded");
   expect(await messages()).toEqual([expect.objectContaining({ text: "An outgoing letter was discarded by the literal display rule." })]);
+});
+
+it.each(["discard", "remove"])("review closes a filed draft after local %s", async how => {
+  save({ letters: [letter(garden, "A dry seed tray.")] });
+  await good();
+  const [request] = await requests();
+  if (realPair) expect((await realPair.ours(how === "discard" ? [how, garden] : [how, "larch@fern"])).code).toBe(0);
+  else {
+    const current = load();
+    current.letters[0]!.state = "discarded";
+    save(current);
+  }
+  await good();
+  expect(await show(request!.id)).toMatchObject({ letterDelivery: { state: "not_sent", reason: "draft_changed" } });
+});
+
+it("review masks a private correspondent line even on discarded drafts", async () => {
+  const draft = letter(garden, "A dry seed tray.", "discarded");
+  save({ letters: [draft] });
+  await good();
+  writeFileSync(file("words"), "larch\n");
+  await good();
+  const page = await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie);
+  expect(page.body).toMatchObject({ html: expect.stringContaining("To: [redacted]") });
+  expect((page.body as { html: string }).html).not.toContain(draft.line);
+});
+
+it("review names key-shaped drafts on the owner page without filing them", async () => {
+  const sample = ["sk", "ant", "sample".repeat(4)].join("-");
+  save({ letters: [letter(garden, "A sample value " + sample)] });
+  await good();
+  expect(await requests()).toEqual([]);
+  const page = await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie);
+  expect(page.body).toMatchObject({ html: expect.stringContaining("contains something that looks like a key") });
+  expect((page.body as { html: string }).html).not.toContain(sample);
+});
+
+it.skipIf(!realBin).each(["expired", "untimed"])("keeps the card and real outbox consistent after an %s send", async fault => {
+  const { home, ours, theirs } = realPair!;
+  const stateFile = join(home, "state.json");
+  const homeState = () => JSON.parse(readFileSync(stateFile, "utf8"));
+  const state = homeState();
+  const upstream = String(state.url);
+  let interrupted = true;
+  let submissions = 0;
+  const proxy = createServer((request, response) => {
+    void (async () => {
+      const isSend = request.url === "/send";
+      if (isSend) submissions++;
+      if (isSend && interrupted && fault === "expired") {
+        request.resume();
+        response.writeHead(503).end("{}");
+        return;
+      }
+      request.setEncoding("utf8");
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      const reply = await fetch(upstream + request.url, {
+        method: "POST", body,
+        headers: { authorization: request.headers.authorization ?? "", "content-type": "application/json" },
+      });
+      const json = await reply.text();
+      response.writeHead(reply.status).end(isSend && interrupted ? "{}" : json);
+    })().catch(() => response.destroy());
+  });
+  proxy.listen(0, "127.0.0.1");
+  try {
+    await once(proxy, "listening");
+    const address = proxy.address();
+    if (!address || typeof address === "string") throw new Error("test proxy has no port");
+    writeFileSync(stateFile, JSON.stringify({ ...state, url: `http://127.0.0.1:${address.port}` }));
+    const draft = await ours(["send", "larch@fern", "The sample seed tray is ready.", "--json"]);
+    expect(draft.code).toBe(0);
+    const { id } = JSON.parse(draft.stdout);
+    await good();
+    const [request] = await requests();
+    const snapshot = (await show(request!.id)).letter!;
+    const proof = fixtureOwner.approve(snapshot);
+    await action(request!.id, "decision.choose", { option: "A", letterApproval: proof });
+    await good();
+    const held = homeState();
+    expect(held.outbox).toMatchObject([{ id }]);
+    expect(await show(request!.id)).toMatchObject({ letterDelivery: {
+      state: "on_its_way", reason: fault === "expired" ? "mailbox_busy" : "mailbox_receipt_pending",
+    } });
+    interrupted = false;
+    writeFileSync(stateFile, JSON.stringify({ ...held, now: proof.expires_at + 1 }));
+    await good();
+    expect(homeState().outbox).toEqual([]);
+    expect((await ours(["list", "--json"])).code).toBe(0);
+    expect(submissions).toBe(1);
+    expect(await show(request!.id)).toMatchObject({ letterDelivery: fault === "expired"
+      ? { state: "not_sent", reason: "signature_expired" }
+      : { state: "sent", accepted_at: expect.any(Number) } });
+    const got = await theirs(["list", "--json"]);
+    expect(got.code).toBe(0);
+    expect(JSON.parse(got.stdout).letters).toHaveLength(fault === "expired" ? 0 : 1);
+  } finally {
+    await new Promise<void>(resolve => proxy.close(() => resolve()));
+  }
+}, 30_000);
+
+it.skipIf(!realBin)("security publishes current pair codes and unacknowledged pin changes", async () => {
+  const { ours } = realPair!;
+  const status = JSON.parse((await ours(["status", "--json"])).stdout);
+  const peer = status.correspondents["larch@fern"];
+  await good();
+  const getPage = async () => (await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie)).body as { html: string };
+  const page = await getPage();
+  const day = new Date(peer.pinned_at * 1000).toISOString().slice(0, 10);
+  expect(page.html).toContain(peer.line + " · " + peer.compare_code + " · " + day);
+  expect(page.html).toContain("Pin changes to review");
+  expect((await ours(["pins-seen", String(status.pin_changes.at(-1).id)])).code).toBe(0);
+  await good();
+  expect((await getPage()).html).not.toContain("Pin changes to review");
+});
+
+it.skipIf(!realBin)("files only a short cleaned excerpt of the letter being answered", async () => {
+  const { ours, theirs, theirOwner } = realPair!;
+  const parent = await approvedSend(theirs, theirOwner, ["reed@cove", "S".repeat(220), "--about", "Sample parent"]);
+  await good();
+  expect((await ours(["send", "larch@fern", "The sample reply.", "--reply", "larch@fern/" + parent])).code).toBe(0);
+  await good();
+  const [request] = await requests();
+  expect(await show(request!.id)).toMatchObject({
+    answers: { subject: "Sample parent", opening: "S".repeat(200) },
+    letter: { thread: parent, reply: "larch@fern/" + parent, body: "The sample reply." },
+  });
+});
+
+it("refuses an overlong approval before running post release", async () => {
+  save({ letters: [letter(garden, "A dry seed tray.")] });
+  await good();
+  const [request] = await requests();
+  const snapshot = (await show(request!.id)).letter!;
+  const proof = fixtureOwner.approve(snapshot, Math.floor(Date.now() / 1000) + 3900);
+  await action(request!.id, "decision.choose", { option: "A", letterApproval: proof });
+  const deliverable_until = proof.expires_at + 300;
+  expect(await show(request!.id)).toMatchObject({ letterDelivery: { state: "on_its_way", deliverable_until } });
+  await good();
+  expect(load().calls).not.toContain("release");
+  expect(await show(request!.id)).toMatchObject({
+    letterDelivery: { state: "not_sent", reason: "approval_refused", deliverable_until },
+  });
 });

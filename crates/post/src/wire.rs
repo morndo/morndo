@@ -99,6 +99,13 @@ pub struct Send {
     pub envelope: Envelope,
 }
 
+#[derive(Deserialize)]
+pub struct ReceiptRequest {
+    pub name: String,
+    pub token: String,
+    pub id: String,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Fetch {
     pub name: String,

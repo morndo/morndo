@@ -743,7 +743,10 @@ private struct NeedsYouBox: View {
             .disabled(topic.acting)
             .accessibilityIdentifier("topic.decision.approve")
         case .nothing:
-            EmptyView()
+            if let id = decision.decisionId, case .approve = TopicWords.offer(decision) {
+                Button("Open") { model.navigate(to: .decision(id)) }
+                    .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+            }
         }
         if let lane = decision.laneId {
             Button { model.navigate(to: .lane(lane)) } label: { Text(decision.why ?? "Why").lineLimit(1).fixedSize() }

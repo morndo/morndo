@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import Database from "better-sqlite3";
 import { Store } from "../src/adapters/store.ts";
-import { MIGRATIONS, SCHEMA_VERSION, migrate } from "../src/adapters/migrations.ts";
+import { MIGRATIONS, migrate } from "../src/adapters/migrations.ts";
 import { ScheduledBriefs, type BriefFact } from "../src/application/scheduled-briefs.ts";
 
 const dirs: string[] = [];
@@ -159,7 +159,7 @@ it.each([
   expect(f.service.file(body)).toMatchObject({ ok: false, error: expect.stringContaining(detail) });
 });
 
-it("ranks and caps facts, records misses, prunes history and leaves an older hub compatible", async () => {
+it("ranks and caps facts, records misses and prunes history above the rollback floor", async () => {
   const f = rig("2026-03-29T12:52:00+02:00");
   f.service.start();
   f.facts(Array.from({ length: 31 }, (_, i) => ({
@@ -173,7 +173,8 @@ it("ranks and caps facts, records misses, prunes history and leaves an older hub
   f.move("2026-03-29T18:01:00+02:00");
   await f.service.tick();
   expect(f.service.list()).toContainEqual(expect.objectContaining({ slot: "2026-03-29T13:00", state: "unknown" }));
-  expect(migrate(f.store.db, MIGRATIONS.filter(m => m.version < 50))).toEqual({ from: SCHEMA_VERSION, to: SCHEMA_VERSION });
+  expect(() => migrate(f.store.db, MIGRATIONS.filter(m => m.version < 50)))
+    .toThrow(expect.objectContaining({ name: "DatabaseFromFuture" }));
   f.move("2026-05-01T10:00:00+02:00");
   f.service.prune();
   expect(f.service.list().some(row => row.slot.startsWith("2026-03-29"))).toBe(false);

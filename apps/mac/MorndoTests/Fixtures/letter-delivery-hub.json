@@ -1,0 +1,20 @@
+{
+  "underway": {
+    "state": "on_its_way",
+    "reason": null,
+    "accepted_at": null,
+    "deliverable_until": 2000000300
+  },
+  "stopped": {
+    "state": "on_its_way",
+    "reason": "stopped",
+    "accepted_at": null,
+    "deliverable_until": 2000000300
+  },
+  "failed": {
+    "state": "not_sent",
+    "reason": "draft_changed",
+    "accepted_at": null,
+    "deliverable_until": 2000000300
+  }
+}

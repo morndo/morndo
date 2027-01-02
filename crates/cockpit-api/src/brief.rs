@@ -64,6 +64,10 @@ pub struct BriefTopic {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BriefDecision {
+    /// Inline approval or completion label. An empty label requires opening the question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approve_label: Option<String>,
+
     /// Older hubs had one queue of decisions.
     #[serde(default, skip_serializing_if = "DecisionNeed::is_decision")]
     pub need: DecisionNeed,

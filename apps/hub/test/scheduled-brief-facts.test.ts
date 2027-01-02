@@ -8,7 +8,7 @@ it("names the calendar day and time in the workspace zone for due and put-off wo
   const asks = dates.map((date, index) => ({
     id: `sample-${index}`, version: "sample-version", title: `Check sample ${index}`,
     asker: { name: "Sample manager", workerId: null }, decision: null,
-    deadline: index === 3 ? null : Date.parse(date), status: "open", answerable: null, need: "time",
+    deadline: index === 3 ? null : Date.parse(date), status: "open", answerable: null, need: "time", options: [],
   }) as unknown as EscalationView);
   const facts = scheduledFacts({ overnightSinceAt: 0, topics: [], laneTopic: () => null }, asks,
     ask => ask === asks[3] ? Date.parse(dates[3]!) : null, 0, now, "Europe/Berlin", () => undefined);

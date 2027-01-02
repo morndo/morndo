@@ -7,7 +7,8 @@ fn key_and_line_work_offline() {
     let line = home.run(&["key", "alder@fern", "--drafts"]).ok().out;
     assert!(line.starts_with("alder@fern#"));
     assert_eq!(home.run(&["line"]).ok().out, line);
-    assert_eq!(home.run(&["key", "alder@fern"]).code, Some(69));
+    assert_eq!(home.run(&["key", "alder@fern"]).ok().out, line);
+    assert_eq!(home.run(&["key", "sedge@hollow"]).code, Some(69));
 }
 
 use serde_json::{Value, json};
@@ -132,7 +133,7 @@ fn mailbox_stop_interrupts_wait_and_fences_cached_unread_mail() {
     wait_stops(&p, || {
         p.mail.admin(&["stop"]).ok();
     });
-    assert_eq!(p.a.run(&["send", "bob@lab", "kept"]).code, Some(70));
+    assert_eq!(p.a.transmit(&["send", "bob@lab", "kept"]).code, Some(70));
     p.mail.admin(&["start"]).ok();
     p.a.send("bob@lab", "cached");
     assert_eq!(p.b.run(&["list"]).ok().lines().len(), 1);
@@ -164,12 +165,15 @@ fn draft(p: &Pair, text: &str) -> (String, String) {
 }
 
 #[test]
-fn release_checks_the_digest_and_the_current_draft() {
+fn release_checks_the_signature_and_the_current_draft() {
     let p = draft_pair();
     let (id, digest) = draft(&p, "draft under review");
     assert_eq!(digest.len(), 64);
     assert_eq!(p.a.json(&["drafts"])["letters"][0]["digest"], digest);
-    assert_eq!(p.a.run(&["release", &id, &"0".repeat(64)]).code, Some(68));
+    let proof = p.a.proof(&id);
+    let mut invalid = proof.clone();
+    invalid["signature"] = json!("invalid");
+    assert_eq!(p.a.release(&id, &invalid).code, Some(67));
     let file = p.a.0.join("state.json");
     let original = fs::read_to_string(&file).unwrap();
     fs::write(
@@ -177,13 +181,13 @@ fn release_checks_the_digest_and_the_current_draft() {
         original.replace("draft under review", "changed after review"),
     )
     .unwrap();
-    assert_eq!(p.a.run(&["release", &id, &digest]).code, Some(68));
+    assert_eq!(p.a.release(&id, &proof).code, Some(68));
     assert!(p.b.run(&["list"]).ok().lines().is_empty());
     fs::write(&file, original).unwrap();
     p.a.run(&["stop"]).ok();
-    assert_eq!(p.a.run(&["release", &id, &digest]).code, Some(70));
+    assert_eq!(p.a.release(&id, &proof).code, Some(70));
     p.a.run(&["start"]).ok();
-    p.a.run(&["release", &id, &digest]).ok();
+    p.a.release(&id, &proof).ok();
     assert!(p.b.read().contains("draft under review"));
     assert_eq!(p.a.json(&["status"])["drafts"], true);
     let (id, _) = draft(&p, "discarded note");
@@ -195,9 +199,11 @@ fn release_checks_the_digest_and_the_current_draft() {
 fn release_restarts_at_each_send_boundary_without_sending_twice() {
     for point in ["released", "sealed", "sent"] {
         let p = draft_pair();
-        let (id, digest) = draft(&p, "once after release");
-        assert_eq!(p.a.crash(point, &["release", &id, &digest]).code, None);
-        p.a.run(&["release", &id, &digest]).ok();
+        let (id, _) = draft(&p, "once after release");
+        let proof = p.a.proof(&id);
+        let crashed = p.a.crash_approved_release(point, &id, &proof);
+        assert_eq!(crashed.code, None, "{}", crashed.all());
+        p.a.release(&id, &proof).ok();
         assert_eq!(p.b.run(&["list"]).ok().lines().len(), 1);
         assert!(p.b.read().contains("once after release"));
         assert_eq!(p.a.json(&["history"])["letters"][0]["state"], "sent");
@@ -211,34 +217,41 @@ fn mailbox_enforces_a_sliding_day_and_counts_a_retried_send_once() {
     let clock = p.mail.store.join("clock");
     fs::write(&clock, NOW.to_string()).unwrap();
     assert_eq!(
-        p.a.crash("sent", &["send", "bob@lab", "first only once"])
+        p.a.crash_release("sent", &["send", "bob@lab", "first only once"])
             .code,
         None
     );
     for _ in 1..20 {
         p.a.send("bob@lab", "within limit");
     }
-    let denied = p.a.run(&["send", "bob@lab", "next day"]);
+    let denied = p.a.transmit(&["send", "bob@lab", "next day"]);
     assert_eq!(denied.code, Some(77), "{}", denied.all());
     assert!(denied.err.contains(&(NOW + DAY).to_string()));
     p.b.clock(NOW);
     assert_eq!(p.b.run(&["list"]).ok().lines().len(), 20);
     fs::write(&clock, (NOW - 3600).to_string()).unwrap();
     p.a.clock(NOW - 3600);
-    assert_eq!(p.a.run(&["send", "bob@lab", "still held"]).code, Some(77));
+    assert_eq!(
+        p.a.transmit(&["send", "bob@lab", "still held"]).code,
+        Some(77)
+    );
     fs::write(&clock, (NOW + DAY).to_string()).unwrap();
     p.a.clock(NOW + DAY);
+    p.b.clock(NOW + DAY);
     p.a.run(&["list"]).ok();
+    assert!(p.a.state()["outbox"].as_array().unwrap().is_empty());
+    p.a.send("bob@lab", "A fresh approval the next day");
     p.b.run(&["list"]).ok();
-    assert_eq!(
-        p.b.json(&["history"])["letters"].as_array().unwrap().len(),
-        22
-    );
+    let history = p.b.json(&["history"]);
+    let letters = history["letters"].as_array().unwrap();
+    assert_eq!(letters.len(), 21);
+    assert!(letters.iter().any(|letter| letter["time"] == NOW + DAY));
 }
 
 #[test]
 fn receiver_holds_the_twenty_first_even_when_mailbox_allows_it() {
     let p = pair();
+    p.a.clock(NOW);
     for index in 0..20 {
         p.a.send("bob@lab", &format!("note-{index}"));
     }
@@ -255,7 +268,7 @@ fn receiver_holds_the_twenty_first_even_when_mailbox_allows_it() {
             *captured.lock().unwrap() = Some(envelope);
         }
     });
-    assert_eq!(p.a.run(&["send", "bob@lab", "note-20"]).code, Some(77));
+    assert_eq!(p.a.transmit(&["send", "bob@lab", "note-20"]).code, Some(77));
     p.proxy.on_response(move |path, value| {
         if path == "/fetch"
             && value["more"] != true
@@ -366,7 +379,8 @@ fn default_home_permissions_and_redacted_errors() {
             *v = json!({ "curve": secret, "ed": "private-words-in-reply" });
         }
     });
-    let bad = p.a.run(&["send", "bob@lab", "private-words-in-letter"]);
+    let bad =
+        p.a.transmit(&["send", "bob@lab", "private-words-in-letter"]);
     assert_eq!(bad.code, Some(67));
     assert!(!bad.all().contains("private-words"));
     assert!(!bad.all().contains(p.a.state()["token"].as_str().unwrap()));
@@ -380,7 +394,7 @@ fn history_keeps_both_directions_and_removes_expired_text_on_an_offline_command(
     p.a.send("bob@lab", "outgoing iris");
     let opened = p.b.json(&["read"]);
     assert_eq!(opened["letter"]["text"], "outgoing iris");
-    p.b.run(&[
+    p.b.transmit(&[
         "send",
         "alice@lab",
         "incoming fern",

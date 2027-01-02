@@ -750,7 +750,7 @@ export function startHttp(p: {
 
   // ADR-0023: file, restate, list and close a decision brief. Same door as the board (a bearer token, no cookie).
   const briefStatus = (problem: string) =>
-    problem === "unknown" ? 404 : problem === "not_allowed" ? 403 : problem === "ref_taken" || problem === "too_many_open" ? 409 : 400;
+    problem === "unknown" ? 404 : problem === "not_allowed" ? 403 : problem === "ref_taken" || problem === "too_many_open" || problem === "letter_immutable" ? 409 : 400;
   async function readBriefBody(req: IncomingMessage): Promise<Filing> {
     const type = req.headers["content-type"] ?? "";
     if (type.split(";")[0]?.trim().toLowerCase() === "application/vnd.morndo.brief+json") {
@@ -787,7 +787,7 @@ export function startHttp(p: {
       return;
     }
     if (path === "/api/agent/decisions" && method === "GET") {
-      if (q.get("capabilities") === "1") return json(res, 200, { postBridgeDecisionVersion: 3 });
+      if (q.get("capabilities") === "1") return json(res, 200, { postBridgeDecisionVersion: 5 });
       const letterTopic = q.get("letter_topic");
       if (letterTopic !== null) return json(res, 200, { filing: briefs.firstLetterFiling(actor, letterTopic) });
       const listed = briefs.list(actor, { open: q.get("open") === "1", drafts: q.get("drafts") === "1" });
@@ -803,7 +803,7 @@ export function startHttp(p: {
       res.end(picture.bytes);
       return;
     }
-    const one = /^\/api\/agent\/decisions\/([A-Za-z0-9_-]{1,32})(?:\/(withdraw|settle|forward|decline))?$/.exec(path);
+    const one = /^\/api\/agent\/decisions\/([A-Za-z0-9_-]{1,32})(?:\/(withdraw|settle|forward|decline|letter-delivery))?$/.exec(path);
     if (!one) throw new HttpError(404, "no such route");
     const id = one[1] ?? "";
     const action = one[2];
@@ -815,6 +815,7 @@ export function startHttp(p: {
     if (method !== "POST" || !action) throw new HttpError(404, "no such route");
     if (action === "forward") return briefAnswer(res, briefs.forward(actor, id, q.get("again")));
     const body = await readJson(req);
+    if (action === "letter-delivery") return briefAnswer(res, briefs.reportLetter(actor, id, body));
     if (action === "decline") return briefAnswer(res, briefs.decline(actor, id, typeof body.why === "string" ? body.why : ""));
     if (action === "withdraw") return briefAnswer(res, briefs.withdraw(actor, id, typeof body.why === "string" ? body.why : ""));
     return briefAnswer(res, briefs.settle(actor, id, typeof body.note === "string" ? body.note : null));
@@ -969,6 +970,7 @@ export function startHttp(p: {
       if ("error" in input) {
         return json(res, input.status, { error: input.error }, input.close ? { ...noStore, Connection: "close" } : noStore);
       }
+      if (input.slug === "letters" && !who.token.scopes.includes("post-bridge")) return json(res, 403, { error: "not_allowed" }, noStore);
       const result = pages.put(who.actor, input, clock());
       if ("error" in result) return json(res, result.error === "not_yours" ? 403 : 409, { error: result.error }, noStore);
       pageChanged(input.slug);

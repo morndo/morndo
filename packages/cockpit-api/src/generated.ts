@@ -263,6 +263,7 @@ export type Command =
        * Identifier of a decision.
        */
       decisionId: string;
+      letterApproval?: LetterApproval | null;
       /**
        * Key of the option chosen, from the decision's `options`.
        */
@@ -1424,6 +1425,8 @@ export type ErrorCode =
   | "rateLimited"
   | "unauthorized"
   | "step_up_required"
+  | "letter_signature_required"
+  | "letter_approval_mismatch"
   | "unavailable"
   | "signInNeeded";
 /**
@@ -3027,6 +3030,8 @@ export interface ApiError {
     | "rateLimited"
     | "unauthorized"
     | "step_up_required"
+    | "letter_signature_required"
+    | "letter_approval_mismatch"
     | "unavailable"
     | "signInNeeded";
   /**
@@ -3794,6 +3799,10 @@ export interface WrittenBriefBlock {
  * via the `definition` "BriefDecision".
  */
 export interface BriefDecision {
+  /**
+   * Inline approval or completion label. An empty label requires opening the question.
+   */
+  approveLabel?: string | null;
   /**
    * Whether this reader may decide. The owner always may. A reader with full topic access may
    * decide through a decision right assigned to them for this rule, except on a goal change.
@@ -4708,6 +4717,35 @@ export interface CommentWords {
    * Inclusive UTF-16 offset in the field.
    */
   start: number;
+}
+/**
+ * The hub binds this proof to the filed letter. Post verifies the signature.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "LetterApproval".
+ */
+export interface LetterApproval {
+  expires_at: number;
+  letter: Letter;
+  nonce: string;
+  signature: string;
+}
+/**
+ * Exact morndo-post v1 approval snapshot. Text is literal, including whitespace.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "Letter".
+ */
+export interface Letter {
+  body: string;
+  id: string;
+  purpose: string;
+  receiver_line: string;
+  reply: string | null;
+  sender_line: string;
+  subject: string;
+  thread: string;
+  version: number;
 }
 /**
  * Context supplied by a composer when sending a message.
@@ -5727,6 +5765,10 @@ export interface DecisionQueueView {
  */
 export interface QueueItem {
   /**
+   * Inline approval or completion label. An empty label requires opening the question.
+   */
+  approveLabel?: string | null;
+  /**
    * Whether this reader may decide. The owner always may. A reader with full topic access may
    * decide through a decision right assigned to them for this rule, except on a goal change.
    * When false, show the decision and name who decides, and hide Approve, Decline and Undo.
@@ -5750,6 +5792,7 @@ export interface QueueItem {
    * When this owner's row returns to the active queue.
    */
   laterUntil?: Timestamp | null;
+  letterDelivery?: LetterDelivery | null;
   minutes?: number | null;
   /**
    * Older hubs had one queue of decisions.
@@ -5968,6 +6011,24 @@ export interface PriorityChange {
   to: number;
 }
 /**
+ * Mailbox handoff status, independent of the owner answer.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "LetterDelivery".
+ */
+export interface LetterDelivery {
+  /**
+   * UTC Unix seconds from the mailbox receipt.
+   */
+  accepted_at: number | null;
+  /**
+   * UTC Unix seconds through which an already mailed letter can still arrive.
+   */
+  deliverable_until?: number | null;
+  reason: string | null;
+  state: string;
+}
+/**
  * An internal link resolved by the client.
  */
 export interface Target7 {
@@ -6065,6 +6126,7 @@ export interface DecisionSection {
  * via the `definition` "DecisionView".
  */
 export interface DecisionView {
+  answers?: LetterAnswerContext | null;
   /**
    * Approve label for this record.
    */
@@ -6145,6 +6207,9 @@ export interface DecisionView {
    * When this owner's row returns to the active queue.
    */
   laterUntil?: Timestamp | null;
+  letter?: Letter | null;
+  letterDelivery?: LetterDelivery | null;
+  letterSummary?: LetterSummary | null;
   /**
    * Minutes for this record.
    */
@@ -6229,6 +6294,16 @@ export interface DecisionView {
   whyYours: string | null;
 }
 /**
+ * A short, unsigned excerpt of the letter being answered.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "LetterAnswerContext".
+ */
+export interface LetterAnswerContext {
+  opening: string;
+  subject: string;
+}
+/**
  * A preset that the hub can currently accept and when it actually returns.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -6248,6 +6323,17 @@ export interface LaterOffer {
 export interface LaterDates {
   first: string;
   last: string;
+}
+/**
+ * Details the hub keeps after removing the body and approval.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "LetterSummary".
+ */
+export interface LetterSummary {
+  receiver_line: string;
+  sender_line: string;
+  subject: string;
 }
 /**
  * Next step for the cockpit.

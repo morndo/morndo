@@ -841,6 +841,28 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `),
   },
+  {
+    version: 55,
+    name: "delivery receipts for signed letters",
+    compat: "additive",
+    up: db => db.exec("ALTER TABLE decision_briefs ADD COLUMN letter_delivery TEXT"),
+  },
+  {
+    version: 56,
+    name: "require a hub that protects owner-signed letter decisions",
+    compat: "breaking",
+    // The runner raises the floor in the same transaction.
+    up: () => {},
+  },
+  {
+    version: 57,
+    name: "require the hub that limits access to stored letters",
+    compat: "breaking",
+    up: db => db.exec(`
+      DELETE FROM own_pages WHERE slug = 'letters'
+        AND owner_token IN (SELECT id FROM agent_tokens WHERE instr(',' || scopes || ',', ',post-bridge,') > 0)
+    `),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

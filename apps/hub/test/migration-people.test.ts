@@ -42,13 +42,13 @@ function fromTip(db: Database.Database) {
 
 const rows = (db: Database.Database) => ["pairing_tokens", "endpoints", "sessions"].map(table => db.prepare(`SELECT * FROM ${table}`).all());
 
-it("the people migration is breaking and raises the floor; every other migration stays additive and lints clean", () => {
+it("only people and signed letters raise the schema floor", () => {
   const entry = MIGRATIONS.find(item => item.name === PEOPLE);
   expect(entry?.compat).toBe("breaking");
-  expect(MIGRATIONS.filter(item => item.compat !== "additive").map(item => item.name)).toEqual([PEOPLE]);
+  expect(MIGRATIONS.filter(item => item.compat !== "additive").map(item => item.name)).toEqual([PEOPLE, "require a hub that protects owner-signed letter decisions", "require the hub that limits access to stored letters"]);
   expect(lintMigrations(MIGRATIONS)).toEqual([]);
   const db = new Database(":memory:");
-  try { expect(schemaFloor(db, migrate(db).to)).toBe(entry?.version); }
+  try { expect(schemaFloor(db, migrate(db).to)).toBe(57); }
   finally { db.close(); }
 });
 

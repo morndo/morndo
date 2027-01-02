@@ -138,6 +138,7 @@ struct QuestionAttentionTests {
 
     @Test func anApprovalsOwnReadPostsTheNewBriefOnce() async throws {
         let hub = MockHub.gtm()
+        hub.reply(Path.decision("pear"), "decision-d1")
         try serveAttention(hub, waiting: false, rows: [question("pear")])
         let (model, attention, notices, _) = try await observedApp(hub, store: MemoryStore())
         await model.start()

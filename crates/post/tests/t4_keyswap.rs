@@ -35,7 +35,7 @@ fn a_swapped_key_on_second_contact_is_refused() {
             if c.is_null() { honest_c } else { c },
             if e.is_null() { honest_e } else { e },
         );
-        let refused = p.a.run(&["send", "bob@lab", "SECRET-after-swap"]);
+        let refused = p.a.transmit(&["send", "bob@lab", "SECRET-after-swap"]);
         assert_eq!(refused.code, Some(67), "{}", refused.all());
         assert!(
             refused.err.contains("REFUSED") && refused.err.contains("key"),
@@ -69,13 +69,19 @@ fn add_pins_the_line_before_first_contact() {
     let p = pair();
     let (curve, ed) = keys_of_mallory(&p);
     swap(&p, curve.clone(), ed.clone());
-    assert_eq!(p.a.run(&["send", "bob@lab", "wrong key"]).code, Some(67));
+    assert_eq!(
+        p.a.transmit(&["send", "bob@lab", "wrong key"]).code,
+        Some(67)
+    );
     p.proxy.honest();
     p.a.add(&p.b);
     p.a.send("bob@lab", "right key");
     assert!(p.b.read().contains("right key"));
     swap(&p, curve, ed);
-    assert_eq!(p.a.run(&["send", "bob@lab", "wrong again"]).code, Some(67));
+    assert_eq!(
+        p.a.transmit(&["send", "bob@lab", "wrong again"]).code,
+        Some(67)
+    );
 }
 
 #[test]
@@ -98,7 +104,7 @@ fn a_one_time_key_with_a_bad_signature_and_an_empty_supply_are_refused() {
                 base64::Engine::encode(&base64::prelude::BASE64_STANDARD_NO_PAD, [7u8; 64]).into();
         }
     });
-    let bad = p.a.run(&["send", "bob@lab", "x"]);
+    let bad = p.a.transmit(&["send", "bob@lab", "x"]);
     assert_eq!(bad.code, Some(67), "{}", bad.all());
     assert!(bad.err.contains("signature"), "{}", bad.err);
     p.proxy.honest();
@@ -109,7 +115,7 @@ fn a_one_time_key_with_a_bad_signature_and_an_empty_supply_are_refused() {
         let h = Home::new();
         p.mail.admit(&h, &format!("s{i}@lab"), &p.proxy.url, false);
         h.add(&p.b);
-        let sent = h.run(&["send", "bob@lab", "x"]);
+        let sent = h.transmit(&["send", "bob@lab", "x"]);
         homes.push(h);
         if sent.code != Some(0) {
             ran_out = Some(sent);

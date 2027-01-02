@@ -83,7 +83,7 @@ describe("the pool's word on a seat (U15)", () => {
   });
 
   it("a token's scopes are a closed list", () => {
-    expect(AGENT_SCOPES).toEqual(["usage-pool", "outside"]);
+    expect(AGENT_SCOPES).toEqual(["usage-pool", "outside", "post-bridge"]);
   });
 });
 

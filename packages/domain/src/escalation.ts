@@ -1,3 +1,4 @@
+import type { LetterApproval } from "./letter.ts";
 // Escalation context on the web endpoint (docs/domain.md "Escalation", ADR-0006 addendum "Decisions"): what waits for
 // the principal's call, and his Decision on it. The sources (the manager's needs-you list and its button messages,
 // worker questions and menus) reach this only through adapters, as Sightings. The rules here decide what is still
@@ -60,7 +61,7 @@ export type SeenAnswer = { key: string; label: string; at: number };
 // endpoint, such as the chat bot), shown so nobody answers twice; it is never taken as this endpoint's Decision.
 export type Sighting = { ask: Ask; source: SourceState; answered: SeenAnswer | null };
 
-export type Choice = { kind: "option"; key: string } | { kind: "words"; text: string };
+export type Choice = { kind: "option"; key: string; letterApproval?: LetterApproval } | { kind: "words"; text: string };
 export type DecidedChoice = { kind: "option"; key: string; label: string } | { kind: "words" };
 // A choice as a Decision keeps it (E9): an option with the label `options` give it (its key when they don't), or
 // words, never their text. The one place a Decision's label is looked up (round 4.8 of the PR #55 review).
@@ -86,6 +87,8 @@ export type Decision = {
   sessionId: SessionId | null;
   delivery?: Delivery | undefined;
   briefVersion?: number;
+  letterApproval?: LetterApproval;
+  letterApprovalRetired?: true;
 };
 
 // Where a Decision stands for the endpoint reading it — the via the feed and the board send, one value per client:

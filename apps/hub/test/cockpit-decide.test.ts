@@ -99,6 +99,12 @@ async function start({ items = [pricing, colour], screen = false, signIn = false
     const got = await read("decisions");
     return expectContract<DecisionQueueView>("DecisionQueueView", got.status, got.body);
   };
+  const quickLabels = async (id: string) => {
+    const [got, decisions] = await Promise.all([read("brief"), queue()]);
+    const brief = expectContract<BriefView>("BriefView", got.status, got.body);
+    return [brief.decisions.find(row => row.id === id)?.approveLabel,
+      decisions.items.find(row => row.id === id)?.approveLabel];
+  };
   const idFor = async (title: string) => {
     const item = (await queue()).items.find(entry => entry.title === title);
     if (!item) expect.fail(`No queued decision titled ${title}`);
@@ -109,7 +115,7 @@ async function start({ items = [pricing, colour], screen = false, signIn = false
     const got = await read(`decisions/${id}`);
     return expectContract<DecisionView>("DecisionView", got.status, got.body);
   };
-  return { started, owner, read, post, ask, queue, idFor, detail, sent, history, advance: (ms: number) => { now += ms; } };
+  return { started, owner, read, post, ask, queue, quickLabels, idFor, detail, sent, history, advance: (ms: number) => { now += ms; } };
 }
 
 function guideBrief() {
@@ -207,6 +213,7 @@ describe("cockpit decisions from the escalation board", () => {
       approveLabel: "Wait a day", canDecide: true, state: "open",
     });
     expect(Date.parse(decision.dueAt)).toBe(DUE);
+    expect(await s.quickLabels(id)).toEqual(["Wait a day", "Wait a day"]);
     const fallback = await s.idFor(colour.title);
     expect(await s.detail(fallback)).toMatchObject({
       id: fallback, title: colour.title, approveLabel: "Use blue",
@@ -228,13 +235,14 @@ describe("cockpit decisions from the escalation board", () => {
     ["money", "contractor time ($42)", "", ""],
     ["an example", "contractor time", "\n## Examples\nExample: Sample ticket\n```\nRoute to support.\n```", ""],
   ])("offers inline approval only for a quick answer on a brief with %s", async (_, amount, extra, label) => {
-    const { decision } = await openBrief(amount, extra);
+    const { s, decision } = await openBrief(amount, extra);
     expect(decision.options).toEqual([
       { key: "b", label: "Extend the triage script", recommended: true },
       { key: "a", label: "Keep manual triage", recommended: false },
       { key: "c", label: "Buy a hosted add-on", recommended: false },
     ]);
     expect(decision.approveLabel).toBe(label);
+    expect(await s.quickLabels(decision.id)).toEqual([label, label]);
   });
 
   it("accepts approval after opening a brief with money", async () => {
@@ -553,11 +561,14 @@ it.each([
   const detail = await s.detail(await s.idFor(task.title));
   expect(detail.options).toHaveLength(2);
   expect(detail.approveLabel).toBe(expected);
+  expect(await s.quickLabels(detail.id)).toEqual([expected, expected]);
 });
 
 it("keeps Done on an owner task with money in the instructions", async () => {
   const s = await start({ items: [{ ...task, details: "Bring the $42 receipt." }], firstHistory: [] });
-  expect((await s.detail(await s.idFor(task.title))).doneLabel).toBe("Done");
+  const id = await s.idFor(task.title);
+  expect((await s.detail(id)).doneLabel).toBe("Done");
+  expect(await s.quickLabels(id)).toEqual(["Done", "Done"]);
 });
 
 const later = (decisionId: string, choice: unknown = { kind: "hour" }) => ({ type: "decision.later", decisionId, choice });

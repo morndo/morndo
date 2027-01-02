@@ -35,18 +35,58 @@ struct MorndoApp: App {
         Fonts.register()
         let options = LaunchOptions.parse(CommandLine.arguments)
         self.options = options
-        hosting = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil && options.hubURL == nil && !options.resetState
+        let hosting = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil && options.hubURL == nil && !options.resetState
+        self.hosting = hosting
         // Everything the app saves goes to the suite the launch names (the UI tests'), never to the person's own domain.
         // The unit-test host is not an app a person sees: no window, no Dock icon.
         if hosting { NSApplication.shared.setActivationPolicy(.prohibited) }
         let store = DefaultsStore(suiteName: options.defaultsSuite)
         self.store = store
         // The tokens live in the Keychain only; the sheet is Apple's web authentication session.
-        let signIn = SignInModel(store: KeychainTokenStore(service: Self.keychainService(options)), sheet: Self.sheet(options),
-                                 device: Self.deviceName(options), install: InstallID.current(store), notes: store,
-                                 pending: KeychainTokenStore(service: Self.keychainService(options) + ".pending-sign-out"),
-                                 pins: KeychainPinStore(service: Self.pinService(options)))
-        let model = AppModel(options: options, store: store, makeHub: CoreHub.make, signIn: signIn)
+        let signIn: SignInModel
+        let ownerKey: OwnerKey
+        let sampleLetters: Bool
+        #if DEBUG
+        let letterTest = ProcessInfo.processInfo.environment["MORNDO_DEBUG_LETTERS"]
+        sampleLetters = letterTest != nil
+        if hosting || sampleLetters {
+            signIn = SignInModel(store: MemoryTokenStore(), sheet: UnavailableSheet(), device: "Sample Mac", install: "")
+            let device = SoftwareLetterDevice()
+            switch letterTest {
+            case "cancel":
+                device.refusal = .cancelled
+                device.pause = .seconds(4)
+                _ = try? OwnerKey(device: device).enroll()
+            case "enrolled", "lost", "reset", "partner", "unconfirmed", "partner-change", "partner-removal":
+                _ = try? OwnerKey(device: device).enroll()
+                if letterTest == "lost" { device.enrollment = Data([2]) }
+            case "unavailable":
+                device.availability = .unprovisioned
+            default: break
+            }
+            ownerKey = OwnerKey(device: device)
+            if let mode = letterTest, ["cancel", "enrolled", "reset", "partner-change", "partner-removal"].contains(mode) {
+                try? ownerKey.addSamplePartner()
+            }
+        } else {
+            signIn = Self.liveSignIn(options, store: store)
+            ownerKey = OwnerKey()
+        }
+        let makeHub: (HubEndpoint) -> any Hub = { endpoint in
+            if hosting || letterTest != nil {
+                guard !hosting, endpoint.url.scheme == "http", endpoint.url.host() == "127.0.0.1",
+                      endpoint.url == options.hubURL, endpoint.token == nil, !options.forgetKeychain else { return OfflineHub() }
+            }
+            return CoreHub.make(endpoint)
+        }
+        #else
+        sampleLetters = false
+        signIn = Self.liveSignIn(options, store: store)
+        ownerKey = OwnerKey()
+        let makeHub = CoreHub.make
+        #endif
+        let model = AppModel(options: options, store: store, makeHub: makeHub, signIn: signIn, ownerKey: ownerKey, sampleLetters: sampleLetters)
+        if !hosting { model.startLetterMaintenance() }
         let attention = LaneAttention(store: store)
         attention.prepare(model)
         let downloads: HubChatFiles? = hosting ? nil : .shared
@@ -55,6 +95,13 @@ struct MorndoApp: App {
         updates = SparkleUpdates.start(options: options, model: model)
         _model = State(initialValue: model)
         _attention = State(initialValue: attention)
+    }
+
+    private static func liveSignIn(_ options: LaunchOptions, store: DefaultsStore) -> SignInModel {
+        SignInModel(store: KeychainTokenStore(service: Self.keychainService(options)), sheet: Self.sheet(options),
+                    device: Self.deviceName(options), install: InstallID.current(store), notes: store,
+                    pending: KeychainTokenStore(service: Self.keychainService(options) + ".pending-sign-out"),
+                    pins: KeychainPinStore(service: Self.pinService(options)))
     }
 
     var body: some Scene {
@@ -132,6 +179,7 @@ struct MorndoApp: App {
         Task {
             #if DEBUG
             if options.forgetKeychain {
+                guard ProcessInfo.processInfo.environment["MORNDO_DEBUG_LETTERS"] == nil else { return }
                 let origins = [options.hubURL, options.hubURLDev].compactMap { $0.flatMap(HubOrigin.init) }
                 await DebugForget.run(service: Self.keychainService(options), origins: origins)
                 return

@@ -41,7 +41,12 @@ export type BriefBlock<P = BriefPicture> =
   | { kind: "example" | "copy"; title?: string; text: string }
   | { kind: "comparison"; title?: string; today: BriefSide<P>; after: BriefSide<P> };
 
+import { isLetter, letterHasRedactedField, type Letter, type LetterAnswerContext, type LetterSummary } from "./letter.ts";
+
 export type DecisionBrief<P = BriefPicture> = {
+  letter?: Letter;
+  answers?: LetterAnswerContext | null;
+  letterSummary?: LetterSummary;
   blocks?: BriefBlock<P>[];
   topic: string;                      // ≤ 60, one line
   due: number;                        // ms; the template adapter reads a date alone as the end of that day
@@ -61,6 +66,50 @@ export type DecisionBrief<P = BriefPicture> = {
   evidence: { label: string; url: string }[];
   blocking: boolean; project: string | null; task: string | null; ref: string | null;
 };
+
+export function letterQuestion(topic: string, due: number): DecisionBrief {
+  return {
+    topic, headline: "Choose option B for the outgoing letter", due, minutes: 5, recommend: "B",
+    options: [{ key: "A", label: "Send it" }, { key: "B", label: "Do not send" }],
+    ask: { text: "Decide whether this exact draft should leave the house.", alternative: "Discard the draft.", uncertainty: "Only the owner can judge whether to share this letter." },
+    whyNow: "The draft is waiting for review.",
+    why: {
+      text: "Keep the draft inside the house unless the owner approves sending it.",
+      assumptions: ["Any amounts are taken from the letter and have not been independently checked."],
+      downside: "The recipient may miss information if the draft is discarded.",
+    },
+    comparison: { rows: [
+      { factor: "Delivery", cells: ["Release this draft", "Discard this draft"] },
+      { factor: "Disclosure", cells: ["The recipient sees the letter", "The letter stays local"] },
+      { factor: "After review", cells: ["A sent letter cannot be recalled", "A later letter needs its own review"] },
+    ], note: "The choice applies to this draft alone." },
+    changeIf: "Choose A if these exact words should go to this recipient.",
+    risk: { risk: "The recipient can keep or forward the letter.", control: "Review the full letter before choosing A." },
+    authorizes: { limits: ["Release at most this exact draft."], freshApproval: "Any edit needs a new draft and approval.", reviewPoint: "Before the draft leaves the house." },
+    ifNoAnswer: "Discard the draft once the decision expires.",
+    evidence: [], blocking: false, project: null, task: null, ref: null,
+  };
+}
+
+export function letterBrief(brief: DecisionBrief): DecisionBrief {
+  const { topic, due, letter, letterSummary, answers } = brief;
+  const fixed = letterQuestion(topic, due);
+  if (!letter) return { ...fixed, ...(letterSummary ? { letterSummary, answers: null } : {}) };
+  const blocks: NonNullable<DecisionBrief["blocks"]> = [{
+    kind: "example", title: "Letter details",
+    text: `To:\n${letter.receiver_line.split("#")[0]}\n\nReceiver line:\n${letter.receiver_line}\n\nReply id:\n${letter.reply ?? "(none)"}\n\nSubject:\n${letter.subject}`,
+  }];
+  let piece = "";
+  for (const char of letter.body) {
+    if (piece.length + char.length > 1990) {
+      blocks.push({ kind: "example", title: "Letter text", text: "Text:\n" + piece });
+      piece = "";
+    }
+    piece += char;
+  }
+  blocks.push({ kind: "example", title: "Letter text", text: "Text:\n" + piece });
+  return { ...fixed, letter, answers: answers ?? null, blocks };
+}
 
 export type OwnerTaskBrief<P = BriefPicture> = Pick<DecisionBrief<P>,
   "blocks" | "topic" | "due" | "minutes" | "headline" | "blocking" | "project" | "task" | "ref"> & {
@@ -368,11 +417,24 @@ function readNumbers(raw: unknown, lint: Lint): BriefNumber[] | undefined {
   });
 }
 
-export function lintBrief(draft: unknown, now: number, redact?: (words: string) => string): { brief: DecisionBrief<PictureFile> | null; problems: BriefProblem[] } {
+export function lintBrief(input: unknown, now: number, redact?: (words: string) => string): { brief: DecisionBrief<PictureFile> | null; problems: BriefProblem[] } {
   const lint = new Lint();
-  if (!isObj(draft)) {
+  if (!isObj(input)) {
     lint.error("missing_section", "root", "a brief is one object with the template's sections");
     return { brief: null, problems: lint.problems };
+  }
+  const { letter, answers, ...draft } = input;
+  if (Object.hasOwn(input, "letter") && !isLetter(letter)) {
+    lint.error("bad_letter", "letter", "give an exact v1 post approval snapshot within its field limits");
+  } else if (isLetter(letter) && redact && letterHasRedactedField(letter, redact)) {
+    lint.error("letter_redacted", "letter", "The letter contains something that looks like a key.");
+  }
+  const knownAnswers = isObj(answers) &&
+    typeof answers.subject === "string" && Array.from(answers.subject).length <= 200 &&
+    typeof answers.opening === "string" && Array.from(answers.opening).length <= 200
+    ? { subject: answers.subject, opening: answers.opening } : null;
+  if (answers != null && (!isLetter(letter) || !knownAnswers)) {
+    lint.error("bad_letter", "answers", "give up to 200 characters each for the quoted subject and opening");
   }
   unknownKeys(lint, draft);
 
@@ -634,6 +696,7 @@ export function lintBrief(draft: unknown, now: number, redact?: (words: string) 
   // rules are (DB3); the optionals default as the wire schema reads them.
   const brief: DecisionBrief<PictureFile> = {
     topic: topic!, headline: headline!,
+    ...(isLetter(letter) ? { letter, answers: knownAnswers } : {}),
     due, minutes,
     recommend,
     ask: { text: askText!, alternative: alternative!, uncertainty: uncertainty! },
@@ -755,6 +818,22 @@ export type CompactCard = {
   quickAnswers: QuickAnswer[];        // the tappable answers, the recommended one first
   hasBrief: boolean;
 };
+
+/** Inline actions use the summary the surface already shows. */
+export function quickDecisionLabel(
+  surface: "brief" | "decide" | "topic",
+  decision: {
+    approveLabel: string; rule?: unknown; need?: string | null;
+    doneLabel?: string | null; options?: readonly unknown[] | null; blocks?: readonly unknown[] | null;
+    letter?: unknown; letterDelivery?: unknown; letterSummary?: unknown;
+  },
+): string {
+  if (decision.letter || decision.letterDelivery || decision.letterSummary) return "";
+  if (surface === "topic") return decision.approveLabel;
+  if (surface === "brief" && decision.rule != null) return "Approve";
+  if (decision.need === "task" && !decision.options?.length) return decision.doneLabel ?? "Done";
+  return decision.blocks?.length ? "" : decision.approveLabel;
+}
 
 export function cardOf(item: Ask & { brief: DecisionBrief<Picture> | null }): CompactCard {
   const { brief } = item;

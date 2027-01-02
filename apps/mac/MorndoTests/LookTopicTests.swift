@@ -185,6 +185,7 @@ struct ProjectWordsTests {
     func hub() -> MockHub {
         let hub = MockHub.gtm()
         hub.reply("/topics/partnerships", "topic-partnerships")
+        hub.reply(Path.decision("d4"), "decision-d1")
         return hub
     }
 
@@ -196,7 +197,7 @@ struct ProjectWordsTests {
         await topic.approve("d4")
         #expect(hub.sent.last?["type"] as? String == "decision.approve")
         #expect(hub.sent.last?["decisionId"] as? String == "d4")
-        #expect(hub.reads.filter { $0 == "/topics/partnerships" }.count == 2)
+        #expect(hub.reads == ["/topics/partnerships", "/topics/partnerships"])
     }
 
     @Test func undoTakesTheDecisionBack() async {

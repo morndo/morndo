@@ -305,7 +305,7 @@ impl Data {
         accepted()
     }
 
-    fn send(&mut self, r: Send) -> std::result::Result<bool, Reply> {
+    fn send(&mut self, r: Send) -> std::result::Result<(u64, bool), Reply> {
         let mut envelope = r.envelope;
         self.active(&envelope.from, &r.token)?;
         if envelope.body.len() > MAX_SEALED {
@@ -318,8 +318,8 @@ impl Data {
             return Err(refuse(StatusCode::BAD_REQUEST, "invalid envelope"));
         }
         let seen = self.seen.get(&envelope.from);
-        if seen.is_some_and(|ids| ids.contains_key(&envelope.id)) {
-            return Ok(false);
+        if let Some(time) = seen.and_then(|ids| ids.get(&envelope.id)) {
+            return Ok((*time, false));
         }
         let Some(receiver) = self.accounts.get(&envelope.to) else {
             return Err(denied());
@@ -366,7 +366,7 @@ impl Data {
             .expect("checked receiver")
             .queue
             .push(envelope);
-        Ok(true)
+        Ok((self.now, true))
     }
 
     fn ack(&mut self, r: Ack) -> std::result::Result<bool, Reply> {
@@ -777,13 +777,23 @@ async fn handle(State(mailbox): State<Arc<Mailbox>>, request: Request) -> Respon
     let is_send = path == "/send";
     let done = tokio::task::spawn_blocking(move || {
         transaction(&store, |data| {
-            if matches!(path.as_str(), "/send" | "/ack") {
-                let changed = if is_send {
-                    parse(&body).and_then(|r| data.send(r))
-                } else {
-                    parse(&body).and_then(|r| data.ack(r))
-                };
-                return changed
+            if is_send {
+                return parse(&body).and_then(|r| data.send(r)).map_or_else(
+                    |reply| (reply, false),
+                    |(accepted_at, changed)| {
+                        (
+                            (
+                                StatusCode::OK,
+                                json!({ "ok": true, "accepted_at": accepted_at }),
+                            ),
+                            changed,
+                        )
+                    },
+                );
+            }
+            if path == "/ack" {
+                return parse(&body)
+                    .and_then(|r| data.ack(r))
                     .map_or_else(|reply| (reply, false), |changed| (accepted(), changed));
             }
             let reply = match path.as_str() {
@@ -791,6 +801,13 @@ async fn handle(State(mailbox): State<Arc<Mailbox>>, request: Request) -> Respon
                 "/key" => parse(&body).map(|r| data.key(r)),
                 "/claim" => parse(&body).map(|r| data.claim(r)),
                 "/keys" => parse(&body).map(|r| data.keys(r)),
+                "/receipt" => parse::<ReceiptRequest>(&body).map(|r| {
+                    if let Err(error) = data.active(&r.name, &r.token) {
+                        return error;
+                    }
+                    let time = data.seen.get(&r.name).and_then(|ids| ids.get(&r.id));
+                    (StatusCode::OK, json!({ "accepted_at": time }))
+                }),
                 "/status" => parse::<Fetch>(&body).map(|r| {
                     data.active(&r.name, &r.token)
                         .map_or_else(|e| e, |_| accepted())
@@ -798,7 +815,8 @@ async fn handle(State(mailbox): State<Arc<Mailbox>>, request: Request) -> Respon
                 _ => Err(refuse(StatusCode::NOT_FOUND, "no such call")),
             }
             .unwrap_or_else(|e| e);
-            let write = reply.0.is_success() && path != "/key" && path != "/status";
+            let write =
+                reply.0.is_success() && !matches!(path.as_str(), "/key" | "/status" | "/receipt");
             (reply, write)
         })
     })

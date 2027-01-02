@@ -1,0 +1,13 @@
+{
+  "pairs": [
+    {
+      "line": "larch@fen#0123456789abcdefghjkmnpqrw",
+      "public_key": "BErLYcudp9VT0pOo6abRA59qn+th9GAoke4NS8uvoruldm1p1LvyyPJONKO3kLihMFrJt/4KdR4J9rg831u7HdA="
+    },
+    {
+      "line": "reed@cove#wvtsrqpnmkjhgfedcba9876540",
+      "public_key": "BLYNX8tOeiH/mMk5mvWxUTvn8x3VArD5FrL51LeDGCJdu/g6l14QxLsX5Pp29CG0jpE5p32tY7Cdrjm7A8az/8E="
+    }
+  ],
+  "compare_code": "fd29-8e7c-2008-7588-d0b1-a000-491e-cf52"
+}
