@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "vitest";
-import { spawnHubSync } from "../cli-teardown.ts";
+import { runHub, spawnHubSync } from "../cli-teardown.ts";
 import { type InProcessHub, ORIGIN } from "../inprocess-hub.ts";
 import { assertion, phoneEndpoint, read, stringField } from "./app-auth.ts";
 import { testKeyring } from "./keyring.ts";
@@ -10,20 +10,32 @@ export const OFFICE = "Copper Annex";
 export const PERSON = { id: "p-a1b2c3d4e5f6", name: "Rin Alder", role: "Designer", email: "rin@example.test" };
 export const WEEK = 7 * 24 * 60 * 60_000;
 
-// Any console command of the hub (`devices`, `audit`, `people …`), run as its own process over this hub's data folder.
-export function consoleCommand(hub: InProcessHub, ...args: string[]) {
+function consoleOptions(hub: InProcessHub) {
   const home = join(hub.dir, "test-home");
   mkdirSync(home, { recursive: true });
-  return spawnHubSync(args, {
+  return {
     env: { PATH: process.env.PATH, HOME: home, MORNDO_HOME: hub.dir, MORNDO_RECORD_KEYS: testKeyring(), MORNDO_ORIGIN: ORIGIN },
-    encoding: "utf8", timeout: 10_000,
-  });
+    timeout: 10_000,
+  };
 }
 
+// Run a console command in its own process over this hub's data folder.
+export const consoleCommand = (hub: InProcessHub, ...args: string[]) =>
+  spawnHubSync(args, { ...consoleOptions(hub), encoding: "utf8" });
+export const consoleCommandAsync = (hub: InProcessHub, ...args: string[]) => runHub(args, consoleOptions(hub));
+
 export const morndo = (hub: InProcessHub, ...args: string[]) => consoleCommand(hub, "people", ...args);
+export const morndoAsync = (hub: InProcessHub, ...args: string[]) => consoleCommandAsync(hub, "people", ...args);
 
 export function invite(hub: InProcessHub, name: string = PERSON.name, ...options: string[]) {
-  const result = morndo(hub, "invite", name, ...options);
+  return invitation(hub, morndo(hub, "invite", name, ...options));
+}
+
+export async function inviteAsync(hub: InProcessHub, name: string = PERSON.name, ...options: string[]) {
+  return invitation(hub, await morndoAsync(hub, "invite", name, ...options));
+}
+
+function invitation(hub: InProcessHub, result: Awaited<ReturnType<typeof runHub>>) {
   expect(result.status, result.stderr).toBe(0);
   const id = /^Person (p-[0-9a-f]{12})$/m.exec(result.stdout)?.[1];
   const url = /^https:\/\/[^\s]+$/m.exec(result.stdout)?.[0];
