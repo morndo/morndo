@@ -888,7 +888,13 @@ export function startHttp(p: {
     const who = agentCaller(req, res, agentAccess, true, false, refuse);
     if (!who) return;
     if (who.token.scopes.length) return refuse(403);
-    if (method !== "PUT") return sendOverview(req, res, headers, overview.read());
+    if (method !== "PUT") {
+      const latest = overview.latest();
+      if (latest && !("sheet" in latest)) {
+        return sendOverview(req, res, { ...headers, "Overview-Version": String(latest.version) }, null);
+      }
+      return sendOverview(req, res, headers, latest);
+    }
 
     const params = new URL(req.url ?? "/", "http://hub").searchParams;
     const dry = params.get("dry") === "1";

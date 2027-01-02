@@ -94,5 +94,6 @@ export function overviewInput(input: unknown): OverviewInput {
       }
     }
   }
-  return { status: 200, expectedVersion, json, sheet };
+  // Compare the same values readers will get from storage (JSON writes -0 as 0).
+  return { status: 200, expectedVersion, json, sheet: JSON.parse(json) as OverviewPut["sheet"] };
 }

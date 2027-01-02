@@ -11,17 +11,23 @@ export class OverviewStore {
 
   constructor(store: Store) { this.#store = store; }
 
-  // An absent row is an empty view. A damaged latest row has an unknown view.
-  read(): OverviewView | null {
+  // Keep the version of the exact row that failed, even if another writer repairs it.
+  latest(): OverviewView | OverviewVersion | null {
+    let row: { version: number; sheet: string } | undefined;
     try {
-      const row = this.#store.db.prepare("SELECT version, sheet FROM overview_sheets ORDER BY version DESC LIMIT 1")
-        .get() as { version: number; sheet: string } | undefined;
+      row = this.#store.db.prepare("SELECT version, sheet FROM overview_sheets ORDER BY version DESC LIMIT 1")
+        .get() as typeof row;
       if (!row) return { sheet: null };
       const sheet: unknown = JSON.parse(this.#store.seals.open(row.sheet, context(row.version)));
       if (!fieldError("OverviewSheet", sheet)) return { version: row.version, sheet: sheet as OverviewSheet };
     } catch { /* Parser errors can include the sheet itself. */ }
     log.warn("Could not read the latest overview sheet.");
-    return null;
+    return row ? { version: row.version } : null;
+  }
+
+  read(): OverviewView | null {
+    const latest = this.latest();
+    return latest && "sheet" in latest ? latest : null;
   }
 
   version(): number {

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,9 +7,11 @@ import Database from "better-sqlite3";
 import type { OverviewProject, OverviewPut, OverviewSheet } from "@morndo/cockpit-api";
 import { createValidator, validateWith } from "../../../packages/cockpit-api/src/validate.ts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { run } from "../../board-cli/src/cli.ts";
 import { CockpitFeed } from "../src/application/cockpit-feed.ts";
 import { GrantTables } from "../src/adapters/grant-tables.ts";
 import { log } from "../src/adapters/log.ts";
+import { openKeyring } from "../src/adapters/record-keys.ts";
 import { MIGRATIONS, migrate } from "../src/adapters/migrations.ts";
 import { expectApiError, openFeed, readCockpit } from "./helpers/cockpit.ts";
 import { makeFixtureMember, PERSON } from "./helpers/people.ts";
@@ -64,7 +67,7 @@ function put(body: unknown = { expectedVersion: 0, sheet: sheet() }, token: stri
       "x-morndo-lane": "manager",
       ...(token === null ? {} : { authorization: `Bearer ${token}` }),
     },
-    body: JSON.stringify(body),
+    body: typeof body === "string" ? body : JSON.stringify(body),
   });
 }
 
@@ -484,6 +487,32 @@ for (const [fault, value] of [
   });
 }
 
+it.each([false, true])("push replaces a damaged sheet once unless another save wins (race=%s)", async race => {
+  expect((await put()).status).toBe(200);
+  expect((await put({ expectedVersion: 1, sheet: sheet() })).status).toBe(200);
+  damageLatest(null);
+  const replacement = { ...sheet(), lede: "The kites flew." };
+  const calls: string[] = [];
+  const output: string[] = [];
+  const errors: string[] = [];
+  const code = await run(["overview", "push", "-"], { MORNDO_HUB: hub.base, MORNDO_AGENT_TOKEN: manager }, {
+    lane: async () => null, readFile: async () => JSON.stringify(replacement),
+    fetch: async (url, init) => {
+      calls.push(init!.method!);
+      if (race && init?.method === "PUT") expect((await put({ expectedVersion: 2, sheet: sheet() })).status).toBe(200);
+      return fetch(url, init);
+    },
+    out: line => output.push(line), err: line => errors.push(line),
+  });
+  expect(calls).toEqual(["GET", "PUT"]);
+  expect(code).toBe(race ? 1 : 0);
+  if (race) {
+    expect(errors.join(" ")).toContain("The overview changed.");
+    expect(output).toEqual([]);
+  } else expect(output).toEqual(["The old sheet could not be read and was replaced with overview version 3."]);
+  expect(await readAsManager()).toEqual({ status: 200, body: { version: 3, sheet: race ? sheet() : replacement } });
+});
+
 it("keeps the committed version successful when overview publication fails", async () => {
   using publish = vi.spyOn(CockpitFeed.prototype, "publish").mockImplementationOnce(() => { throw new Error("Sample failure"); });
   expect(await put()).toEqual({ status: 200, body: { version: 1 } });
@@ -503,6 +532,7 @@ it("sends only projected changes live and on replay, rechecking the changed topi
   const source = resume.mock.contexts[0] as CockpitFeed;
   const value = sheet();
   value.projects.push(project("paper-towers", other));
+  value.projects[0]!.strip[0]!.share = 0;
   const save = async (expectedVersion: number) => {
     expect((await put({ expectedVersion, sheet: value })).status).toBe(200);
   };
@@ -513,6 +543,8 @@ it("sends only projected changes live and on replay, rechecking the changed topi
   await save(2);
   value.burns[0]!.detail = "The spool is full.";
   await save(3);
+  const signedZero = JSON.stringify({ expectedVersion: 4, sheet: value }).replace('"share":0', '"share":-0');
+  expect((await put(signedZero)).status).toBe(200);
   const pong = once(feed.ws, "pong");
   feed.ws.ping();
   await pong;
@@ -525,14 +557,14 @@ it("sends only projected changes live and on replay, rechecking the changed topi
   grants.set(TOPIC_ID, PERSON.id, "none", "owner", 2);
   expect(replay()).toEqual([]);
   value.projects.reverse();
-  await save(4);
+  await save(5);
   expect(replay()).toEqual([]);
   grants.set(TOPIC_ID, PERSON.id, "view", "owner", 3);
-  await save(5);
-  value.projects.reverse();
   await save(6);
+  value.projects.reverse();
+  await save(7);
   expect(replay()).toHaveLength(3);
-  expect(source.resume(0, source.epoch, "owner")).toHaveLength(7);
+  expect(source.resume(0, source.epoch, "owner")).toHaveLength(8);
   grants.set(other, PERSON.id, "none", "owner", 4);
   expect(replay()).toEqual(live);
 });
@@ -599,9 +631,29 @@ it("keeps the released Brief readable and sends a content-free overview feed fra
 });
 
 it("keeps the saved sheet and its version across a restart", async () => {
+  const path = join(dir, "sample-ring.json");
+  await hub.close();
+  hub = await startInProcessHub({ dataDir: dir, keys: openKeyring({ path }), now: () => Date.parse(AT) });
   expect((await put()).status).toBe(200);
   await hub.close();
-  hub = await startInProcessHub({ dataDir: dir, now: () => Date.parse(AT) });
+  try {
+    execFileSync(process.execPath, ["--input-type=module", "--eval", `
+      import assert from "node:assert/strict";
+      import { readFileSync } from "node:fs";
+      import { openKeyring } from "../src/adapters/record-keys.ts";
+      import { startInProcessHub } from "./inprocess-hub.ts";
+      import { readCockpit } from "./helpers/cockpit.ts";
+      const { dataDir, path, expected } = JSON.parse(readFileSync(0, "utf8"));
+      const keys = openKeyring({ path, create: false });
+      const hub = await startInProcessHub({ dataDir, keys, now: () => Date.parse(expected.at) });
+      try {
+        const result = await readCockpit(hub, "/api/cockpit/overview", await hub.cookie());
+        assert.deepEqual(result, { status: 200, body: { version: 1, sheet: expected } });
+      } finally { await hub.close(); }
+    `], { cwd: import.meta.dirname, input: JSON.stringify({ dataDir: dir, path, expected: sheet() }), timeout: 10000 });
+  } finally {
+    hub = await startInProcessHub({ dataDir: dir, keys: openKeyring({ path, create: false }), now: () => Date.parse(AT) });
+  }
   expect(await readAsManager()).toEqual({ status: 200, body: { version: 1, sheet: sheet() } });
   expect((await put({ expectedVersion: 1, sheet: sheet() })).body).toEqual({ version: 2 });
 });
