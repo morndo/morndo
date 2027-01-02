@@ -556,8 +556,7 @@ final class DecisionModel {
             waitingForFingerprint = false
             let entry = LetterOutbox.Entry(command: command, key: hub.actionKeys.fresh(), expiresAt: approval.expiresAt)
             outbox[id] = entry
-            await sendLetter(entry)
-            if canRetryLetter { await sendLetter(entry) }
+            if await sendLetter(entry) { await sendLetter(entry) }
         } catch is CancellationError {
             letterMessage = SignerError.cancelled.localizedDescription
         } catch let error as SignerError {
@@ -575,22 +574,30 @@ final class DecisionModel {
         await sendLetter(entry)
     }
 
-    private func sendLetter(_ entry: LetterOutbox.Entry) async {
+    @discardableResult private func sendLetter(_ entry: LetterOutbox.Entry) async -> Bool {
+        var replyLost = false
         do {
             try await hub.send(entry.command, key: entry.key)
             if outbox[id]?.key == entry.key { outbox[id]?.acknowledged = true }
             letterMessage = nil
         } catch {
-            guard outbox[id]?.key == entry.key else { return }
-            if case .http(let code, _) = error as? HubFailure, (400..<500).contains(code), code != 429 {
-                outbox[id]?.acknowledged = true
-                letterMessage = (error as? HubFailure)?.words(record: "letter")
-            } else {
+            guard outbox[id]?.key == entry.key else { return false }
+            let failure = (error as? HubFailure) ?? .unreachable("letter approval failed")
+            switch failure {
+            case .unreachable, .http(500...599, _):
+                replyLost = true
                 letterMessage = "The hub’s reply was lost. Try the same approval again."
+            case .stepUp, .http(429, _):
+                // Wait for the owner's next press after a passkey refusal or a rate limit.
+                letterMessage = failure.words(record: "letter")
+            default:
+                outbox[id]?.acknowledged = true
+                letterMessage = failure.words(record: "letter")
             }
         }
         await load()
         if outbox[id] == nil, view?.letterDelivery?.state != "open" { letterMessage = nil }
+        return replyLost && canRetryLetter
     }
 
     func doNotSendLetter() async {

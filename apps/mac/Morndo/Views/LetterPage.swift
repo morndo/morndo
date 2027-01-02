@@ -4,17 +4,37 @@ struct LetterPage: View {
     let model: AppModel
     let decision: DecisionModel
     let review: LetterReview
+
     var body: some View {
         #if DEBUG
         if ProcessInfo.processInfo.environment["MORNDO_DEBUG_LETTERS"] != nil,
            ProcessInfo.processInfo.environment["MORNDO_DEBUG_LETTER_LARGE_TEXT"] != nil {
-            content.dynamicTypeSize(.accessibility5)
+            content.environment(\.dynamicTypeSize, .accessibility5)
         } else {
             content
         }
         #else
         content
         #endif
+    }
+
+    /// The app's bundled reading faces use fixed point sizes on macOS.
+    static func readingScale(_ size: DynamicTypeSize) -> CGFloat {
+        switch size {
+        case .xSmall: 0.85
+        case .small: 0.9
+        case .medium: 0.95
+        case .large: 1
+        case .xLarge: 1.15
+        case .xxLarge: 1.3
+        case .xxxLarge: 1.45
+        case .accessibility1: 1.6
+        case .accessibility2: 1.8
+        case .accessibility3: 2
+        case .accessibility4: 2.25
+        case .accessibility5: 2.5
+        @unknown default: 1
+        }
     }
 
     private var content: some View {
@@ -26,9 +46,11 @@ private struct LetterDocument: View {
     let model: AppModel
     let decision: DecisionModel
     let review: LetterReview
-    @ScaledMetric(relativeTo: .body) private var readingSize = Tokens.FontSize.fsLg
-    @ScaledMetric(relativeTo: .body) private var labelSize = Tokens.FontSize.fsUi
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.letterBarTop) private var barTop
+
+    private var readingSize: CGFloat { Tokens.FontSize.fsLg * LetterPage.readingScale(typeSize) }
+    private var labelSize: CGFloat { Tokens.FontSize.fsUi * LetterPage.readingScale(typeSize) }
 
     private struct VisibleLines: Equatable {
         let range: ClosedRange<CGFloat>
