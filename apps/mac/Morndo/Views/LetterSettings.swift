@@ -17,9 +17,6 @@ struct LetterSettings: View {
                 copyRow("Public key", value: publicKey, id: "public", size: Tokens.FontSize.fsSm, limit: 1)
                 let code = OwnerKey.comparisonCode(for: publicKey)
                 copyRow("Code to compare by phone", value: code, id: "code", size: Tokens.FontSize.fsTitle)
-                Text("Share the public key with your partner and read the code aloud when you compare keys.")
-                    .style(Styles.prose)
-                    .fixedSize(horizontal: false, vertical: true)
             } else if case .failure(let why) = key {
                 Text(why.localizedDescription).style(Styles.prose)
                     .fixedSize(horizontal: false, vertical: true)
