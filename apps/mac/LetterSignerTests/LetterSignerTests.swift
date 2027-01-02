@@ -26,15 +26,17 @@ private final class TestDevice: OwnerKeyDevice {
 
     func publicPoint(_ wrapped: Data) throws -> Data { key.publicKey.x963Representation }
 
-    func sign(_ bytes: Data, wrapped: Data) throws -> Data {
+    nonisolated(nonsending) func sign(_ bytes: Data, wrapped: Data, check: () async throws -> Void) async throws -> Data {
         prompts += 1
         onPrompt()
         if let failure { throw failure }
+        try await check()
         signatures += 1
         return try key.signature(for: bytes).derRepresentation
     }
 }
 
+@MainActor
 final class LetterSignerTests: XCTestCase {
     private struct Vector: Decodable {
         let approval: LetterApproval
@@ -106,7 +108,11 @@ final class LetterSignerTests: XCTestCase {
         }
         for field in ["purpose", "sender_line", "receiver_line", "id", "thread", "subject", "reply", "body"] {
             refused(.unsafeText, try snapshot([field: "a\u{202E}b"]))
-            refused(.unsafeText, try snapshot([field: "a\tb\n"]))
+            if field == "body" {
+                XCTAssertEqual(try snapshot([field: "a\tb\n"]).letter.body, "a\tb\n")
+            } else {
+                refused(.unsafeText, try snapshot([field: "a\tb\n"]))
+            }
         }
         refused(.unsafeText, try snapshot(["body": "a\u{1b}[31mred\u{1b}[0m b\u{1b}]0;title\u{7}c \u{9b}2Jd\re\u{8}f \u{202e}gpj.exe\u{2066}x\u{200f}y"]))
         refused(.unsafeText, try snapshot(["subject": "s\u{1b}[2J\n0000000000000000\tfake@lab\tline\t1B\u{202e}"]))
@@ -121,16 +127,17 @@ final class LetterSignerTests: XCTestCase {
         refused(.digestMismatch, try LetterSnapshot(letterJSON: draft(), digest: ""))
     }
 
-    func testTwoApprovalsAskTwiceAndVerifyAgainstDisplayedCopy() throws {
+    func testTwoApprovalsAskTwiceAndVerifyAgainstDisplayedCopy() async throws {
         let device = TestDevice()
         let owner = OwnerKey(device: device)
         let point = try owner.enroll()
         XCTAssertEqual(point, device.key.publicKey.x963Representation.base64EncodedString())
         let frozen = try snapshot(["reply": "0123456789abcdef"])
         let start = UInt64(Date().timeIntervalSince1970)
-        let first = try frozen.sign(with: owner, current: { frozen })
-        let second = try frozen.sign(with: owner, current: { frozen })
+        let first = try await frozen.sign(with: owner, current: { frozen })
+        let second = try await frozen.sign(with: owner, current: { frozen })
         XCTAssertEqual(device.prompts, 2)
+        XCTAssertEqual(device.signatures, 2)
         XCTAssertNotEqual(first.nonce, second.nonce)
         for approval in [first, second] {
             XCTAssertEqual(approval.nonce.count, 32)
@@ -139,26 +146,85 @@ final class LetterSignerTests: XCTestCase {
             let signature = try P256.Signing.ECDSASignature(derRepresentation: approval.signature)
             let bytes = frozen.bytes(nonce: approval.nonce, expiresAt: approval.expiresAt)
             XCTAssertTrue(device.key.publicKey.isValidSignature(signature, for: bytes))
-            XCTAssertFalse(device.key.publicKey.isValidSignature(signature, for: SHA256.hash(data: bytes).withUnsafeBytes { Data($0) }))
+            XCTAssertFalse(device.key.publicKey.isValidSignature(signature, for: Data(SHA256.hash(data: bytes))))
         }
     }
 
-    func testChangedDraftBeforeOrDuringApproval() throws {
+    private func refusesSigning(_ reason: SignerError, _ review: LetterSnapshot, _ owner: OwnerKey,
+                                current: () async throws -> LetterSnapshot) async {
+        do {
+            _ = try await review.sign(with: owner, current: current)
+            XCTFail("Unexpected approval")
+        } catch {
+            XCTAssertEqual(error as? SignerError, reason)
+        }
+    }
+
+    func testBuildNeedsThePrivateAppID() throws {
+        refused(.unprovisioned, try OwnerKey.accessGroup(appID: nil))
+        refused(.unprovisioned, try OwnerKey.accessGroup(appID: "com.morndo.Morndo"))
+        refused(.unprovisioned, try OwnerKey.accessGroup(appID: "FAKEPREFIX.com.sample.Other"))
+        let appID = "FAKEPREFIX.com.morndo.Morndo"
+        XCTAssertEqual(try OwnerKey.accessGroup(appID: appID), appID)
+    }
+
+    func testInvalidReferencesAndMissingCurrentDraftNeverPrompt() async throws {
+        let device = TestDevice()
+        let owner = OwnerKey(device: device)
+        _ = try owner.enroll()
+        for edit in [["reply": ""], ["reply": "broken"], ["reply": "bad name/0123456789abcdef"],
+                     ["reply": "fern@fen/0"], ["thread": "missing"], ["id": "??"], ["receiver_line": "no pin"]] {
+            let letter = try snapshot(edit)
+            await refusesSigning(.unsupportedLetter, letter, owner) { letter }
+        }
+        let letter = try snapshot()
+        await refusesSigning(.unavailable, letter, owner) { throw SignerError.unavailable }
+        XCTAssertEqual(device.prompts, 0)
+        XCTAssertEqual(device.signatures, 0)
+    }
+
+    func testLosingTheLastFingerprintAndTemporaryLockout() async throws {
+        let device = TestDevice()
+        let owner = OwnerKey(device: device)
+        _ = try owner.enroll()
+        let letter = try snapshot()
+        device.failure = .lockedOut
+        await refusesSigning(.lockedOut, letter, owner) { letter }
+        device.failure = .noTouchID
+        await refusesSigning(.keyLost, letter, owner) { letter }
+        XCTAssertEqual(device.prompts, 0)
+        XCTAssertEqual(device.signatures, 0)
+    }
+
+    func testEditAfterSigningDropsTheResult() async throws {
+        let device = TestDevice()
+        let owner = OwnerKey(device: device)
+        _ = try owner.enroll()
+        let letter = try snapshot()
+        let changed = try snapshot(["thread": "fern@fen/0123456789abcdef"])
+        await refusesSigning(.changed, letter, owner) {
+            device.signatures == 0 ? letter : changed
+        }
+        XCTAssertEqual(device.signatures, 1)
+    }
+
+    func testChangedDraftBeforeOrDuringApproval() async throws {
         let device = TestDevice()
         let owner = OwnerKey(device: device)
         _ = try owner.enroll()
         let frozen = try snapshot(["subject": "é"])
         var current = try snapshot(["subject": "e\u{301}"])
-        refused(.changed, try frozen.sign(with: owner, current: { current }))
+        await refusesSigning(.changed, frozen, owner) { current }
         XCTAssertEqual(device.prompts, 0)
         XCTAssertEqual(device.signatures, 0)
-        let changed = try snapshot(["sender_line": "fern@fen"])
+        let changed = try snapshot(["sender_line": "fern@fen#0123456789abcdefghjkmnpqrw"])
         current = frozen
         device.onPrompt = { current = changed }
-        refused(.changed, try frozen.sign(with: owner, current: { current }))
+        await refusesSigning(.changed, frozen, owner) { current }
+        XCTAssertEqual(device.signatures, 0)
     }
 
-    func testNoSilentReplacementAndCancellationSignsNothing() throws {
+    func testNoSilentReplacementAndCancellationSignsNothing() async throws {
         let device = TestDevice()
         let owner = OwnerKey(device: device)
         for error in [SignerError.noEnclave, .noTouchID, .unprovisioned, .lockedOut] {
@@ -173,13 +239,13 @@ final class LetterSignerTests: XCTestCase {
         XCTAssertEqual(try owner.publicKey(), point)
         let frozen = try snapshot()
         device.onPrompt = { device.failure = .cancelled }
-        refused(.cancelled, try frozen.sign(with: owner, current: { frozen }))
+        await refusesSigning(.cancelled, frozen, owner) { frozen }
         XCTAssertEqual(device.prompts, 1)
         XCTAssertEqual(device.signatures, 0)
         device.failure = nil
         device.enrollment = Data([2])
         refused(.keyLost, try owner.publicKey())
-        refused(.keyLost, try frozen.sign(with: owner, current: { frozen }))
+        await refusesSigning(.keyLost, frozen, owner) { frozen }
         refused(.alreadyEnrolled, try owner.enroll())
         XCTAssertEqual(device.prompts, 1)
     }
