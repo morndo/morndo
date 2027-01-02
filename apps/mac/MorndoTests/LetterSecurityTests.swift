@@ -111,7 +111,7 @@ import Testing
         #expect(detail.answers?.subject == "Earlier trays")
         #expect(detail.answers?.opening == "A made-up opening.")
         #expect(detail.letterSummary?.subject == "Seed trays")
-        #expect(detail.letterDelivery?.retryDeadline == Date(timeIntervalSince1970: 1_900_000_000))
+        #expect(detail.letterDelivery?.arrivalDeadline == Date(timeIntervalSince1970: 1_900_000_000))
     }
 
     @Test func hiddenWhitespaceCanBeInspectedWithoutChangingTheText() {

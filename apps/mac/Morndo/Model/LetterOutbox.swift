@@ -50,7 +50,7 @@ final class LetterOutbox {
                     next.approvals[scope] = current.isEmpty ? nil : current
                 }
             }
-            next.windows = saved.windows.filter { $0.value > now }
+            next.windows = saved.windows.filter { $0.value.addingTimeInterval(1) > now }
             if change != nil || expired || next.windows.count != saved.windows.count {
                 change?(&next)
                 let data = next.approvals.isEmpty && next.windows.isEmpty ? nil : try JSONEncoder().encode(next)
@@ -95,7 +95,7 @@ final class LetterOutbox {
 
         private func scheduleExpiry() {
             expiryTask?.cancel()
-            let dates = records.approvals.values.flatMap { $0.values.map(\.expiry) } + Array(records.windows.values)
+            let dates = records.approvals.values.flatMap { $0.values.map(\.expiry) } + records.windows.values.map { $0.addingTimeInterval(1) }
             guard let next = dates.min() else { return }
             expiryTask = Task { [weak self] in
                 do { try await Task.sleep(for: .seconds(max(0, next.timeIntervalSinceNow) + 0.01)) }
@@ -168,18 +168,18 @@ final class LetterOutbox {
     }
 
     var deliveryWindow: Date? {
-        guard let scope = currentScope(), let until = storage.records.windows[scope], until > .now else { return nil }
+        guard let scope = currentScope(), let until = storage.records.windows[scope], until.addingTimeInterval(1) > .now else { return nil }
         return until
     }
 
     func noteDeliveryWindow(_ until: Date) async throws {
-        guard until > (deliveryWindow ?? .now) else { return }
+        guard until.addingTimeInterval(1) > .now, deliveryWindow.map({ $0 < until }) ?? true else { return }
         try await replaceDeliveryWindow(until)
     }
 
     func replaceDeliveryWindow(_ until: Date?) async throws {
         guard let scope = currentScope() else { return }
-        let current = until.flatMap { $0 > .now ? $0 : nil }
+        let current = until.flatMap { $0.addingTimeInterval(1) > .now ? $0 : nil }
         guard current != storage.records.windows[scope] else { return }
         try await storage.update { $0.windows[scope] = current }
     }

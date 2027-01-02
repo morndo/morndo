@@ -169,7 +169,7 @@ final class DecisionModel {
     }
 
     var letterExpiry: Date? {
-        guard view?.state == .open else { return view?.letterDelivery?.retryDeadline }
+        guard view?.state == .open else { return view?.letterDelivery?.arrivalDeadline?.addingTimeInterval(1) }
         guard letterReview != nil else { return nil }
         return [view?.dueAt.date, outbox[id]?.expiry].compactMap { $0 }.min()
     }
@@ -177,8 +177,7 @@ final class DecisionModel {
 
     var letterDeliverableUntil: Date? {
         _ = letterClockTick
-        guard let date = view?.letterDelivery?.retryDeadline, date > hubNow(at: .now) else { return nil }
-        return date
+        return view?.letterDelivery?.liveArrivalDeadline(at: hubNow(at: .now))
     }
 
     func refreshLetterAtDeadline() async {
@@ -536,7 +535,7 @@ final class DecisionModel {
                 do {
                     try await outbox.prepare()
                     guard acceptance == letterAcceptance else { return false }
-                    if let until = loaded.letterDelivery?.retryDeadline {
+                    if let until = loaded.letterDelivery?.liveArrivalDeadline(at: hubNow(at: .now)) {
                         try await outbox.noteDeliveryWindow(until)
                     }
                     guard acceptance == letterAcceptance else { return false }

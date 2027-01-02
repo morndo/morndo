@@ -27,8 +27,7 @@ struct LetterReview {
     static func recentDeliveryWindow(hub: any Hub, at now: Date) async throws -> DeliveryWindow? {
         let queue = try await hub.read(Cockpit.DecisionQueueView.self, "/decisions")
         let deadlines = queue.items.compactMap { row -> Date? in
-            guard let until = row.letterDelivery?.retryDeadline, until > now else { return nil }
-            return until
+            row.letterDelivery?.liveArrivalDeadline(at: now)
         }
         guard let latest = deadlines.max() else { return nil }
         return DeliveryWindow(until: latest, count: deadlines.count)
@@ -114,10 +113,15 @@ struct LetterVisibility: Equatable {
 }
 
 extension Cockpit.LetterDelivery {
-    var retryDeadline: Date? {
+    var arrivalDeadline: Date? {
         guard state == "not_sent" || state == "on_its_way",
               let seconds = deliverable_until, seconds > 0 else { return nil }
         return Date(timeIntervalSince1970: TimeInterval(seconds))
+    }
+
+    func liveArrivalDeadline(at now: Date) -> Date? {
+        guard let until = arrivalDeadline, until.addingTimeInterval(1) > now else { return nil }
+        return until
     }
 }
 

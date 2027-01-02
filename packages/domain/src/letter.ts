@@ -79,6 +79,9 @@ export type LetterDelivery = {
   accepted_at: number | null;
   deliverable_until?: number | null;
 };
+export function letterCanStillArrive(until: number | null | undefined, now: number): until is number {
+  return typeof until === "number" && until > 0 && until >= Math.floor(now / 1000);
+}
 export function letterNote(delivery: LetterDelivery): string {
   if (delivery.state === "open") return "";
   if (delivery.state === "sent") return "Letter sent";

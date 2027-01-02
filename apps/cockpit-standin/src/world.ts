@@ -1,4 +1,4 @@
-import { isLetter, isLetterApproval, LETTER_REASONS, LETTER_RECEIPT_GRACE_SECONDS, letterNote, letterSummary, sameLetter, SIGN_LETTER, type LetterApproval, type LetterDelivery } from "@morndo/domain";
+import { isLetter, isLetterApproval, LETTER_REASONS, LETTER_RECEIPT_GRACE_SECONDS, letterCanStillArrive, letterNote, letterSummary, sameLetter, SIGN_LETTER, type LetterApproval, type LetterDelivery } from "@morndo/domain";
 import { readerCopy } from "./viewer-copy.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
@@ -4043,7 +4043,7 @@ export class World {
     }
     for (const decision of this.decisions.values()) {
       const delivery = decision.letterDelivery;
-      if (delivery?.deliverable_until != null && delivery.deliverable_until * 1000 <= now) {
+      if (delivery?.deliverable_until != null && !letterCanStillArrive(delivery.deliverable_until, now)) {
         const expired: LetterDelivery = delivery.state === "on_its_way"
           ? { state: "not_sent", reason: "signature_expired", accepted_at: null, deliverable_until: null }
           : { ...delivery, deliverable_until: null };

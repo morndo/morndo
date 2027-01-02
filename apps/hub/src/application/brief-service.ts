@@ -3,7 +3,7 @@
 // service sights (`tracking: "hub"`, or the list item a `ref` names). The audit records the id, version, asker and
 // token, never the text. A refusal is a log line of its codes, not an audit row.
 import {
-  HUB_TTL_MS, KEEP_SETTLED_MS, OWNER_ID, LETTER_RECEIPT_GRACE_SECONDS, LETTER_TOPIC, isLetter, sameLetter, letterHasRedactedField, letterQuestion, letterBrief,
+  HUB_TTL_MS, KEEP_SETTLED_MS, OWNER_ID, LETTER_RECEIPT_GRACE_SECONDS, LETTER_TOPIC, isLetter, sameLetter, letterHasRedactedField, letterQuestion, letterBrief, letterCanStillArrive,
   type Letter, type LetterApproval, type LetterDelivery, type LetterAnswerContext, type LetterSummary,
   BRIEF_REF, briefAcceptsChoice, briefPictures, briefQuestionScore, decidedChoice, isTaskBrief, zonedClock,
   type Asker, type BoardActor, type BriefProblem, type FiledBrief,
@@ -366,7 +366,7 @@ export class BriefService {
       const expiry = delivery.deliverable_until === undefined && delivery.state === "on_its_way"
         ? this.#store.decision(row.id)?.letterApproval?.expires_at : undefined;
       const until = expiry === undefined ? delivery.deliverable_until : expiry + LETTER_RECEIPT_GRACE_SECONDS;
-      return { ...delivery, deliverable_until: until && until * 1000 > this.#now() ? until : null };
+      return { ...delivery, deliverable_until: letterCanStillArrive(until, this.#now()) ? until : null };
     }
     if (row.state === "expired") return { state: "not_sent", reason: "unanswered", accepted_at: null, deliverable_until: null };
     if (row.state === "withdrawn") return { state: "not_sent", reason: "declined", accepted_at: null, deliverable_until: null };
