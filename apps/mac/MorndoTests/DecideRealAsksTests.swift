@@ -8,8 +8,8 @@ final class DecideRealAsksTests: XCTestCase {
         let hub = MockHub()
         hub.reply(Path.decisions, fixture: "decisions") { reply in
             reply["items"] = [
-                queueItem(id: "ny-pricing", title: "Pricing page launch"),
-                queueItem(id: "ny-colour", title: "Which colour should the sample cover use?")
+                queueItem(id: "ny-pricing", title: "Pricing page launch", label: "Wait a day"),
+                queueItem(id: "ny-colour", title: "Which colour should the sample cover use?", label: "Use blue")
             ]
             reply["open"] = 2
             reply["total"] = 2
@@ -25,6 +25,7 @@ final class DecideRealAsksTests: XCTestCase {
         XCTAssertEqual(queue.items.map(\.title), ["Pricing page launch", "Which colour should the sample cover use?"])
         XCTAssertEqual(queue.approveLabel(for: "ny-pricing"), "Wait a day")
         XCTAssertEqual(queue.approveLabel(for: "ny-colour"), "Use blue")
+        XCTAssertEqual(hub.reads, [Path.decisions])
     }
 
     @MainActor
@@ -293,9 +294,9 @@ final class DecideRealAsksTests: XCTestCase {
         }
     }
 
-    private func queueItem(id: String, title: String) -> [String: Any] {
+    private func queueItem(id: String, title: String, label: String = "") -> [String: Any] {
         [
-            "id": id, "title": title, "state": "open", "topicName": "Sample storefront",
+            "id": id, "title": title, "approveLabel": label, "state": "open", "topicName": "Sample storefront",
             "target": ["kind": "decision", "id": id], "goalChange": NSNull(),
             "proposer": NSNull(), "canDecide": true
         ]
