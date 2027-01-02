@@ -6,8 +6,8 @@ import { World } from "../src/world.ts";
 
 const BASE = "/api/cockpit";
 
-async function boot(module: "gtm" | "dev"): Promise<{ url: string; stop: () => Promise<void> }> {
-  const child: ChildProcess = spawn(process.execPath, ["apps/cockpit-standin/src/main.ts", "--module", module, "--port", "0"], {
+async function boot(module: "gtm" | "dev", ...flags: string[]): Promise<{ url: string; stop: () => Promise<void> }> {
+  const child: ChildProcess = spawn(process.execPath, ["apps/cockpit-standin/src/main.ts", "--module", module, "--port", "0", ...flags], {
     stdio: ["ignore", "pipe", "pipe"],
   });
   let out = "";
@@ -74,6 +74,28 @@ async function act(url: string, command: unknown): Promise<{ status: number; bod
 }
 
 describe("cockpit stand-in", () => {
+  it("serves letter cards in every delivery state and refuses a plain send tap", async () => {
+    const { url, stop } = await boot("dev", "--letters");
+    try {
+      for (const [suffix, doneNote] of Object.entries({
+        open: "", "on-its-way": "On its way", sent: "Letter sent",
+        "draft-changed": "Not sent: draft changed", "signature-expired": "Not sent: signature expired",
+        stopped: "Not sent: letters stopped", "mailbox-unreachable": "Not sent: mailbox not reachable (still trying)",
+        unanswered: "Not sent: nobody answered in time",
+      })) {
+        const card = await get(url, "/decisions/sample-letter-" + suffix);
+        expect(card.status).toBe(200);
+        expect(card.body).toMatchObject({ doneNote, letter: { subject: "Seed trays", reply: null } });
+        if (suffix === "sent") expect(card.body).toMatchObject({ letterDelivery: { accepted_at: expect.any(Number) } });
+      }
+      const decisionId = "sample-letter-open";
+      const unsigned = await act(url, { type: "decision.choose", decisionId, option: "A" });
+      expect(unsigned.body).toMatchObject({ code: "letter_signature_required", detail: "Sign this letter in Morndo on your Mac" });
+      expect((await act(url, { type: "decision.choose", decisionId, option: "B" })).status).toBe(200);
+      expect((await get(url, "/decisions/" + decisionId)).body).toMatchObject({ doneNote: "Not sent: owner chose not to send" });
+    } finally { await stop(); }
+  });
+
   it("serves the go-to-market mock and keeps one decision consistent", async () => {
     const { url, stop } = await boot("gtm");
     try {

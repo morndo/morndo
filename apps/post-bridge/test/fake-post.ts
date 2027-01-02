@@ -7,6 +7,7 @@ import { comparisonCode, verifyApproval } from "./post-home.ts";
 // A home at the documented CLI boundary. The contract test runs the same trace against the Rust program.
 type Row = {
   owner_approved?: boolean;
+  accepted_at?: number;
   id: string; from: string; to: string; direction: string; state: string; digest: string | null;
   line?: string | null; thread?: string; text: string; about: string; reply_to: string | null; interrupted: boolean; time: number;
 };
@@ -31,7 +32,7 @@ const validAddress = (address: string) =>
   address.length <= 64 && /^[a-z0-9][a-z0-9._-]*@[a-z0-9][a-z0-9._-]*$/.test(address);
 const incoming = state.letters.filter(l => l.direction === "incoming" && l.owner_approved !== false);
 const waiting = incoming.filter(l => l.state === "new" || l.state === "opening");
-const positional = args.filter(arg => arg !== "--json" && arg !== "--");
+const positional = args.filter(arg => arg !== "--json" && arg !== "--no-retry" && arg !== "--");
 const draft = state.letters.find(l => l.id === positional[0] && l.direction === "outgoing" && l.digest !== null);
 const full = ({ owner_approved, ...l }: Row) => {
   const legacy = l.direction === "incoming" && owner_approved === false;
@@ -46,8 +47,8 @@ const full = ({ owner_approved, ...l }: Row) => {
 if (command === "release" && positional.length !== 1) fail(64);
 if (state.stopped && ["list", "read", "release"].includes(command)) fail(70);
 const snapshot = (l: Row) => ({
-  purpose: "letter-send", version: 1, sender_line: state.ourLine!, receiver_line: l.line!,
-  id: l.id, thread: l.thread!, subject: l.about, reply: l.reply_to, body: l.text,
+  purpose: "letter-send", version: 1, sender_line: l.from + "#" + state.ourLine!.split("#")[1], receiver_line: l.line!,
+  id: l.id, thread: l.thread ?? l.id, subject: l.about, reply: l.reply_to, body: l.text,
 });
 switch (command) {
   case "stop": state.stopped = true; break;
@@ -129,7 +130,8 @@ switch (command) {
     (state.approvals ??= {})[draft.id] = approval;
     draft.state = "sent";
     state.unansweredSince ??= Math.floor(Date.now() / 1000);
-    out({ id: draft.id, state: "sent", digest: null });
+    draft.accepted_at = state.unansweredSince;
+    out({ id: draft.id, state: "sent", digest: null, accepted_at: draft.accepted_at });
     break;
   }
   case "discard":

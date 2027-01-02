@@ -143,6 +143,16 @@ export function phoneEndpoint(hub: InProcessHub, secret: string) {
   return hub.store.endpoint(session.endpointId);
 }
 
+export async function signedAppToken(hub: InProcessHub, cookie: string): Promise<string> {
+  const phone = phoneEndpoint(hub, cookie);
+  if (!phone) throw new Error("the sample app needs an owner passkey");
+  const issued = await issuedCode(hub, phone.credential.id, "state-sample-app");
+  const result = await exchange(hub, { code: issued.code, codeVerifier: issued.verifier, deviceName: DEVICE });
+  const token = stringField(result.json, "token");
+  if (!token) throw new Error("the sample app could not sign in");
+  return token;
+}
+
 export function sessionForToken(hub: InProcessHub, token: string | null) {
   if (!token) return null;
   return hub.store.session(hashSecret(token));

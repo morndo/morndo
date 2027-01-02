@@ -57,9 +57,8 @@ export function testOwner() {
   const key = Buffer.concat([Buffer.from([4]), Buffer.from(point.x!, "base64url"), Buffer.from(point.y!, "base64url")]).toString("base64");
   return {
     key,
-    approve(letter: Snapshot): Approval {
+    approve(letter: Snapshot, expires_at = Math.floor(Date.now() / 1000) + 600): Approval {
       const nonce = randomBytes(32);
-      const expires_at = Math.floor(Date.now() / 1000) + 600;
       const signature = sign("sha256", signingBytes(letter, nonce, expires_at), privateKey).toString("base64");
       return { letter, nonce: nonce.toString("base64"), expires_at, signature };
     },
@@ -107,6 +106,9 @@ type PostPair = {
   theirOwner: Owner;
   ours: Program;
   theirs: Program;
+  keeper: (command: "stop" | "start") => ReturnType<typeof post>;
+  disconnectMailbox: () => Promise<void>;
+  reconnectMailbox: () => Promise<void>;
   close: () => Promise<void>;
 };
 
@@ -115,24 +117,37 @@ export async function startPostPair(bin: string, ourOwner = testOwner(), theirOw
   const home = join(dir, "cove");
   const other = join(dir, "fern");
   const store = join(dir, "mailbox");
-  const server = spawn(bin, ["mailbox", "serve", "--listen", "127.0.0.1:0", "--store", store], {
-    env: { PATH: process.env.PATH }, stdio: ["ignore", "pipe", "ignore"],
-  });
-  const reader = createInterface({ input: server.stdout });
-  const closed = new Promise(resolve => server.once("close", resolve));
-  const timeout = setTimeout(() => server.kill("SIGKILL"), 5000);
-  const close = async () => {
-    clearTimeout(timeout);
-    reader.close();
-    server.kill("SIGKILL");
+  let server: ReturnType<typeof spawn> | undefined;
+  let closed: Promise<unknown> | undefined;
+  async function disconnectMailbox() {
+    server?.kill("SIGKILL");
     await closed;
+    server = undefined;
+  }
+  async function serve(listen: string) {
+    server = spawn(bin, ["mailbox", "serve", "--listen", listen, "--store", store], {
+      env: { PATH: process.env.PATH }, stdio: ["ignore", "pipe", "ignore"],
+    });
+    const child = server;
+    const reader = createInterface({ input: child.stdout! });
+    closed = new Promise(resolve => child.once("close", resolve));
+    const timeout = setTimeout(() => child.kill("SIGKILL"), 5000);
+    try {
+      const line = await Promise.race([once(reader, "line").then(([line]) => String(line)), closed.then(() => "")]);
+      if (!/^listening on 127\.0\.0\.1:[1-9]\d*$/.test(line)) throw new Error("mailbox did not start");
+      return line.slice("listening on ".length);
+    } finally {
+      clearTimeout(timeout);
+      reader.close();
+    }
+  }
+  const close = async () => {
+    await disconnectMailbox();
     rmSync(dir, { recursive: true, force: true });
   };
   try {
-    const line = await Promise.race([once(reader, "line").then(([line]) => String(line)), closed.then(() => "")]);
-    clearTimeout(timeout);
-    if (!/^listening on 127\.0\.0\.1:[1-9]\d*$/.test(line)) throw new Error("mailbox did not start");
-    const address = "http://" + line.slice("listening on ".length);
+    const listen = await serve("127.0.0.1:0");
+    const address = "http://" + listen;
     const ours: Program = (args, input) => post(bin, home, args, [], input);
     const theirs: Program = (args, input) => post(bin, other, args, [], input);
     const checked = async (result: ReturnType<typeof post>) => {
@@ -150,7 +165,9 @@ export async function startPostPair(bin: string, ourOwner = testOwner(), theirOw
     await checked(theirs(["add", ourLine, "--owner", ourOwner.key]));
     await checked(ours(["join", "--mailbox", address]));
     await checked(theirs(["join", "--mailbox", address]));
-    return { home, ourLine, theirLine, ourOwner, theirOwner, ours, theirs, close };
+    return { home, ourLine, theirLine, ourOwner, theirOwner, ours, theirs, close, disconnectMailbox,
+      reconnectMailbox: async () => { await serve(listen); },
+      keeper: command => post(bin, home, ["mailbox", command, "--store", store]) };
   } catch (error) {
     await close();
     throw error;

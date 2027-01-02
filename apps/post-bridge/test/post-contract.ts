@@ -59,7 +59,7 @@ function normalized(value: unknown, names: Variables): unknown {
         assert.match(item, /^\d+\/[^/]+\/[a-f0-9]{16}$/);
         return [key, "$cursor"];
       }
-      if (key === "time" || (key === "unanswered_since" && item !== null)) {
+      if (key === "time" || (["unanswered_since", "accepted_at"].includes(key) && item !== null)) {
         assert(Number.isInteger(item) && item > 0);
         return [key, "$time"];
       }

@@ -4,6 +4,7 @@ import { testOwner } from "../../post-bridge/test/post-home.ts";
 import { decisionIdOf } from "../src/application/cockpit-views/decisions.ts";
 import { ORIGIN, startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 import { readCockpit, signedCookie } from "./helpers/cockpit.ts";
+import { signedAppToken } from "./helpers/app-auth.ts";
 
 const id = "0123456789abcdef";
 const line = "larch@fern#" + "4".repeat(26);
@@ -27,22 +28,23 @@ async function setup() {
     send: async () => ({ problem: null, typedAt: now }),
   });
   const ownerCookie = await signedCookie(hub);
+  const appToken = await signedAppToken(hub, ownerCookie);
   const manager = hub.agents.issue("fern-manager", "manager").secret;
   const bridge = () => hub.agents.issue("fern-post", "manager", ["post-bridge"]).secret;
   const agent = (secret: string, suffix = "", method = "GET", data?: object) =>
     fetch(hub.base + "/api/agent/decisions" + suffix, { method, headers: {
       authorization: "Bearer " + secret, "content-type": "application/json",
-    }, body: data === undefined ? undefined : JSON.stringify(data) });
-  const file = (secret: string, data = drafted(now)) => agent(secret, "", "POST", { json: data });
-  const action = (decisionId: string, given: object) => readCockpit(hub, "/api/cockpit/actions", ownerCookie, {
-    method: "POST", headers: { origin: ORIGIN, "content-type": "application/json" },
+    }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
+  const file = (secret: string, data = drafted(now)) => agent(secret, "", "POST", data);
+  const action = (decisionId: string, given: object, native = true) => readCockpit(hub, "/api/cockpit/actions", native ? null : ownerCookie, {
+    method: "POST", headers: { origin: ORIGIN, "content-type": "application/json", ...(native ? { authorization: `Bearer ${appToken}` } : {}) },
     body: JSON.stringify({ type: "decision.choose", decisionId, option: "A", ...given }),
   });
   const view = (decisionId: string) => readCockpit(hub, "/api/cockpit/decisions/" + decisionId, ownerCookie);
   const open = async (secret: string) => {
     const filed = await file(secret);
     expect(filed.status, await filed.clone().text()).toBe(201);
-    const { id } = await filed.json();
+    const { id } = await filed.json() as { id: string };
     hub.escalations.poll();
     return { id, card: decisionIdOf(hub.escalations.board().items.find(item => item.id === id)!) };
   };
@@ -60,21 +62,45 @@ it("stores the complete letter and refuses edits, malformed fields and unsigned 
   expect((await x.file(token, { ...drafted(Date.now()), letter: { ...letter, body: "a".repeat(8193) } })).status).toBe(422);
   const { id, card } = await x.open(token);
   expect((await x.view(card)).body).toMatchObject({ letter, letterDelivery: { state: "open" } });
-  expect((await x.agent(token, "/" + id, "PUT", { json: drafted(Date.now()) })).status).toBe(409);
-  expect((await x.action(card, {})).body).toMatchObject({ error: {
-    code: "letter_signature_required", message: "Sign this letter in Morndo on your Mac",
-  } });
+  expect((await x.agent(token, "/" + id, "PUT", drafted(Date.now()))).status).toBe(409);
+  expect((await x.action(card, {})).body).toMatchObject({ code: "letter_signature_required", detail: "Sign this letter in Morndo on your Mac" });
   const signed = testOwner().approve(letter);
-  expect((await x.action(card, { letterApproval: { ...signed, letter: { ...letter, subject: "Changed" } } })).status).toBe(409);
+  expect((await x.action(card, { letterApproval: signed }, false)).body).toMatchObject({ code: "letter_signature_required" });
+  for (const [field, value] of Object.entries({
+    sender_line: "reed@cove#" + "8".repeat(26), receiver_line: "larch@fern#" + "g".repeat(26),
+    id: "abcdef0123456789", thread: "abcdef0123456789",
+    subject: "Changed", reply: "abcdef0123456789", body: letter.body + " ",
+  })) {
+    const changed = await x.action(card, { letterApproval: { ...signed, letter: { ...letter, [field]: value } } });
+    expect(changed.body, field).toMatchObject({ code: "letter_approval_mismatch" });
+    expect(changed.status).toBe(409);
+  }
   expect((await x.action(card, { letterApproval: signed })).status).toBe(200);
   expect((await x.view(card)).body).toMatchObject({ letter, doneNote: "On its way", letterDelivery: { state: "on_its_way" } });
   const result = await x.agent(token, "/" + id);
   expect(await result.json()).toMatchObject({ request: { answer: { letterApproval: signed, version: 1, key: "A" } } });
+  const managerView = await x.agent(x.manager, "/" + id);
+  expect(managerView.status).toBe(200);
+  expect(await managerView.json()).not.toHaveProperty("request.answer.letterApproval");
   const delivery = { version: 1, state: "sent", reason: null, accepted_at: 1_900_000_000 };
   expect((await x.agent(x.manager, "/" + id + "/letter-delivery", "POST", delivery)).status).toBe(403);
   expect((await x.agent(x.bridge(), "/" + id + "/letter-delivery", "POST", delivery)).status).toBe(403);
   expect((await x.agent(token, "/" + id + "/letter-delivery", "POST", delivery)).status).toBe(200);
   expect((await x.view(card)).body).toMatchObject({ doneNote: "Letter sent", letterDelivery: { state: "sent", accepted_at: 1_900_000_000 } });
+});
+
+it("keeps a letter answerable if storing its delivery state fails", async () => {
+  const x = await setup();
+  const token = x.bridge();
+  const { card, id } = await x.open(token);
+  hub.store.db.exec(`CREATE TRIGGER stop_sample_receipt BEFORE UPDATE OF letter_delivery ON decision_briefs
+    BEGIN SELECT RAISE(ABORT, 'sample receipt cannot be saved'); END`);
+  const letterApproval = testOwner().approve(letter);
+  expect((await x.action(card, { letterApproval })).status).toBe(500);
+  expect(hub.store.decision(id)).toBeNull();
+  expect((await x.view(card)).body).toMatchObject({ canDecide: true, letterDelivery: { state: "open" } });
+  hub.store.db.exec("DROP TRIGGER stop_sample_receipt");
+  expect((await x.action(card, { letterApproval })).status).toBe(200);
 });
 
 it("keeps an unanswered letter in done after expiry", async () => {
