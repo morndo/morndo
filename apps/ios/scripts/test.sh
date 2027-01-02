@@ -6,6 +6,8 @@ derived=$(cd "${1:?usage: test.sh derived-data-directory [xcodebuild options]}" 
 shift
 . "$here/run-support.sh"
 
+node --test "$here/overview.test.ts"
+
 cd "$here/.."
 xcodegen
 start_standin --jump

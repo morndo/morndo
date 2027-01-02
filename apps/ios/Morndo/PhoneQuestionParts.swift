@@ -5,8 +5,8 @@ import UIKit
 
 /// A painting from the bundle, replaced by the brief's own when the hub serves it.
 struct PhonePainting: View {
-    static let count = 14
-    static let seaport = 9
+    nonisolated static let count = 14
+    nonisolated static let seaport = 9
 
     let index: Int
     let artwork: Cockpit.Artwork?

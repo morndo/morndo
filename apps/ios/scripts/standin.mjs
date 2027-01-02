@@ -1,6 +1,8 @@
+import { sampleOverview } from "../../cockpit-standin/src/overview.ts";
 import jumpOffice from "../../../packages/cockpit-api/fixtures/gtm/workspace.json" with { type: "json" };
 import { cardOf } from "@morndo/domain";
 import { start } from "../../cockpit-standin/src/main.ts";
+import { missing } from "../../cockpit-standin/src/protocol.ts";
 import { artwork } from "../../cockpit-standin/src/artwork.ts";
 import { phoneSignupSize } from "../../cockpit-standin/src/pictures.ts";
 import { briefView } from "../../hub/src/application/cockpit-views/brief.ts";
@@ -96,7 +98,7 @@ const overnight = [
 
 function projectBrief(view) {
   const rows = view.decisions.filter(row => decisions.has(row.id) && row.state === "open").map(row => ({
-    ...row, title: decisions.get(row.id).cardTitle, laneId: row.id === "d1" ? siteId : row.id === "d2" ? offerId : null,
+    ...row, need: row.id === "d3" ? "task" : "decision", title: decisions.get(row.id).cardTitle, laneId: row.id === "d1" ? siteId : row.id === "d2" ? offerId : null,
   }));
   const count = ["No", "One", "Two", "Three"][rows.length];
   const waiting = rows.length === 1 ? "decision needs" : "decisions need";
@@ -413,7 +415,78 @@ const fixture = process.argv.includes("--closed") ? closed : plain ? { ...plainF
     phoneFiles: new Map(offerFiles.map(file => [`/api/cockpit/files/${file.id}`, file.contents])),
   }),
 };
-const clock = design ? () => "2026-12-30T09:41:00+01:00" : plain ? () => at : undefined;
+// --overview start|quiet|burn|twenty|long|none|old|404
+const modeIndex = process.argv.indexOf("--overview");
+const mode = modeIndex < 0 ? undefined : process.argv[modeIndex + 1];
+
+function overview() {
+  if (mode === "none") return { sheet: null };
+  const time = new Date(Date.parse(at) - (mode === "old" ? 27 : 1) * 3600000).toISOString();
+  const result = sampleOverview(time);
+  const sheet = result.sheet;
+  if (!mode) return result;
+  const first = sheet.projects[0];
+  const names = [first.name, "Copper Meadow", "Willow Press"];
+  const longest = {
+    40: "Waiting for a fresh roll of flying\u00a0paper",
+    80: "Willow Press and the paper workshop for the first flight on the western\u00a0hillside",
+    240: "The first paper wings are ready for a flight. The paper came from the old print shop by the hill. "
+      + "The first pair folded cleanly. The team is testing the next pattern in the wind today. "
+      + "The last roll has paper left for two more test\u00a0flights.",
+  };
+  const fill = (text, size) => mode === "long" ? longest[size] : text.trim();
+  sheet.projects = Array.from({ length: mode === "twenty" ? 20 : 3 }, (_, i) => ({
+    ...first, id: i ? `studio-${i}` : first.id, name: fill(names[i] ?? `Paper mill ${i + 1}`, 80),
+    health: i ? { state: "ok", word: "On time" } : first.health,
+    line: fill(i ? "The first paper wings are ready for a flight." : first.line, 240),
+    next: { ...first.next, word: fill(first.next.word, 80) },
+  }));
+  if (mode === "quiet") sheet.lede = "Nothing needs you right now.";
+  if (mode !== "burn") sheet.burns = [];
+  sheet.shippedSince = new Date(Date.parse(time) - 86400000).toISOString();
+  sheet.work.providers = ["Wren", "Owl"].map((provider, index) => ({ provider,
+    days: Array.from({ length: 7 }, (_, offset) => ({
+      date: new Date(Date.parse(time) - (7 - offset) * 86400000).toISOString().slice(0, 10),
+      hours: Array.from({ length: 24 }, (_, hour) => hour === 4 ? null : hour < 8 ? 0 : (hour * (offset + index)) % 101),
+    })),
+  }));
+  return result;
+}
+
+// The shared sample now supplies a project unless the phone fixture opts out.
+if (mode === "404") {
+  fixture.overview = () => { throw missing("route"); };
+} else if (plain || fixture === closed) {
+  fixture.overview = () => ({ sheet: null });
+} else {
+  const page = overview();
+  fixture.overview = () => page;
+  if (mode === "usage") {
+    page.sheet.work.providers = [];
+    page.sheet.shipped = [];
+    fixture.projectUsage = view => ({
+      ...view, missing: ["codex", "cursor", "apiKey"], keys: [],
+      subscriptions: ["Wren", "Owl", "Finch", "Heron", "Robin", "Lark", "Swan", "Tern"].map((name, i) => ({
+        name, lanes: 1, state: "ok", failsOverTo: null, note: null,
+        meters: i === 1 ? [] : [{ what: "Week", used: [0.6, 0, 0.94, 0.15, 0.8, 0.91, 0.3, 0.7][i],
+          resetsAt: null, spend: null, cap: null, count: null, note: null }],
+      })),
+    });
+  }
+  if (mode) {
+    fixture.projectBrief = view => {
+      const brief = projectBrief(view);
+      return mode === "quiet" ? { ...brief, decisions: [], openCount: 0, minutes: 0 } : brief;
+    };
+    fixture.seedDecision = view => {
+      const row = seedDecision(view);
+      if (mode !== "picture" || view.id !== "d1") return row;
+      return { ...row, blocks: [{ kind: "picture", id: "folding-guide", width: 900, height: 2394,
+        alt: "Three steps for folding a kite", caption: "The folding guide" }] };
+    };
+  }
+}
+const clock = mode ? () => at : design ? () => "2026-12-30T09:41:00+01:00" : plain ? () => at : undefined;
 const { port, close } = await start("gtm", requestedPort, clock, undefined, { ...fixture, projectManager, seedManager });
 process.stdout.write(`http://127.0.0.1:${port}\n`);
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {

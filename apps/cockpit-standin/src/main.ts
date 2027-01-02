@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { realpathSync } from "node:fs";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { commandErrors, contractVersion, isCommentCommand, validate, type BriefView, type Command, type DecisionView, type ManagerView, type ThreadView, type SidebarView, type UsageView, type WorkspaceView, type UploadInput } from "@morndo/cockpit-api";
+import { commandErrors, contractVersion, isCommentCommand, validate, type BriefView, type Command, type DecisionView, type ManagerView, type ThreadView, type SidebarView, type OverviewView, type UsageView, type WorkspaceView, type UploadInput } from "@morndo/cockpit-api";
 import { WebSocketServer } from "ws";
 import { pictureBytes } from "./pictures.ts";
 import { image } from "./artwork.ts";
@@ -116,6 +116,7 @@ export async function start(
     auth?: boolean;
     managerSession?: string;
     seedDecision?: (decision: DecisionView) => DecisionView;
+    overview?: () => OverviewView;
     projectBrief?: (brief: BriefView) => BriefView;
     projectSidebar?: (view: SidebarView) => SidebarView;
     projectManager?: (view: ManagerView) => ManagerView;
@@ -224,6 +225,17 @@ export async function start(
       }
       if (auth && await auth.serve(req, res, url)) return;
       const session = auth && (url.pathname === BASE || url.pathname.startsWith(`${BASE}/`)) ? auth.require(req) : undefined;
+      if (options?.overview && req.method === "GET" && url.pathname === BASE + "/overview") {
+        const page = options.overview();
+        const etag = page.version === undefined ? '"empty"' : `"overview-${page.version}"`;
+        const same = req.headers["if-none-match"] === etag;
+        res.writeHead(same ? 304 : 200, {
+          "content-type": "application/json; charset=utf-8", "cache-control": "private, no-cache",
+          "cockpit-contract": contractVersion, etag,
+        });
+        res.end(same ? undefined : JSON.stringify(page));
+        return;
+      }
       // The phone's read-only samples use the hub's chat file download path.
       const phoneFile = options?.phoneFiles?.get(url.pathname);
       if (phoneFile !== undefined && (req.method === "GET" || req.method === "HEAD")) {
