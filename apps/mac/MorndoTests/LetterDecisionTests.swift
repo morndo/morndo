@@ -87,6 +87,33 @@ private final class ObservedApprovalVault: LetterVault, Sendable {
         #expect(hub.commands.isEmpty)
     }
 
+    @Test func listsReadApprovalLabelsWithoutOpeningLetterQuestions() async {
+        let hub = MockHub.gtm()
+        reply(hub, letter: letter())
+        hub.reply(Path.brief, fixture: "brief") { brief in
+            var decisions = brief["decisions"] as! [[String: Any]]
+            decisions[0]["approveLabel"] = ""
+            decisions[1]["approveLabel"] = "Send the sample"
+            brief["decisions"] = decisions
+        }
+        hub.reply(Path.decisions, fixture: "decisions") { queue in
+            var items = queue["items"] as! [[String: Any]]
+            items[0]["approveLabel"] = ""
+            items[0]["letterDelivery"] = ["state": "open", "reason": NSNull(), "accepted_at": NSNull()]
+            items[1]["approveLabel"] = "Send the sample"
+            queue["items"] = items
+        }
+        let brief = BriefModel(hub: hub)
+        let queue = QueueModel(hub: hub)
+        await brief.load()
+        await queue.load()
+        #expect(hub.reads == [Path.brief, Path.decisions])
+        #expect(brief.approveLabel(for: "d1").isEmpty)
+        #expect(queue.approveLabel(for: "d1").isEmpty)
+        #expect(brief.approveLabel(for: "d2") == "Send the sample")
+        #expect(queue.approveLabel(for: "d2") == "Send the sample")
+    }
+
     @Test func storedApprovalIsNotDelivery() async {
         let hub = MockHub.gtm()
         reply(hub, letter: letter(), delivery: "on_its_way", state: "answered")
