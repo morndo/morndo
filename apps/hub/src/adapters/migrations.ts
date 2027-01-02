@@ -830,6 +830,17 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX own_pages_updated ON own_pages (updated_at);
     `),
   },
+  {
+    version: 54,
+    name: "versioned overview sheets",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE overview_sheets (
+        version INTEGER PRIMARY KEY,
+        sheet TEXT NOT NULL
+      );
+    `),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

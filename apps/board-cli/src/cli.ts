@@ -48,6 +48,9 @@ export const HELP = `morndo-board: the team's board, for the manager and the lan
   review T-12 [--note "…"]              you say it is done; the manager checks and marks it done
   brief start|stop|facts                 manage scheduled workspace briefs (manager only; facts takes --json)
   brief file <file|->                    file the scheduled brief in Markdown (manager only)
+  overview push <file|-> [--dry]         replace or validate the overview sheet (manager only)
+                                        include shippedSince with a time zone and use plain text without links
+  overview show                        print the current overview as JSON (manager only)
   brief T-12 --summary "…" --left-out "…" --limit "…" [--decision "…"] [--pr owner/repo#42@sha]… [--ci owner/repo@sha:ci,lint]… [--test "…"]… [--manual|--ui|--data|--infra "…"]… [--no-code "…"] | --file brief.json   [--out-json]
   brief T-12 --show [--out-json] [--from-last]   the brief the hub holds and how each reference checked out
   merged T-12 <sha> [--repo owner/name]   record the commit its PR merged as (default repo morndo/morndo; manager, or the task's lane)
@@ -127,6 +130,9 @@ function explain(error: string, other: string | undefined, from: string | undefi
 
 const OUTSIDE_PATH = "/api/agent/outside";
 const OUTSIDE_UPDATING = "the hub is updating; try again in a minute";
+const OVERVIEW_MAX_BYTES = 256 * 1024;
+const AGENT_OVERVIEW = "/api/agent/overview";
+const COCKPIT_OVERVIEW = "/api/cockpit/overview";
 
 function outsideRefusal(error: unknown, status: number): string {
   switch (error) {
@@ -296,13 +302,14 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
   const scheduled = word === "brief" && ["start", "stop", "facts", "file"].includes(argv.filter(a => !a.startsWith("--"))[1] ?? "");
   const literal = word === "tell" ? argv.indexOf("--") : -1;
   const { positional, flags } = parseArgs(literal < 0 ? argv : argv.slice(0, literal),
-    word === "brief" && !scheduled ? ["out-json"] : ["json", "out-json", "hook", ...(word === "tell" ? ["now"] : [])]);
+    word === "brief" && !scheduled ? ["out-json"] : ["json", "out-json", "hook",
+      ...(word === "tell" ? ["now"] : []), ...(word === "overview" ? ["dry"] : [])]);
   const [cmd = "help", ...rest] = positional;
   if (literal >= 0) rest.push(...argv.slice(literal + 1));
   const outside = cmd === "tell" || cmd === "outside";
   const redact = (line: string) => {
     const credential = env.MORNDO_AGENT_TOKEN;
-    return (outside || cmd === "page") && credential ? line.replaceAll(credential, "[redacted]") : line;
+    return (outside || cmd === "page" || cmd === "overview") && credential ? line.replaceAll(credential, "[redacted]") : line;
   };
   const text = (f: string) => (typeof flags[f] === "string" ? (flags[f] as string) : undefined);
   // Under --json, stdout is exactly one JSON document (jq reads it), so every sentence that is not that document goes
@@ -324,8 +331,8 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
     const hub = (env.MORNDO_HUB ?? "").replace(/\/+$/, "");
     const token = env.MORNDO_AGENT_TOKEN ?? "";
     if (!hub || !token) throw new Usage("set MORNDO_HUB (the hub's address) and MORNDO_AGENT_TOKEN (from `morndo agent-token new`)");
-    const lane = outside ? null : env.MORNDO_LANE?.trim() || (await io.lane());
-    const call = async (method: "GET" | "POST" | "DELETE", path: string, body?: unknown, markdown?: string): Promise<Record<string, unknown>> => {
+    const lane = outside || cmd === "overview" ? null : env.MORNDO_LANE?.trim() || (await io.lane());
+    const call = async (method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown, markdown?: string): Promise<Record<string, unknown>> => {
       let res: Response;
       try {
         res = await io.fetch(`${hub}${path}`, {
@@ -336,11 +343,21 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
         throw new Unreachable(outside ? "can't reach the hub" : `can't reach the hub at ${hub}: ${(e as Error).message}`);
       }
       if (scheduled && res.status === 404) throw new Refused("This hub does not know scheduled briefs yet.", 404);
+      if (cmd === "overview" && res.status === 404) throw new Refused("This hub does not support the overview yet.", 404);
       if (path === USAGE_PATH && res.status === 404) throw new Refused("This hub does not support lane usage yet.", 404);
       let data: unknown;
       try { data = await res.json(); } catch { throw new Unreachable(`the hub at ${hub} answered ${res.status} without JSON`); }
       if (typeof data !== "object" || data === null) throw new Unreachable(`the hub answered ${res.status} in a shape this CLI doesn't know`);
       const d = data as Record<string, unknown>;
+      if (!res.ok && cmd === "overview") {
+        const detail = typeof d.detail === "string" ? d.detail : `The hub refused the overview (HTTP ${res.status}).`;
+        const fields = Array.isArray(d.errors) ? d.errors.flatMap((field: unknown) => {
+          if (!field || typeof field !== "object" || !("path" in field) || typeof field.path !== "string"
+            || !("message" in field) || typeof field.message !== "string") return [];
+          return [`${field.path || "(request)"}: ${field.message}`];
+        }) : [];
+        throw new Refused(outsideWords([detail, ...fields].join(" ")), res.status);
+      }
       if (!res.ok && cmd === "page") {
         const words = pageRefusal(d.error);
         if (words) throw new Refused(words, res.status);
@@ -460,6 +477,43 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
           data = await call("POST", `/api/agent/lanes/${encodeURIComponent(first)}/topic`, { topicId: second });
         } else throw new Usage(usage);
         io.out(asJson ? JSON.stringify(data) : String(data.id));
+        return 0;
+      }
+      case "overview": {
+        const [action, file] = rest;
+        const usage = "usage: morndo-board overview push <file|-> [--dry] or overview show";
+        const dry = flags.dry === true;
+        const flagCount = Object.keys(flags).length;
+        const current = async () => {
+          const value = await call("GET", AGENT_OVERVIEW);
+          if (value.sheet !== null && (typeof value.sheet !== "object" || Array.isArray(value.sheet)
+            || typeof value.version !== "number" || !Number.isSafeInteger(value.version) || value.version < 1)) {
+            throw new Unreachable("the hub didn't give a versioned overview");
+          }
+          return value;
+        };
+        if (action === "show" && rest.length === 1 && flagCount === 0) {
+          io.out(redact(JSON.stringify(await current(), null, 2)));
+          return 0;
+        }
+        if (action !== "push" || rest.length !== 2 || !file || flagCount !== Number(dry) || !io.readFile) throw new Usage(usage);
+        let raw: string;
+        const tooLarge = "the overview sheet can hold at most 256 KiB of UTF-8 JSON";
+        try { raw = await io.readFile(file, OVERVIEW_MAX_BYTES); }
+        catch (error) {
+          if (error instanceof RangeError) throw new Usage(tooLarge);
+          throw new Usage(file === "-" ? "couldn't read UTF-8 JSON from stdin" : "couldn't read the UTF-8 JSON file");
+        }
+        if (Buffer.byteLength(raw) > OVERVIEW_MAX_BYTES) throw new Usage(tooLarge);
+        let sheet: unknown;
+        try { sheet = JSON.parse(raw); } catch { throw new Usage("the overview file is not JSON"); }
+        const before = dry ? null : await current();
+        const expectedVersion = before?.sheet == null ? 0 : before.version;
+        const result = await call("PUT", COCKPIT_OVERVIEW + (dry ? "?dry=1" : ""), { expectedVersion, sheet });
+        if (typeof result.version !== "number" || !Number.isSafeInteger(result.version) || result.version < 1) {
+          throw new Unreachable("the hub didn't confirm an overview version");
+        }
+        io.out(dry ? "Overview is valid." : `Saved overview version ${result.version}.`);
         return 0;
       }
       case "page": {

@@ -23,12 +23,12 @@ export type NewEvent = Event;
 /** Who a frame is for: a list of people, or a rule that gives each event its own (the rights module's, S9). */
 export type Recipients = readonly string[] | ((event: NewEvent) => readonly string[]);
 /** Who a frame is for: the person who acted, the people it is for, and whether it is the actor's alone whatever its type. */
-export type Audience = { actor: string; audience: Recipients; private?: boolean };
+export type Audience = { actor: string; audience: Recipients; private?: boolean; recheck?: (person: string) => boolean };
 
 const toWhom = (who: Audience, event: NewEvent): ReadonlySet<string> =>
   new Set(who.private === true || PRIVATE.has(event.type) ? [who.actor] : typeof who.audience === "function" ? who.audience(event) : who.audience);
 
-type Entry = { frame: FeedEvent; to: ReadonlySet<string> };
+type Entry = { frame: FeedEvent; to: ReadonlySet<string>; recheck: Audience["recheck"] };
 /** Frames numbered for a change that is not committed yet: nothing has been sent or logged, and no number is used up. */
 export type Staged = { readonly frames: readonly FeedEvent[]; readonly entries: readonly Entry[] };
 
@@ -98,13 +98,13 @@ export class CockpitFeed {
       return "reset";
     }
     if (!Number.isSafeInteger(after) || after < 0 || after > this.#seq || after < this.#dropped) return "reset";
-    return this.#log.filter(entry => entry.frame.seq > after && entry.to.has(person) && this.#sees(person, entry.frame)).map(entry => entry.frame);
+    return this.#log.filter(entry => entry.frame.seq > after && this.#canHear(person, entry)).map(entry => entry.frame);
   }
 
   /** Events as frames, in order, to their audience. The frames are returned whole, whoever may hear them. */
   publish(events: readonly NewEvent[], who: Audience): FeedEvent[] {
     const published: FeedEvent[] = [];
-    for (const event of events) published.push(this.#append(event, toWhom(who, event)));
+    for (const event of events) published.push(this.#append(event, toWhom(who, event), who.recheck));
     return published;
   }
 
@@ -115,7 +115,7 @@ export class CockpitFeed {
    */
   stage(events: readonly NewEvent[], who: Audience): Staged {
     const entries = events.map((event, index): Entry => (
-      { frame: { ...event, seq: this.#seq + 1 + index, at: new Date(this.#now()).toISOString() } as FeedEvent, to: toWhom(who, event) }
+      { frame: { ...event, seq: this.#seq + 1 + index, at: new Date(this.#now()).toISOString() } as FeedEvent, to: toWhom(who, event), recheck: who.recheck }
     ));
     return { frames: entries.map(entry => entry.frame), entries };
   }
@@ -124,7 +124,7 @@ export class CockpitFeed {
   release(staged: Staged): void {
     for (const entry of staged.entries) {
       if (entry.frame.seq !== this.#seq + 1) throw new Error("the feed published between a frame's staging and its release");
-      this.#append(entry.frame, entry.to);
+      this.#append(entry.frame, entry.to, entry.recheck);
     }
   }
 
@@ -141,13 +141,18 @@ export class CockpitFeed {
     return this.publish(events, { actor: "", audience });
   }
 
-  #append(event: NewEvent | FeedEvent, to: ReadonlySet<string>): FeedEvent {
+  #canHear(person: string, entry: Entry): boolean {
+    return entry.to.has(person) && this.#sees(person, entry.frame) && (entry.recheck?.(person) ?? true);
+  }
+
+  #append(event: NewEvent | FeedEvent, to: ReadonlySet<string>, recheck: Audience["recheck"]): FeedEvent {
     const frame = "seq" in event ? event : { ...event, seq: this.#seq + 1, at: new Date(this.#now()).toISOString() } as FeedEvent;
     this.#seq = frame.seq;
-    this.#log.push({ frame, to });
+    const entry = { frame, to, recheck };
+    this.#log.push(entry);
     if (this.#log.length > this.#cap) { const gone = this.#log.shift(); if (gone) this.#dropped = gone.frame.seq; }
     for (const listener of [...this.#listeners]) {
-      if (!to.has(listener.person) || !this.#sees(listener.person, frame)) continue;
+      if (!this.#canHear(listener.person, entry)) continue;
       try { listener.send(frame); } catch { /* one socket's failure stops no other */ }
     }
     return frame;
