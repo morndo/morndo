@@ -15,6 +15,8 @@ import SwiftUI
 /// "dock" (the chat kept as a sidebar, or floating again).
 @MainActor
 enum DebugSnapshots {
+    static let scrollLetterToEnd = Notification.Name("Morndo.Debug.ScrollLetterToEnd")
+
     /// With MORNDO_DEBUG_PRESS_DIR set, the first press of the mouse starts a burst of the window's own content, written to
     /// that folder as rm-press-<MORNDO_DEBUG_PRESS_MODE>-NN.png, 80 milliseconds apart (the press motion's frames: a UI
     /// test cannot take a screenshot while it holds the mouse down).
@@ -70,6 +72,8 @@ enum DebugSnapshots {
                 case step == "letters-settings" && env["MORNDO_DEBUG_LETTERS"] != nil:
                     model.navigate(to: .settings)
                     model.lettersSettingsOpen = true
+                case step == "letter-end" && env["MORNDO_DEBUG_LETTERS"] != nil:
+                    NotificationCenter.default.post(name: scrollLetterToEnd, object: nil)
                 case step == "letter-sign" && env["MORNDO_DEBUG_LETTERS"] != nil:
                     if let decision = model.decision {
                         Task { await decision.signLetter(with: model.ownerKey) { model.decision === decision } }

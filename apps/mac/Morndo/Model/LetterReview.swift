@@ -41,14 +41,16 @@ struct LetterReview {
         raw == other.raw && problem == other.problem
     }
 
-    static func grouped(_ line: String) -> String {
-        guard let separator = line.firstIndex(of: "#") else { return line }
+    static func address(_ line: String) -> (name: String, code: String?) {
+        guard let separator = line.firstIndex(of: "#") else { return (line, nil) }
         let code = line[line.index(after: separator)...]
-        guard code.count == 26, code.allSatisfy({ "0123456789abcdefghjkmnpqrstvwxyz".contains($0) }) else { return line }
+        guard code.count == 26, code.allSatisfy({ "0123456789abcdefghjkmnpqrstvwxyz".contains($0) }) else {
+            return (line, nil)
+        }
         let groups = code.enumerated().map { index, character in
             index > 0 && index.isMultiple(of: 4) ? " " + String(character) : String(character)
         }.joined()
-        return String(line[...separator]) + groups
+        return (String(line[..<separator]), "#" + groups)
     }
 
     static func read(hub: any Hub, id: Cockpit.DecisionId) async throws -> (Cockpit.DecisionView, Self?) {
@@ -129,12 +131,44 @@ enum LetterDeliveryWords {
         case "stopped": "Letters are paused. Delivery can continue when the mailbox starts again."
         case "mailbox_unreachable": "The mailbox cannot be reached. It will try again."
         case "mailbox_busy": "The mailbox reached a limit. It will try again."
+        case "mailbox_receipt_pending": "The mailbox hasn't confirmed it yet."
         case "unanswered": "The question expired before anyone answered. Ask the Manager to file it again if you still want to send it."
         case "declined": "The answer closed the question without sending the letter."
         case "wrong_owner": "The mailbox did not accept the owner key. Compare the key with your partner before asking for a new letter."
         case "approval_refused": "The mailbox refused the signed approval. Ask the Manager to check before trying again."
         case nil: nil
-        default: "The hub gave a reason this version of Morndo cannot read. Ask the Manager to check the delivery."
+        default: "Ask the Manager to check what happened to the letter."
+        }
+    }
+}
+
+
+extension HubFailure {
+    /// Keep server errors and compatibility instructions out of the signed-letter page.
+    var letterWords: String {
+        switch self {
+        case .unreachable, .stepUp(.unreachable):
+            "Morndo's server couldn't be reached. Try again."
+        case .undecodable:
+            "Morndo couldn't read the server's reply."
+        case .identityMismatch:
+            "Morndo couldn't verify the server's identity."
+        case .stepUp(.cancelled):
+            "You cancelled the sign-in check. You can try the same approval again."
+        case .stepUp:
+            "The sign-in check couldn't finish. Try again."
+        case .http(_, let problem) where problem?.code == .letterApprovalMismatch || problem?.code == .letterSignatureRequired:
+            "The server didn't accept this approval. Open the letter again to check it."
+        case .http(401, _):
+            "Sign in to Morndo again to continue."
+        case .http(403, _):
+            "You don't have permission to answer this letter."
+        case .http(404, _), .http(409, _):
+            "This question changed or closed. Open it again to see where it stands."
+        case .http(429, _):
+            "Too many requests. Wait a moment and try again."
+        case .http:
+            "The server didn't accept this answer. Try opening the letter again."
         }
     }
 }

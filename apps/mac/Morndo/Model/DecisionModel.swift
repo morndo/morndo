@@ -136,9 +136,9 @@ final class DecisionModel {
         if view?.state == .open, view?.letterDelivery?.state != "open", view?.letterDelivery != nil {
             return "This version of Morndo cannot confirm that this letter is open for signing."
         }
-        if view?.letterDelivery == nil { return "Update the hub to a version that can confirm letter delivery before signing here." }
+        if view?.letterDelivery == nil { return "Morndo's server needs an update before you can sign here." }
         if letterSigningUnavailable { return "Check the owner key in Settings → Letters before signing again." }
-        if readError != nil { return "The current letter could not be checked. Try again when the hub answers." }
+        if readError != nil { return "The current letter could not be checked. Try again when the server answers." }
         return nil
     }
 
@@ -200,7 +200,12 @@ final class DecisionModel {
     #endif
     private var readError: HubFailure?
     private var actionError: HubFailure?
-    var actionFailure: String? { actionError?.words(record: "decision") }
+    var actionFailure: String? {
+        #if os(macOS)
+        if isLetter { return actionError?.letterWords }
+        #endif
+        return actionError?.words(record: "decision")
+    }
     var actionRefusal: String? {
         if case .http(let status, let problem) = actionError,
            status == 404 || status == 409, let detail = problem?.detail, !detail.isEmpty {
@@ -563,7 +568,7 @@ final class DecisionModel {
             letterMessage = error == .changed ? ReviewEnded.changed.rawValue : error.localizedDescription
             letterSigningUnavailable = [.noKey, .keyLost, .noTouchID, .noEnclave, .notEnrolled, .unprovisioned].contains(error)
         } catch {
-            letterMessage = error.localizedDescription
+            letterMessage = (error as? ReviewEnded)?.rawValue ?? "Morndo couldn't sign this letter."
         }
     }
 
@@ -586,13 +591,13 @@ final class DecisionModel {
             switch failure {
             case .unreachable, .http(500...599, _):
                 replyLost = true
-                letterMessage = "The hub’s reply was lost. Try the same approval again."
+                letterMessage = "The server's reply was lost. Try the same approval again."
             case .stepUp, .http(429, _):
                 // Wait for the owner's next press after a passkey refusal or a rate limit.
-                letterMessage = failure.words(record: "letter")
+                letterMessage = failure.letterWords
             default:
                 outbox[id]?.acknowledged = true
-                letterMessage = failure.words(record: "letter")
+                letterMessage = failure.letterWords
             }
         }
         await load()

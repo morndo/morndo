@@ -361,6 +361,8 @@ private struct ModuleCardView: View {
 struct SettingRow<Control: View>: View {
     let title: String
     let line: String
+    var lineSize: CGFloat = Tokens.FontSize.fsSm
+    var lineLimit: Int? = nil
     @ViewBuilder var control: Control
 
     var body: some View {
@@ -368,8 +370,10 @@ struct SettingRow<Control: View>: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text(title).font(Fonts.sans(Tokens.FontSize.fsUi, weight: 500)).foregroundStyle(Palette.text)
                     .cssLine(size: Tokens.FontSize.fsUi, multiple: Tokens.LineHeight.lhUi)
-                Text(line).font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.muted)
-                    .cssLine(size: Tokens.FontSize.fsSm, multiple: Tokens.FontSize.fsUi * Tokens.LineHeight.lhUi / Tokens.FontSize.fsSm)
+                Text(line).font(Fonts.sans(lineSize)).foregroundStyle(Palette.muted)
+                    .cssLine(size: lineSize, multiple: max(lineSize, Tokens.FontSize.fsUi) * Tokens.LineHeight.lhUi / lineSize)
+                    .lineLimit(lineLimit)
+                    .truncationMode(lineLimit == 1 ? .middle : .tail)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

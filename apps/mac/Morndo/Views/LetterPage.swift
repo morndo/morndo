@@ -48,9 +48,12 @@ private struct LetterDocument: View {
     let review: LetterReview
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.letterBarTop) private var barTop
+    @Environment(\.letterBarClearance) private var barClearance
 
-    private var readingSize: CGFloat { Tokens.FontSize.fsLg * LetterPage.readingScale(typeSize) }
-    private var labelSize: CGFloat { Tokens.FontSize.fsUi * LetterPage.readingScale(typeSize) }
+    private var scale: CGFloat { LetterPage.readingScale(typeSize) }
+    private var readingSize: CGFloat { Tokens.FontSize.fsLg * scale }
+    private var addressSize: CGFloat { Tokens.FontSize.fsUi * scale }
+    private var metaSize: CGFloat { Tokens.FontSize.fsXs * scale }
 
     private struct VisibleLines: Equatable {
         let range: ClosedRange<CGFloat>
@@ -58,25 +61,8 @@ private struct LetterDocument: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.sp6) {
-            VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
-                literal("To " + LetterReview.grouped(review.words.recipient), font: Fonts.sans(labelSize))
-                    .accessibilityIdentifier("letter.recipient")
-                literal("From " + LetterReview.grouped(review.words.sender), font: Fonts.sans(labelSize))
-                    .accessibilityIdentifier("letter.sender")
-                literal(review.words.subject, font: Fonts.serif(readingSize * 1.65))
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("letter.subject")
-                literal(review.words.reply.map { "In reply to " + $0 } ?? "New letter", font: Fonts.sans(labelSize))
-                    .foregroundStyle(Palette.muted)
-                    .accessibilityIdentifier("letter.reply")
-                literal(review.words.body, font: Fonts.serif(readingSize))
-                    .lineSpacing(Fonts.lineSpacing(size: readingSize, multiple: Tokens.LineHeight.lhRead, serif: true))
-                    .accessibilityIdentifier("letter.body")
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .foregroundStyle(Palette.text)
-            .accessibilityElement(children: .contain)
+        VStack(alignment: .leading, spacing: Tokens.Space.sp8) {
+            letter
             .onGeometryChange(for: VisibleLines?.self) { [barTop] proxy in
                 let frame = proxy.frame(in: .scrollView(axis: .vertical))
                 guard let bounds = proxy.bounds(of: .scrollView(axis: .vertical)) else { return nil }
@@ -91,29 +77,82 @@ private struct LetterDocument: View {
             }
             .id(decision.letterEpoch)
             if let view = decision.view, view.context?.isEmpty == false || view.sections?.isEmpty == false {
-                VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
-                    Text("Manager’s remarks").style(Styles.itemTitle)
-                        .accessibilityAddTraits(.isHeader)
-                    if view.context?.isEmpty == false { DecisionContext(view) }
-                    ForEach(Array((view.sections ?? []).enumerated()), id: \.offset) { _, section in
-                        Text(verbatim: section.title).style(Styles.itemTitle)
-                            .accessibilityAddTraits(.isHeader)
-                        DecisionMarkdown(text: section.text)
-                    }
-                }
-                .foregroundStyle(Palette.text2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(Tokens.Space.sp4)
-                .background(BoxGround())
-                .accessibilityIdentifier("letter.remarks")
+                remarks(view)
             }
         }
         .frame(maxWidth: DecisionLayout.column, alignment: .leading)
         .padding(.horizontal, DecisionLayout.side)
         .padding(.top, Tokens.Space.sp8)
-        .padding(.bottom, Tokens.Space.sp7)
+        .padding(.bottom, Tokens.Space.sp7 + barClearance)
         .frame(maxWidth: .infinity)
         .task(id: decision.letterExpiry) { await decision.refreshLetterAtDeadline() }
+    }
+
+    private var letter: some View {
+        VStack(alignment: .leading, spacing: Tokens.Space.sp5) {
+            Grid(alignment: .leading, horizontalSpacing: Tokens.Space.sp4, verticalSpacing: Tokens.Space.sp3) {
+                address("To", line: review.words.recipient, id: "letter.recipient")
+                address("From", line: review.words.sender, id: "letter.sender")
+            }
+            Rectangle().fill(Palette.lineSoft).frame(height: 1)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+                literal(review.words.subject, font: Fonts.serif(readingSize * 1.65))
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("letter.subject")
+                literal(review.words.reply.map { "In reply to " + $0 } ?? "New letter", font: Fonts.sans(metaSize))
+                    .foregroundStyle(Palette.muted)
+                    .accessibilityIdentifier("letter.reply")
+            }
+            literal(review.words.body, font: Fonts.serif(readingSize))
+                .lineSpacing(Fonts.lineSpacing(size: readingSize, multiple: Tokens.LineHeight.lhRead, serif: true))
+                .accessibilityIdentifier("letter.body")
+        }
+        .foregroundStyle(Palette.text)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(Tokens.Space.sp6)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: Tokens.Radius.rLg, style: .continuous)
+            shape.fill(Palette.field).overlay(shape.strokeBorder(Palette.lineSoft, lineWidth: 1))
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func address(_ label: String, line: String, id: String) -> some View {
+        let address = LetterReview.address(line)
+        return GridRow(alignment: .firstTextBaseline) {
+            Text(label).font(Fonts.sans(metaSize)).foregroundStyle(Palette.muted)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Tokens.Space.sp1) {
+                literal(address.name, font: Fonts.sans(addressSize))
+                if let code = address.code {
+                    literal(code, font: Fonts.mono(metaSize))
+                        .foregroundStyle(Palette.muted)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: [label, address.name, address.code].compactMap { $0 }.joined(separator: " ")))
+            .accessibilityIdentifier(id)
+        }
+    }
+
+    private func remarks(_ view: Cockpit.DecisionView) -> some View {
+        VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+            Text("Manager’s remarks").font(Fonts.sans(Tokens.FontSize.fsUi, weight: 600))
+                .foregroundStyle(Palette.muted)
+                .accessibilityAddTraits(.isHeader)
+            if view.context?.isEmpty == false { DecisionContext(view) }
+            ForEach(Array((view.sections ?? []).enumerated()), id: \.offset) { _, section in
+                Text(verbatim: section.title).font(Fonts.sans(Tokens.FontSize.fsMd, weight: 600))
+                    .foregroundStyle(Palette.muted)
+                    .accessibilityAddTraits(.isHeader)
+                DecisionMarkdown(text: section.text)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(Tokens.Space.sp4)
+        .background(BoxGround())
+        .accessibilityIdentifier("letter.remarks")
     }
 
     private func literal(_ text: String, font: Font) -> some View {
@@ -134,21 +173,12 @@ struct LetterActions: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.sp2) {
             if let title = LetterDeliveryWords.title(view.letterDelivery, state: view.state) {
-                let timestamp = view.letterDelivery?.state == "sent" ? view.letterDelivery?.accepted_at : nil
-                let time = timestamp.map {
-                    Date(timeIntervalSince1970: TimeInterval($0)).formatted(
-                        Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: model.workspaceZone)
-                    )
-                }
-                status(time.map { title + " · " + $0 } ?? title, id: "letter.delivery")
-                if let detail = LetterDeliveryWords.detail(view.letterDelivery?.reason) {
-                    status(detail, id: "letter.delivery.reason")
-                }
+                deliveryStatus(title)
             } else if decision.hasLetterSubmission {
                 if decision.letterSubmissionExpired {
-                    status("This approval expired without a delivery receipt. Ask the Manager to check before trying again.", id: "letter.delivery")
+                    status("This approval expired before the server confirmed it. Ask the Manager to check before trying again.", id: "letter.delivery")
                 } else {
-                    status("Waiting for the hub to confirm the approval.", id: "letter.delivery")
+                    status("Waiting for the server to confirm the approval.", id: "letter.delivery")
                 }
             }
             if decision.waitingForFingerprint {
@@ -202,6 +232,47 @@ struct LetterActions: View {
         }
     }
 
+    private func deliveryStatus(_ title: String) -> some View {
+        let delivery = view.letterDelivery
+        let date = delivery?.state == "sent" ? delivery?.accepted_at.map {
+            Date(timeIntervalSince1970: TimeInterval($0)).formatted(
+                Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: model.workspaceZone)
+            )
+        } : nil
+        let annotation = date.map { " · " + $0 }
+        let heading = delivery?.reason == "mailbox_receipt_pending" ? title + "." : title
+        let headline = Text(verbatim: heading)
+            .font(Fonts.sans(Tokens.FontSize.fsLg, weight: 600)).foregroundStyle(Palette.text)
+        let time = Text(verbatim: annotation ?? "")
+            .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.muted)
+        return HStack(alignment: .top, spacing: Tokens.Space.sp2) {
+            deliveryMark(delivery?.state)
+                .frame(width: 16, height: Tokens.Space.sp5)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Tokens.Space.sp1) {
+                Text("\(headline)\(time)")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("letter.delivery")
+                if let detail = LetterDeliveryWords.detail(delivery?.reason) {
+                    Text(verbatim: detail)
+                        .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("letter.delivery.reason")
+                }
+            }
+        }
+        .padding(.horizontal, Tokens.Space.sp2)
+    }
+
+    @ViewBuilder private func deliveryMark(_ state: String?) -> some View {
+        switch state {
+        case "sent": StateMark(mark: .check)
+        case "not_sent": StateMark(mark: .dot(.warn))
+        case "on_its_way": StateMark(mark: .ring)
+        default: StateMark(mark: .hollow)
+        }
+    }
+
     private func status(_ words: String, id: String) -> some View {
         Text(verbatim: words)
             .style(Styles.meta)
@@ -212,4 +283,5 @@ struct LetterActions: View {
 
 extension EnvironmentValues {
     @Entry var letterBarTop: CGFloat? = nil
+    @Entry var letterBarClearance: CGFloat = 0
 }

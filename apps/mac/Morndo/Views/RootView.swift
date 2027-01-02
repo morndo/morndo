@@ -234,6 +234,19 @@ struct PagePane: View {
     @State private var pagePosition = ScrollPosition()
     @Environment(\.motion) private var motion
 
+    private func noticeWords(_ notice: AppModel.Notice) -> String {
+        guard model.decision?.letterReview != nil || (model.page == .settings && model.lettersSettingsOpen) else {
+            return notice.words
+        }
+        switch notice {
+        case .reconnecting: return "Reconnecting to Morndo's server…"
+        case .unreachable: return "Morndo's server isn't answering. We'll keep trying."
+        case .cannotReach: return "Morndo's server couldn't be reached. Check the server address and try again."
+        case .noCockpit: return "That address doesn't serve the Morndo app. Check the server address."
+        case .sidebarUnavailable: return "Morndo couldn't load the sidebar."
+        }
+    }
+
     private func noticeAction(for notice: AppModel.Notice) -> (String, () -> Void) {
         switch notice {
         case .noCockpit, .cannotReach: ("Hub address", { model.addressSheetOpen = true })
@@ -277,7 +290,7 @@ struct PagePane: View {
                               action: ("Try again", { Task { await lane.load() } }), id: "shell.offline")
                 } else if let notice = model.notice, notice != .reconnecting || reconnectingSaid {
                     NoticeBar(
-                        words: notice.words,
+                        words: noticeWords(notice),
                         tone: notice == .reconnecting ? Palette.warn : Palette.bad,
                         action: noticeAction(for: notice)
                     )
@@ -376,9 +389,10 @@ struct PagePane: View {
 
     private var otherPage: some View {
         ScrollViewReader { proxy in
-            ScrollView {
+            let scroll = ScrollView {
                 PageContent(model: model)
                     .environment(\.letterBarTop, letterBarTop)
+                    .environment(\.letterBarClearance, barHeight)
                     .frame(maxWidth: .infinity)
                     .commentLayer(model)
                     .background(NoBounce())
@@ -408,6 +422,14 @@ struct PagePane: View {
             }
             .accessibilityIdentifier("shell.content")
             .onChange(of: model.page) { letterBarTop = nil }
+            #if DEBUG
+            scroll.onReceive(NotificationCenter.default.publisher(for: DebugSnapshots.scrollLetterToEnd)) { _ in
+                guard model.decision?.letterReview != nil else { return }
+                pagePosition.scrollTo(edge: .bottom)
+            }
+            #else
+            scroll
+            #endif
         }
         .id(model.page)
     }

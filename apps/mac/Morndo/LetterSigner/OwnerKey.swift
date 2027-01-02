@@ -4,10 +4,10 @@ import LocalAuthentication
 import Security
 
 enum SignerError: String, LocalizedError {
-    case noEnclave = "This Mac can’t sign letters. It has no Secure Enclave."
+    case noEnclave = "This Mac can’t sign letters."
     case noTouchID = "This Mac needs Touch ID with a fingerprint set up to sign letters."
     case notEnrolled = "Set up a fingerprint in Touch ID before signing letters."
-    case unprovisioned = "This build can’t sign letters. It needs private keychain access."
+    case unprovisioned = "This version of Morndo can't sign letters yet."
     case noKey = "Set up an owner key before signing letters."
     case alreadyEnrolled = "An owner key already exists on this Mac."
     case keyLost = "The owner key is no longer usable. The fingerprints may have changed."
@@ -16,7 +16,7 @@ enum SignerError: String, LocalizedError {
     case unavailable = "This Mac can’t use the owner key right now."
     case unsafeText = "The letter contains hidden characters or changes text direction."
     case unsupportedLetter = "This Mac can’t sign this letter format."
-    case digestMismatch = "The letter doesn’t match the draft digest."
+    case digestMismatch = "The letter doesn’t match the draft. Open it again to review it."
     case changed = "The letter changed. Open it again to review the new draft."
 
     var errorDescription: String? { rawValue }

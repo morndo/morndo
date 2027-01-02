@@ -9,12 +9,15 @@ struct LetterSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
-            PageSectionHead(title: "Letters", note: "The owner key on this Mac")
+            PageSectionHead(title: "Letters")
+            Text("With this key your Mac signs each letter you send. It never leaves this Mac and needs your fingerprint every time.")
+                .style(Styles.prose)
+                .fixedSize(horizontal: false, vertical: true)
             if case .success(let publicKey) = key {
-                copyRow("Public key", text: publicKey, value: publicKey, id: "public")
+                copyRow("Public key", value: publicKey, id: "public", size: Tokens.FontSize.fsSm, limit: 1)
                 let code = OwnerKey.comparisonCode(for: publicKey)
-                copyRow("Code to compare by phone", text: code, value: code, id: "code")
-                Text("Your partner can compare this owner-key code using the public key you share. Compare the mailbox pair code too when you set up the correspondence.")
+                copyRow("Code to compare by phone", value: code, id: "code", size: Tokens.FontSize.fsTitle)
+                Text("Share the public key with your partner and read the code aloud when you compare keys.")
                     .style(Styles.prose)
                     .fixedSize(horizontal: false, vertical: true)
             } else if case .failure(let why) = key {
@@ -70,7 +73,7 @@ struct LetterSettings: View {
                         key = owner.status()
                         message = "The old key was forgotten. Set up a new one when you’re ready."
                     } catch {
-                        message = error.localizedDescription
+                        message = (error as? SignerError)?.localizedDescription ?? SignerError.unavailable.localizedDescription
                     }
                 }
                 .buttonStyle(PillButtonStyle(kind: .quiet))
@@ -100,12 +103,12 @@ struct LetterSettings: View {
             message = "Setup cancelled. No owner key was created."
         } catch {
             key = owner.status()
-            message = error.localizedDescription
+            message = (error as? SignerError)?.localizedDescription ?? SignerError.unavailable.localizedDescription
         }
     }
 
-    private func copyRow(_ title: String, text: String, value: String, id: String) -> some View {
-        SettingRow(title: title, line: text) {
+    private func copyRow(_ title: String, value: String, id: String, size: CGFloat, limit: Int? = nil) -> some View {
+        SettingRow(title: title, line: value, lineSize: size, lineLimit: limit) {
             Button("Copy") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(value, forType: .string)
