@@ -119,6 +119,7 @@ targets:
       - path: ../../crates/post/tests
         includes:
           - refused-characters.json
+          - pair-code-v1.json
         buildPhase: resources
     settings:
       base:

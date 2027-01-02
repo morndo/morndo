@@ -41,7 +41,7 @@ export function isLetter(v: unknown): v is Letter {
   return object(v) && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k)) &&
     v.purpose === "letter-send" && v.version === 1 && letterLine(v.sender_line) && letterLine(v.receiver_line) &&
     typeof v.id === "string" && id.test(v.id) && reference(v.thread) && (v.reply === null || reference(v.reply)) &&
-    size(v.subject, 0, 200) && size(v.body, 1, 8192);
+    size(v.subject, 0, 200) && size(v.body, 1, 8192) && !/\p{Co}/u.test(String(v.subject) + String(v.body));
 }
 export const sameLetter = (a: Letter, b: Letter) => keys.every(k => a[k] === b[k]);
 export const letterHasRedactedField = (letter: Letter, redact: (text: string) => string) =>

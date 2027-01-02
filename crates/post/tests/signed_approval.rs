@@ -156,7 +156,7 @@ fn alternate_post_process() {
     let inner: Value = serde_json::from_slice(&bytes).unwrap();
     let url = state["url"].as_str().unwrap();
     let lookup = serde_json::to_vec(
-        &json!({"from": state["name"], "token": state["token"], "name": "reed@cove"}),
+        &json!({"from": state["name"]["line"], "token": state["token"], "name": "reed@cove"}),
     )
     .unwrap();
     let session_file = dir.join("alternate-session");
@@ -183,7 +183,7 @@ fn alternate_post_process() {
     padded.extend(bytes);
     padded.resize(padded.len().div_ceil(1024) * 1024, 0);
     let (kind, sealed) = session.encrypt(padded).unwrap().to_parts();
-    let request = json!({"token": state["token"], "id": inner["id"], "from": state["name"],
+    let request = json!({"token": state["token"], "id": inner["id"], "from": state["name"]["line"],
         "to": "reed@cove", "kind": kind, "body": B64.encode(sealed)});
     assert_eq!(
         post(
@@ -214,6 +214,9 @@ fn attack(change: &str, expected: &str) {
     }
     if change == "hidden" {
         letter["body"] = json!("rejected marker\u{034f}");
+    }
+    if change == "private_use" {
+        letter["body"] = json!("rejected marker\u{e000}");
     }
     let signer = if change == "owner" {
         &f.receiver
@@ -263,6 +266,7 @@ refusals! {
     expired_at_receiver: "expired" => "approval_expired",
     too_far_ahead_at_receiver: "future" => "approval_future",
     hidden_at_receiver: "hidden" => "approval_text",
+    private_use_at_receiver: "private_use" => "approval_text",
     unpinned_owner: "unpinned" => "approval_unpinned",
 }
 

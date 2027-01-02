@@ -196,6 +196,24 @@ final class LetterSignerTests: XCTestCase {
         }
     }
 
+    func testProgramPairCodeVector() throws {
+        struct Vector: Decodable {
+            struct Pair: Decodable {
+                let line: String
+                let public_key: String
+            }
+            let pairs: [Pair]
+            let compare_code: String
+        }
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "pair-code-v1", withExtension: "json"))
+        let vector = try JSONDecoder().decode(Vector.self, from: Data(contentsOf: url))
+        XCTAssertEqual(vector.pairs.count, 2)
+        for (own, partner) in zip(vector.pairs, vector.pairs.reversed()) {
+            let pair = try LetterPartner(ownLine: own.line, line: partner.line, publicKey: partner.public_key)
+            XCTAssertEqual(pair.code(ownerPublicKey: own.public_key), vector.compare_code)
+        }
+    }
+
     func testProgramRefusedCharacterRanges() throws {
         let bundle = Bundle(for: Self.self)
         let directory = ProcessInfo.processInfo.environment["MORNDO_POST_VECTOR_DIRECTORY"]

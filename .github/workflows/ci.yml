@@ -303,7 +303,7 @@ jobs:
 
       - run: cargo clippy --workspace --locked -- -D warnings
 
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --features morndo-post/test-clock
 
       - run: npm run test:relay-e2e
 
@@ -378,7 +378,7 @@ jobs:
             target
           key: sessions-rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
 
-      - run: cargo test --locked -p session-api -p sessions -p morndo-post
+      - run: cargo test --locked -p session-api -p sessions -p morndo-post --features morndo-post/test-clock
 
       - run: cargo run --locked -p session-api --bin export-session-schema -- --check
 

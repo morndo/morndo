@@ -46,7 +46,7 @@ fn fetch(mail: &Mailbox, home: &Home) -> Value {
         &mail.url,
         "/fetch",
         json!({
-            "name": home.state()["name"], "token": home.state()["token"], "wait_ms": 0
+            "name": home.state()["name"]["line"], "token": home.state()["token"], "wait_ms": 0
         }),
     )
     .1

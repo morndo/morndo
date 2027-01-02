@@ -16,6 +16,11 @@ pub mod approval;
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_morndo-post");
 
+#[cfg(feature = "test-clock")]
+const FIXTURE: &str = env!("CARGO_BIN_EXE_morndo-post-test-fixture");
+#[cfg(not(feature = "test-clock"))]
+const FIXTURE: &str = BIN;
+
 pub fn tmp(tag: &str) -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
@@ -42,7 +47,7 @@ impl Mailbox {
 
     pub fn with_origin(origin: Option<&str>) -> Mailbox {
         let store = tmp("store");
-        let mut command = Command::new(BIN);
+        let mut command = Command::new(FIXTURE);
         command
             .args(["mailbox", "serve", "--listen", "127.0.0.1:0", "--store"])
             .arg(&store);
@@ -74,7 +79,7 @@ impl Mailbox {
 impl Mailbox {
     pub fn admin(&self, args: &[&str]) -> Ran {
         Ran::from(
-            Command::new(BIN)
+            Command::new(FIXTURE)
                 .arg("mailbox")
                 .args(args)
                 .arg("--store")
@@ -143,7 +148,7 @@ impl Home {
         Home(tmp("home").join("post"), approval::Signer::new())
     }
     pub fn cmd(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(BIN);
+        let mut c = Command::new(FIXTURE);
         c.args(args)
             .env("MORNDO_POST_HOME", &self.0)
             .env("MORNDO_POST_TEST_CLOCK", self.0.with_extension("clock"))

@@ -439,6 +439,8 @@ impl State {
     }
 }
 
+const HOME_FLOOR: u64 = 1;
+
 pub struct Home {
     dir: PathBuf,
     key: [u8; 32],
@@ -495,20 +497,37 @@ impl Home {
     }
 
     pub fn load(&self) -> Result<Option<State>> {
-        let mut state: Option<State> = fsutil::load(&self.dir.join("state.json")).map_err(io)?;
-        if let Some(state) = &mut state {
-            let now = clock::now().max(state.now);
-            let migrated = state.migrate();
-            let advanced = now != state.now;
-            if advanced {
-                state.now = now;
-                state.prune();
+        let Some(mut file): Option<serde_json::Value> =
+            fsutil::load(&self.dir.join("state.json")).map_err(io)?
+        else {
+            return Ok(None);
+        };
+        // Old programs require name to be a string. A new required field
+        // alone would be ignored and lost on their next save.
+        let legacy = file["name"].is_string();
+        if !legacy {
+            match file["name"]["floor"].as_u64() {
+                Some(floor) if floor > HOME_FLOOR => {
+                    return Err(Fail::disk("this home needs a newer version of morndo-post"));
+                }
+                Some(HOME_FLOOR) => {}
+                _ => return Err(Fail::disk("the home's format is damaged")),
             }
-            if migrated || advanced {
-                self.save(state)?;
-            }
+            file["name"] = file["name"]["line"].take();
         }
-        Ok(state)
+        let mut state: State =
+            serde_json::from_value(file).map_err(|_| Fail::disk("cannot read the home's state"))?;
+        let now = clock::now().max(state.now);
+        let migrated = state.migrate();
+        let advanced = now != state.now;
+        if advanced {
+            state.now = now;
+            state.prune();
+        }
+        if legacy || migrated || advanced {
+            self.save(&state)?;
+        }
+        Ok(Some(state))
     }
 
     pub fn full_line(&self, state: &State) -> Result<String> {
@@ -527,7 +546,10 @@ impl Home {
 
     /// The account, sessions, outbox and letters change together.
     pub fn save(&self, state: &State) -> Result<()> {
-        fsutil::save(&self.dir.join("state.json"), state).map_err(io)
+        let mut file = serde_json::to_value(state)
+            .map_err(|_| Fail::disk("cannot write the home's state"))?;
+        file["name"] = serde_json::json!({"floor": HOME_FLOOR, "line": state.name});
+        fsutil::save(&self.dir.join("state.json"), &file).map_err(io)
     }
 
     pub fn stopped() -> Result<bool> {

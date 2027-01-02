@@ -2,7 +2,7 @@ import { caseFold } from "unicode-case-folding";
 
 // Both approval checks use this display rule. Rust's text.rs is a terminal
 // sanitizer, so a restriction there does not establish that JSON is reviewable.
-const hidden = /[\p{Cc}\p{Cf}\p{Cn}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/u;
+const hidden = /[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/u;
 export const hiddenCharacter = (c: string) => c !== " " && c !== "\t" && c !== "\n" && hidden.test(c);
 
 // Matching after removing whitespace treats each run independently, including

@@ -9,7 +9,8 @@ use common::{BIN, Home};
 fn product_binary_ignores_the_test_clock() {
     let home = Home::new();
     home.clock(123);
-    let output = Command::new(BIN)
+    let product = std::env::var("MORNDO_POST_PRODUCT_BIN").unwrap_or_else(|_| BIN.into());
+    let output = Command::new(product)
         .env("MORNDO_POST_HOME", &home.0)
         .env("MORNDO_POST_TEST_CLOCK", home.0.with_extension("clock"))
         .args(["key", "reed@fen"])

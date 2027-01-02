@@ -16,6 +16,7 @@ pub fn visible(s: &str, body: bool) -> bool {
                     category.get(c),
                     GeneralCategory::Control
                         | GeneralCategory::Format
+                        | GeneralCategory::PrivateUse
                         | GeneralCategory::LineSeparator
                         | GeneralCategory::ParagraphSeparator
                 )

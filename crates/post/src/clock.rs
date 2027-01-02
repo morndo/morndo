@@ -4,13 +4,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::limits::{DAY, LETTERS_PER_DAY};
 
 pub fn now() -> u64 {
-    #[cfg(debug_assertions)]
-    if let Some(path) = std::env::var_os("MORNDO_POST_TEST_CLOCK")
-        && let Ok(text) = std::fs::read_to_string(path)
-        && let Ok(time) = text.trim().parse()
-    {
-        return time;
-    }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |time| time.as_secs())

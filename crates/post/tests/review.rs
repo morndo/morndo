@@ -371,7 +371,7 @@ fn an_unconfirmed_key_refresh_does_not_hide_delivered_letters() {
         p.mail
             .admit(&home, &format!("clave{i}@lab"), &p.proxy.url, false);
         let claim = serde_json::to_vec(&json!({
-            "from": home.state()["name"], "token": home.state()["token"], "name": "bob@lab"
+            "from": home.state()["name"]["line"], "token": home.state()["token"], "name": "bob@lab"
         }))
         .unwrap();
         for _ in 0..2 {

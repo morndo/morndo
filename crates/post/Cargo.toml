@@ -1,5 +1,6 @@
 [package]
 name = "morndo-post"
+default-run = "morndo-post"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -24,3 +25,29 @@ vodozemac = "=0.12.0"
 
 [dev-dependencies]
 tiny_http = "0.12.2"
+
+[features]
+test-clock = []
+
+[[bin]]
+name = "morndo-post-test-fixture"
+path = "src/test_fixture.rs"
+required-features = ["test-clock"]
+test = false
+bench = false
+
+[[test]]
+name = "hardening"
+required-features = ["test-clock"]
+
+[[test]]
+name = "letters"
+required-features = ["test-clock"]
+
+[[test]]
+name = "review"
+required-features = ["test-clock"]
+
+[[test]]
+name = "signed_approval"
+required-features = ["test-clock"]

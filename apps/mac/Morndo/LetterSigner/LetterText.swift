@@ -7,7 +7,7 @@ enum LetterText {
         if multiline, scalar == "\n" || scalar == "\t" { return false }
         if scalar.properties.isDefaultIgnorableCodePoint || scalar.value == 0x2800 || scalar.value == 0x1D159 { return true }
         switch scalar.properties.generalCategory {
-        case .control, .format, .lineSeparator, .paragraphSeparator: return true
+        case .control, .format, .privateUse, .lineSeparator, .paragraphSeparator: return true
         default: return false
         }
     }
