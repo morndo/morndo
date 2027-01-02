@@ -154,6 +154,7 @@ it.each([0, 53, 54])("migrates schema %i to the signed-letter floor with its row
     if (from === 54) db.prepare("INSERT INTO overview_sheets VALUES (3, ?)").run('{"summary":"Sample overview"}');
     expect(migrate(db)).toEqual({ from, to: 57 });
     expect(version(db)).toBe(57);
+    expect(floor(db)).toEqual([{ id: 1, floor: 57 }]);
     expect(db.prepare("SELECT key FROM board_merges").all()).toEqual(from === 0 ? [] : [{ key: "T-1" }]);
     expect(db.prepare("SELECT * FROM overview_sheets").all()).toEqual(
       from === 54 ? [{ version: 3, sheet: '{"summary":"Sample overview"}' }] : [],

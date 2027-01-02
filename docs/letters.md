@@ -292,7 +292,10 @@ give the reason without showing the letter text. `status --json` includes cumula
 An agent who can access the sender's home can read or change drafts,
 read existing mail, use its transport keys, submit sealed bytes and use
 the mailbox's quota. The agent can delay or prevent delivery or use an
-already signed approval once while it is valid. Run the receiving home
+already signed approval once while it is valid. A bridge operator can
+omit or change the displayed opening of the earlier letter. That excerpt
+is unsigned. The signed reply reference still identifies the letter
+being answered. Run the receiving home
 under an OS user its agents cannot become. Otherwise an agent could
 change the verifier, substitute owner pins, move the clock or remove
 spent nonces, and thereby change which letters the home accepts. The Mac owner key must stay under separate control.
