@@ -11,6 +11,7 @@ import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { WebSocket, type ClientOptions } from "ws";
 import { Store } from "../src/adapters/store.ts";
+import type { Keyring } from "../src/adapters/record-keys.ts";
 import { loadOrCreateIdentity, type HubIdentity } from "../src/adapters/identity.ts";
 import { principalSigner } from "../src/adapters/principal-signer.ts";
 import { UpdatesService } from "../src/application/updates-service.ts";
@@ -83,6 +84,7 @@ export async function startInProcessHub(o: {
   relay?: (store: Store) => import("../src/application/relay.ts").Relay;
   seed?: (dir: string) => void;
   dataDir?: string;
+  keys?: Keyring;
   laterTimers?: Pick<typeof globalThis, "setTimeout" | "clearTimeout">;
   limits?: Limits; heartbeatMs?: number; cockpitPingMs?: number; now?: () => number; observation?: ObservationService;
   // `passkeys`: the ceremony adapter (a test's own). Absent: the fake that accepts every ceremony.
@@ -136,7 +138,7 @@ export async function startInProcessHub(o: {
   mkdirSync(web, { recursive: true });
   writeFileSync(join(web, "200.html"), "<!doctype html><html><body>shell</body></html>");
   o.seed?.(dir);
-  const store = new Store(dir);
+  const store = new Store(dir, o.keys ? { keys: o.keys } : {});
   // No identity required, so callers can differ by header; the gate itself is tested elsewhere.
   const config: Config = {
     dataDir: dir, port: 0, origin: ORIGIN, rpId: "hub.example.test", rpName: "Morndo",

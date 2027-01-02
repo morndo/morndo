@@ -42,7 +42,7 @@ export type CockpitHttp = {
   members: () => MembersView;
   accounts: () => AccountsView;
   usage: () => UsageView;
-  overview: (person: string) => OverviewView;
+  overview: (person: string) => OverviewView | null;
   pulls: () => PullsReadView;
   /** Who may read what (S9): the table's verdict for each view, from the caller's own grants. */
   rights: CockpitRights;
@@ -412,7 +412,8 @@ export function readCockpitJson(req: IncomingMessage, max = BODY_MAX, subject = 
   });
 }
 
-export function sendOverview(req: IncomingMessage, res: ServerResponse, headers: Record<string, string>, view: OverviewView): void {
+export function sendOverview(req: IncomingMessage, res: ServerResponse, headers: Record<string, string>, view: OverviewView | null): void {
+  if (!view) return refuse(res, headers, 500, "internal", "The latest overview could not be read.");
   const body = JSON.stringify(redactResponse("", view));
   const etag = `"${createHash("sha256").update(body).digest("base64url")}"`;
   const matches = req.headers["if-none-match"]?.split(",").some(tag => {

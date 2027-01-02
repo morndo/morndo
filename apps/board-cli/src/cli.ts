@@ -364,6 +364,9 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
       if (typeof data !== "object" || data === null) throw new Unreachable(`the hub answered ${res.status} in a shape this CLI doesn't know`);
       const d = data as Record<string, unknown>;
       if (!res.ok && cmd === "overview") {
+        if (path === AGENT_OVERVIEW && rest[0] === "push" && res.status === 500 && res.headers.has("Overview-Version")) {
+          return { unreadable: true, version: Number(res.headers.get("Overview-Version")) };
+        }
         const detail = typeof d.detail === "string" ? d.detail : `The hub refused the overview (HTTP ${res.status}).`;
         const fields = Array.isArray(d.errors) ? d.errors.flatMap((field: unknown) => {
           if (!field || typeof field !== "object" || !("path" in field) || typeof field.path !== "string"
@@ -500,7 +503,8 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
         const flagCount = Object.keys(flags).length;
         const current = async () => {
           const value = await call("GET", AGENT_OVERVIEW);
-          if (value.sheet !== null && (typeof value.sheet !== "object" || Array.isArray(value.sheet)
+          const hasSheet = typeof value.sheet === "object" && !Array.isArray(value.sheet);
+          if (value.sheet !== null && ((!hasSheet && value.unreadable !== true)
             || typeof value.version !== "number" || !Number.isSafeInteger(value.version) || value.version < 1)) {
             throw new Unreachable("the hub didn't give a versioned overview");
           }
@@ -523,14 +527,15 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
         try { sheet = JSON.parse(raw); } catch { throw new Usage("the overview file is not JSON"); }
         checkOverviewNumbers(sheet);
         const before = dry ? null : await current();
-        const expectedVersion = before?.sheet == null ? 0 : before.version;
+        const expectedVersion = !before || before.sheet === null ? 0 : before.version;
         const result = await call("PUT", COCKPIT_OVERVIEW + (dry ? "?dry=1" : ""), undefined, {
           contentType: "application/json", text: `{"expectedVersion":${JSON.stringify(expectedVersion)},"sheet":${raw}}`,
         });
         if (typeof result.version !== "number" || !Number.isSafeInteger(result.version) || result.version < 1) {
           throw new Unreachable("the hub didn't confirm an overview version");
         }
-        io.out(dry ? "Overview is valid." : `Saved overview version ${result.version}.`);
+        if (before?.unreadable) io.out(`The old sheet could not be read and was replaced with overview version ${result.version}.`);
+        else io.out(dry ? "Overview is valid." : `Saved overview version ${result.version}.`);
         return 0;
       }
       case "page": {

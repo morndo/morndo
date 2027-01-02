@@ -34,6 +34,9 @@ function pageHtml(recipient: string) {
       return new Response(JSON.stringify(window.__view), { status: 200, headers });
     }
     if (url === "/api/signins/si-test-1" && (!init || init.method === "GET")) {
+      if (window.__view.runtime === "cursor") {
+        window.__view = { ...window.__view, phase: "done", identity: { email: null, plan: null } };
+      }
       return new Response(JSON.stringify(window.__view), { status: 200, headers });
     }
     return new Response(JSON.stringify({ error: "missing" }), { status: 404, headers });
@@ -41,7 +44,9 @@ function pageHtml(recipient: string) {
 </script><script type="module">
   import { mount } from "svelte";
   import SignInSheet from "/src/lib/signin/SignInSheet.svelte";
-  mount(SignInSheet, { target: document.body, props: { target: ${JSON.stringify(TARGET)}, open: true } });
+  const target = new URLSearchParams(location.search).has("cursor")
+    ? { node: "n1", runtime: "cursor", account: "main", create: false } : ${JSON.stringify(TARGET)};
+  mount(SignInSheet, { target: document.body, props: { target, open: true } });
 </script></body></html>`;
 }
 
@@ -110,6 +115,19 @@ describe("the sign-in sheet", () => {
       const bodies = posts.map(p => JSON.stringify(p.body));
       for (const raw of bodies) expect(raw.includes(PLAIN), raw).toBe(false);
       expect(bodies.some(b => b.includes("sealed"))).toBe(true);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("shows Signed in when Cursor completes without an email", async () => {
+    const page = await web.browser.newPage();
+    try {
+      await page.goto(`${web.url}?cursor`);
+      const sheet = page.getByRole("dialog", { name: /Sign in: Cursor/ });
+      await sheet.getByRole("button", { name: "Start sign-in" }).click();
+      await sheet.getByText("Works again").waitFor();
+      expect(await sheet.getByRole("status").allTextContents()).toEqual(["Works again", "Signed in"]);
     } finally {
       await page.close();
     }

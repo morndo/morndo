@@ -25,6 +25,7 @@ import { statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { Isolation } from "@morndo/domain";
+import { parseCursorStatus } from "@morndo/node-ops";
 import { BUILTIN_FIRST_PARTY_HOST } from "@morndo/protocol";
 import type { RunHandle, RunPlan, Runtime } from "../application/ports.ts";
 import { PLACEHOLDER_MODELS } from "./models.ts";
@@ -118,7 +119,10 @@ export function turnCheckTimeoutMs(env: NodeJS.ProcessEnv = process.env): number
   return Number.isInteger(ms) && ms >= 1 && ms <= TURN_CHECK_MAX_MS ? ms : TURN_CHECK_TIMEOUT_MS;
 }
 
-export function readAuth(bin: string, args: readonly string[], env: NodeJS.ProcessEnv, timeoutMs = TURN_CHECK_TIMEOUT_MS): Promise<AuthReading> {
+export function readAuth(
+  bin: string, args: readonly string[], env: NodeJS.ProcessEnv, timeoutMs = TURN_CHECK_TIMEOUT_MS,
+  runtime?: "claude" | "codex" | "cursor",
+): Promise<AuthReading> {
   const { command, argv } = binCommand(bin, args);
   const options: SpawnOptions = { env, stdio: ["ignore", "pipe", "pipe"], detached: true };
   return new Promise(resolve => {
@@ -153,8 +157,14 @@ export function readAuth(bin: string, args: readonly string[], env: NodeJS.Proce
       else {
         const stdout = Buffer.concat(out).toString("utf8");
         const stderr = Buffer.concat(err).toString("utf8");
+        if (runtime === "cursor") {
+          const signedIn = parseCursorStatus(stdout, stderr).status === "ok";
+          finish({ signedIn, method: signedIn ? "cursor.com" : null });
+          return;
+        }
+        const output = `${stdout}\n${stderr}`;
         const method = authMethod(stdout, stderr);
-        if (signedOutLine(`${stdout}\n${stderr}`)) finish({ signedIn: false, method });
+        if (signedOutLine(output)) finish({ signedIn: false, method });
         else finish({ signedIn: true, method });
       }
     });
@@ -171,8 +181,9 @@ export function authMethod(stdout: string, stderr = ""): string | null {
       if (typeof body.authMethod === "string" && body.authMethod !== "") return body.authMethod;
     } catch { /* a status line, not JSON */ }
   }
-  const line = `${stdout}\n${stderr}`.split("\n").map(row => row.trim()).find(row => row !== "" && !row.startsWith("WARNING:"));
-  return line ?? null;
+  const first = `${stdout}\n${stderr}`.split("\n").map(row => row.trimStart())
+    .find(row => row.trim() !== "" && !row.startsWith("WARNING:"));
+  return first?.trimEnd() ?? null;
 }
 
 // claude.ai is the subscription. api_key and api_key_helper are keys (cli-reference, read 2026-10-10).
@@ -183,9 +194,7 @@ export function acceptsSubscription(runtime: "claude" | "codex" | "cursor", meth
   if (signedOutLine(method)) return false;
   if (runtime === "claude") return method === "claude.ai";
   if (runtime === "codex") return /chatgpt/i.test(method);
-  if (method === "api_key" || method === "api_key_helper" || /api[_ -]?key/i.test(method)) return false;
-  const line = method.replace(/^✓\s*/, "").trim();
-  return line === "cursor.com" || /^logged in as\b/i.test(line);
+  return parseCursorStatus(method).status === "ok";
 }
 
 function signedOutLine(method: string | null): boolean {
@@ -197,8 +206,8 @@ export async function assertSubscription(
   bin: string, args: readonly string[], env: NodeJS.ProcessEnv, runtime: "claude" | "codex" | "cursor", timeoutMs = turnCheckTimeoutMs(),
 ): Promise<void> {
   const half = Math.max(1, Math.floor(timeoutMs / 2));
-  let reading = await readAuth(bin, args, env, half);
-  if (reading === "timeout") reading = await readAuth(bin, args, env, Math.max(1, timeoutMs - half));
+  let reading = await readAuth(bin, args, env, half, runtime);
+  if (reading === "timeout") reading = await readAuth(bin, args, env, Math.max(1, timeoutMs - half), runtime);
   if (reading === "unknown") throw new Error(`${bin} is not on PATH`);
   if (reading === "denied") throw new StatusRefused(`${bin} is denied`);
   if (reading === "timeout") throw new StatusRefused(`${bin} timed out`);
