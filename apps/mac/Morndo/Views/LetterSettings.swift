@@ -23,19 +23,23 @@ struct LetterSettings: View {
                     .accessibilityIdentifier("settings.letters.status")
             }
 
-            FlowLayout(spacing: 8, wrapLabels: true) {
-                if case .failure(.noKey) = key {
-                    Button("Set up owner key") { Task { await setUp() } }
-                        .buttonStyle(PillButtonStyle(kind: .ink))
-                        .accessibilityIdentifier("settings.letters.setup")
+            if confirming {
+                resetConfirmation
+            } else {
+                FlowLayout(spacing: 8, wrapLabels: true) {
+                    if case .failure(.noKey) = key {
+                        Button("Set up owner key") { Task { await setUp() } }
+                            .buttonStyle(PillButtonStyle(kind: .ink))
+                            .accessibilityIdentifier("settings.letters.setup")
+                    }
+                    if canReset {
+                        Button("Start over…") { confirming = true }
+                            .buttonStyle(PillButtonStyle(kind: .quiet))
+                            .accessibilityIdentifier("settings.letters.reset")
+                    }
                 }
-                if canReset {
-                    Button("Start over…") { confirming = true }
-                        .buttonStyle(PillButtonStyle(kind: .quiet))
-                        .accessibilityIdentifier("settings.letters.reset")
-                }
+                .disabled(working)
             }
-            .disabled(working)
             if working { Text("Waiting for your fingerprint…").style(Styles.meta) }
             if let message { Text(verbatim: message).style(Styles.meta).fixedSize(horizontal: false, vertical: true) }
         }
@@ -47,20 +51,35 @@ struct LetterSettings: View {
             #endif
         }
         .blocksIdleUpdate(confirming || working)
-        .alert("Forget this owner key?", isPresented: $confirming) {
-            Button("Cancel", role: .cancel) {}
-            Button("Forget owner key", role: .destructive) {
-                do {
-                    try owner.forget()
-                    key = owner.status()
-                    message = "The old key was forgotten. Set up a new one when you’re ready."
-                } catch {
-                    message = error.localizedDescription
-                }
-            }
-        } message: {
+    }
+
+    private var resetConfirmation: some View {
+        VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+            Text("Forget this owner key?").style(Styles.itemTitle)
+                .accessibilityAddTraits(.isHeader)
             Text("This Mac will forget the old owner key. After you set up a new one, your partner must take the new public key and compare it with you before you send letters again.")
+                .style(Styles.prose)
+                .fixedSize(horizontal: false, vertical: true)
+            FlowLayout(spacing: 8, wrapLabels: true) {
+                Button("Cancel", role: .cancel) { confirming = false }
+                    .buttonStyle(PillButtonStyle(kind: .quiet))
+                Button("Forget owner key", role: .destructive) {
+                    confirming = false
+                    do {
+                        try owner.forget()
+                        key = owner.status()
+                        message = "The old key was forgotten. Set up a new one when you’re ready."
+                    } catch {
+                        message = error.localizedDescription
+                    }
+                }
+                .buttonStyle(PillButtonStyle(kind: .quiet))
+            }
         }
+        .padding(Tokens.Space.sp4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(BoxGround())
+        .landmark("settings.letters.confirm")
     }
 
     private var canReset: Bool {
