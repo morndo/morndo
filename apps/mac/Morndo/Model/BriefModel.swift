@@ -30,7 +30,7 @@ final class BriefModel {
             let receivedAt = Date()
             onReadDecisions(loaded.decisions)
             details = await DecisionModel.readDetails(
-                for: loaded.decisions.filter { $0.state == .open && $0.canDecide && $0.rule == nil }.map(\.id), hub: hub
+                for: loaded.decisions.filter { $0.state == .open && $0.canDecide && (Self.reviewEveryDecision || $0.rule == nil) }.map(\.id), hub: hub
             )
             let writtenChanged = view?.written != loaded.written
             view = loaded
@@ -44,10 +44,18 @@ final class BriefModel {
 
     func detail(for id: Cockpit.DecisionId) -> Cockpit.DecisionView? { details[id] }
 
+    private static let reviewEveryDecision = {
+        #if os(macOS)
+        true
+        #else
+        false
+        #endif
+    }()
+
     var lede: String { view?.lede ?? "" }
     func approveLabel(for id: Cockpit.DecisionId) -> String {
         if let detail = details[id] { return DecisionModel.inlineLabel(for: detail) }
-        if view?.decisions.contains(where: { $0.id == id && $0.rule == nil }) == true { return "" }
+        if Self.reviewEveryDecision || view?.decisions.contains(where: { $0.id == id && $0.rule == nil }) == true { return "" }
         return "Approve"
     }
 
@@ -127,7 +135,13 @@ final class BriefModel {
     func doneNote(_ decision: Cockpit.BriefDecision) -> String { decision.doneNote }
 
     func approve(_ id: Cockpit.DecisionId, detail: Cockpit.DecisionView? = nil) async {
-        if let detail = detail ?? details[id], let word = DecisionModel.completionWord(for: detail) {
+        #if os(macOS)
+        guard let (fresh, letter) = try? await LetterReview.read(hub: hub, id: id), letter == nil else { return }
+        let current: Cockpit.DecisionView? = fresh
+        #else
+        let current = detail ?? details[id]
+        #endif
+        if let detail = current, let word = DecisionModel.completionWord(for: detail) {
             await run(.decisionChange(.init(decisionId: id, text: word)), at: .decision(id))
         } else {
             await run(.decisionApprove(.init(decisionId: id)), at: .decision(id))

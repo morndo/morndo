@@ -16,28 +16,37 @@ struct SettingsPage: View {
         PageColumn(width: DecisionLayout.column, spacing: 26, id: "settings.page", label: "Settings") {
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
                 PageTitle(text: "Settings").accessibilityIdentifier("settings.title")
-                HStack(spacing: 6) {
-                    pane("Workspace", current: true) {}
+                FlowLayout(spacing: 6, wrapLabels: true) {
+                    pane("Workspace", current: !model.lettersSettingsOpen) { model.lettersSettingsOpen = false }
                     pane("Connections") { model.navigate(to: .skills) }
                     pane("Guardrails") { model.navigate(to: .skills) }
+                    pane("Letters", current: model.lettersSettingsOpen) { model.lettersSettingsOpen = true }
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Settings sections")
             }
-            accounts
-            if let failure = settings.failure, settings.view == nil { Prose(text: failure) }
-            if let view = settings.view {
-                modules(view)
-                briefs(view)
-                whoDecides(view)
-                colour(model.theme ?? view.theme)
-                strength(model.theme ?? view.theme)
-                glass(model.theme ?? view.theme)
-                chat
+            if model.lettersSettingsOpen {
+                LetterSettings(owner: model.ownerKey)
+            } else {
+                workspace
             }
-            if model.signedIn { thisMac }
         }
         .blocksIdleUpdate(confirming != nil)
+    }
+
+    @ViewBuilder private var workspace: some View {
+        accounts
+        if let failure = settings.failure, settings.view == nil { Prose(text: failure) }
+        if let view = settings.view {
+            modules(view)
+            briefs(view)
+            whoDecides(view)
+            colour(model.theme ?? view.theme)
+            strength(model.theme ?? view.theme)
+            glass(model.theme ?? view.theme)
+            chat
+        }
+        if model.signedIn { thisMac }
     }
 
     // MARK: Accounts
@@ -349,7 +358,7 @@ private struct ModuleCardView: View {
 }
 
 /// A setting in a box of its own (`.box.setrow`): its name and what it does, and its control at the right.
-private struct SettingRow<Control: View>: View {
+struct SettingRow<Control: View>: View {
     let title: String
     let line: String
     @ViewBuilder var control: Control

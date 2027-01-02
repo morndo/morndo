@@ -200,7 +200,7 @@ extension MockHub {
     static func gtm() -> MockHub {
         let hub = MockHub([
             Path.sidebar: "sidebar", Path.brief: "brief", Path.decisions: "decisions", Path.skills: "skills",
-            Path.models: "models", Path.workspace: "workspace", Path.decision("d1"): "decision-d1",
+            Path.models: "models", Path.workspace: "workspace", Path.decision("d1"): "decision-d1", Path.decision("d2"): "decision-d2-approved",
             Path.thread("general"): "thread-general", Path.thread("decision:d1"): "thread-decision-d1",
         ])
         return hub

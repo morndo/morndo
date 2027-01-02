@@ -12,6 +12,7 @@ final class LetterDecisionUITests: XCTestCase {
         waitExists(button)
         XCTAssertFalse(button.isEnabled)
         app.typeKey(.return, modifierFlags: [.command])
+        XCTAssertFalse(app.el("letter.waiting").exists)
         XCTAssertFalse(app.el("letter.message").exists)
         for _ in 0..<90 where !button.isEnabled {
             app.el("shell.content").scroll(byDeltaX: 0, deltaY: -120)

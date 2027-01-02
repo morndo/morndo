@@ -17,6 +17,10 @@ private final class TestDevice: OwnerKeyDevice {
 
     func read() throws -> OwnerRecord? { record }
 
+    func delete() throws { record = nil }
+
+    nonisolated(nonsending) func authorizeSetup() async throws {}
+
     func create() throws -> Data { Data([7]) }
 
     func insert(_ record: OwnerRecord) throws {

@@ -725,7 +725,7 @@ private struct NeedsYouBox: View {
     /// The decision's buttons, each with its whole label: they stand in a row, or one under the other where the box is too
     /// narrow for the row.
     @ViewBuilder private func offers(_ decision: Cockpit.GoalDecision) -> some View {
-        switch TopicWords.offer(decision) {
+        switch topic.offer(decision) {
         case .undo(let id):
             // Approved: Undo takes it back (the mock-up's `data-undo-id`).
             Button { Task { await topic.undo(id) } } label: { Text("Undo").lineLimit(1).fixedSize() }
@@ -743,7 +743,10 @@ private struct NeedsYouBox: View {
             .disabled(topic.acting)
             .accessibilityIdentifier("topic.decision.approve")
         case .nothing:
-            EmptyView()
+            if let id = decision.decisionId, case .approve = TopicWords.offer(decision) {
+                Button("Open") { model.navigate(to: .decision(id)) }
+                    .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+            }
         }
         if let lane = decision.laneId {
             Button { model.navigate(to: .lane(lane)) } label: { Text(decision.why ?? "Why").lineLimit(1).fixedSize() }

@@ -93,10 +93,13 @@ that module's hub before switching.
 
 ## Letter signer
 
-Call `OwnerKey.enroll()` once during explicit setup. Save the returned
-Base64 public point with `morndo-post owner KEY` and use `publicKey()` to
-read it again. A missing record and a changed Touch ID enrollment are
-separate failures. Key loss requires a new setup and renewed pin checks.
+Open Settings → Letters and set up the owner key with Touch ID. Copy the
+Base64 public point for `morndo-post owner KEY` and to share with your
+partner. The pane shows a short fingerprint of that public key. The
+mailbox pair code also covers the two full lines and the partner’s key.
+If a fingerprint change makes the key unusable, Start over forgets it
+after confirmation. Set up a new key and have your partner replace the
+old pin before exchanging any more letters.
 
 The page keeps one `LetterSnapshot(letterJSON:digest:)` from the program's
 `letter` object. Render its `letter` fields literally, including both full

@@ -15,7 +15,9 @@ import Testing
                        due: String = "2099-01-01T00:00:00Z") {
         hub.reply(path, fixture: "decision-d1") {
             $0["letter"] = letter
-            $0["letterDelivery"] = delivery.map { ["state": $0, "accepted_at": NSNull(), "reason": NSNull()] }
+            $0["letterDelivery"] = delivery.map { state -> [String: Any] in
+                ["state": state, "accepted_at": NSNull(), "reason": NSNull()]
+            }
             $0["state"] = state
             $0["dueAt"] = due
             $0["approveLabel"] = "Send it"
@@ -36,7 +38,13 @@ import Testing
         #expect(decision.options.isEmpty)
         await decision.approve()
         await decision.choose(try #require(view.options?.first))
-        await BriefModel(hub: hub).approve("d1", detail: view)
+        let queue = QueueModel(hub: hub)
+        await queue.load()
+        #expect(queue.approveLabel(for: "d1").isEmpty)
+        let brief = BriefModel(hub: hub)
+        await brief.load()
+        #expect(brief.approveLabel(for: "d1").isEmpty)
+        await brief.approve("d1", detail: view)
         #expect(hub.commands.isEmpty)
     }
 
@@ -57,7 +65,9 @@ import Testing
         let review = try #require(decision.letterReview)
         #expect(review.words.body == "**Seed trays**\nhttps://fern.example/trays\n")
         #expect(review.words.subject == "Seed trays")
+        decision.showLetterRange(0...400, height: 400, width: 500)
         #expect(decision.letterBlock != nil)
+        #expect(!decision.letterCanSign)
     }
 
     @Test func lostReplyReusesProofAndKeyWithoutPromptingAgain() async throws {
@@ -66,14 +76,23 @@ import Testing
         let signer = SoftwareLetterDevice()
         let owner = OwnerKey(device: signer)
         _ = try await owner.setUp()
-        let decision = DecisionModel(hub: hub, id: "d1")
+        let store = MemoryStore()
+        let decision = DecisionModel(hub: hub, id: "d1", outbox: LetterOutbox(store: store))
         await decision.load()
         decision.showLetterRange(0...400, height: 400, width: 500)
         hub.failCommands(HubFailure.unreachable("lost reply"))
         await decision.signLetter(with: owner)
         #expect(decision.canRetryLetter)
+        #expect(hub.commands.count == 2)
         await decision.signLetter(with: owner)
         #expect(hub.commands.count == 2)
+
+        let reopened = DecisionModel(hub: hub, id: "d1", outbox: LetterOutbox(store: store))
+        await reopened.load()
+        #expect(reopened.canRetryLetter)
+        hub.replyToCommands("result-approve-d2")
+        await reopened.retryLetter()
+        #expect(hub.commands.count == 3)
         #expect(Set(hub.commands).count == 1)
         #expect(Set(hub.sentKeys).count == 1)
         #expect(signer.prompts == 1)

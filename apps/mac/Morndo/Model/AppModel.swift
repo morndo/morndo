@@ -43,6 +43,17 @@ final class AppModel {
     private let makeHub: (HubEndpoint) -> any Hub
     /// This Mac's sign-in to each hub (sign-in part B).
     let auth: SignInModel
+    let ownerKey: OwnerKey
+    var lettersSettingsOpen = false
+    private var letterOutboxes: [URL: LetterOutbox] = [:]
+
+    private var letterOutbox: LetterOutbox {
+        guard let address = url(for: module) else { return LetterOutbox() }
+        if let existing = letterOutboxes[address] { return existing }
+        let outbox = LetterOutbox(store: store, scope: address.absoluteString + "\n" + (options.viewer ?? ""))
+        letterOutboxes[address] = outbox
+        return outbox
+    }
 
     private(set) var module: Module = .gtm
     private(set) var page: Page = .brief {
@@ -197,11 +208,12 @@ final class AppModel {
         linkNow: @escaping () -> Date = { Date() }, linkRetryDelays: [Duration] = [.seconds(2), .seconds(8), .seconds(24)],
         themeState: ThemeState = .shared,
         signIn: SignInModel? = nil, signOutRetryDelays: [Duration] = [.seconds(10), .seconds(60), .seconds(300)],
-        display: DisplayOptionsWatcher? = nil
+        display: DisplayOptionsWatcher? = nil, ownerKey: OwnerKey = OwnerKey()
     ) {
         self.themeState = themeState
         self.signOutRetryDelays = signOutRetryDelays
         self.options = options
+        self.ownerKey = ownerKey
         if let display {
             self.display = display
         } else {
@@ -1265,7 +1277,7 @@ final class AppModel {
         }
         reconcileManagerLane()
         if case .decision(let id) = next {
-            if decision?.id != id { decision = DecisionModel(hub: hub, id: id) }
+            if decision?.id != id { decision = DecisionModel(hub: hub, id: id, outbox: letterOutbox) }
         } else {
             decision = nil
         }
@@ -1471,7 +1483,7 @@ final class AppModel {
         case .drafts: ["Drafts"] + (drafts.view.map { [DraftWords.crumb($0.count)] } ?? [])
         case .pulls: [page.title] + (pulls.view.map { [PullWords.crumb($0)] } ?? [])
         case .skills: ["Skills", "Skills and setup"]
-        case .settings: ["Settings", "Workspace"]
+        case .settings: ["Settings", lettersSettingsOpen ? "Letters" : "Workspace"]
         case .usage: ["Usage"]
         case .accounts: ["Accounts"]
         case .ownPages: ["Pages"]

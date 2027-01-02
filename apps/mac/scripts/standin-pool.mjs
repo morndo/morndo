@@ -50,10 +50,11 @@ async function sessionDaemon() {
   return daemon;
 }
 
-async function start(module, sessions, auth, manager) {
+async function start(module, sessions, auth, manager, letters) {
   const args = [STANDIN, "--module", module, "--port", "0"];
   // the opt-in auth mode (apps/cockpit-standin/src/auth.ts): the bearer on every cockpit request and socket
   if (auth) args.push("--auth");
+  if (letters) args.push("--letters");
   if (sessions) {
     const d = await sessionDaemon();
     const cwd = join(d.root, `lanes-${++lanes}`);
@@ -113,7 +114,7 @@ async function handle(req, res) {
   try {
     if (req.method === "POST" && url.pathname === "/fresh") {
       const module = url.searchParams.get("module") === "dev" ? "dev" : "gtm";
-      reply(200, { url: await start(module, url.searchParams.get("sessions") === "1", url.searchParams.get("auth") === "1", url.searchParams.get("manager") ?? "") });
+      reply(200, { url: await start(module, url.searchParams.get("sessions") === "1", url.searchParams.get("auth") === "1", url.searchParams.get("manager") ?? "", url.searchParams.get("letters") === "1") });
     } else if (req.method === "POST" && url.pathname === "/pause") {
       const child = running.get(url.searchParams.get("url") ?? "");
       const seconds = Number(url.searchParams.get("seconds") ?? 0);

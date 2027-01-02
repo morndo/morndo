@@ -1410,27 +1410,37 @@ export class World {
         reason: reason as keyof typeof LETTER_REASONS, accepted_at: null,
       })),
     ];
-    cases.forEach((letterDelivery, index) => {
-      const id = "sample-letter-" + (letterDelivery.reason ?? letterDelivery.state).replaceAll("_", "-");
+    const seed = (id: string, index: number, letterDelivery: LetterDelivery | undefined, version = 1, long = false) => {
       const letter_id = index.toString(16).padStart(16, "0");
-      const open = letterDelivery.state === "open";
+      const open = !letterDelivery || letterDelivery.state === "open";
       this.decisions.set(id, {
         ...structuredClone(template), id, title: "Letter about the seed trays", shortTitle: "Seed trays",
         state: open ? "open" : "answered", canDecide: open, canUndo: false,
-        doneNote: letterNote(letterDelivery), topicName: "Letters", laneId: null,
+        doneNote: letterDelivery ? letterNote(letterDelivery) : "", topicName: "Letters", laneId: null,
         goalChange: null, release: null, rule: null, laterUntil: null,
-        blocks: [], sections: [], context: null, contextKind: "screen",
+        dueAt: new Date(Date.parse(this.now) + 60 * 60 * 1000).toISOString(),
+        blocks: [], sections: [], context: "The trays are ready for collection.", contextKind: "screen",
         numbers: [], nextSteps: [], opportunity: null, risk: null, proof: null,
-        letterDelivery,
+        ...(letterDelivery ? { letterDelivery } : {}),
         letter: {
-          purpose: "letter-send", version: 1, sender_line: "reed@cove#" + "0".repeat(26),
+          purpose: "letter-send", version, sender_line: "reed@cove#" + "0".repeat(26),
           receiver_line: "larch@fern#" + "4".repeat(26), id: letter_id,
-          thread: "reed@cove/" + letter_id, subject: "Seed trays", reply: null,
-          body: "Three seed trays are ready.\n\tPlease bring a cloth.\n",
+          thread: "reed@cove/aaaaaaaaaaaaaaaa", subject: "Seed trays", reply: "reed@cove/aaaaaaaaaaaaaaaa",
+          body: long
+            ? "Three seed trays are ready. **Please bring a cloth.**\nhttps://fern.example/trays\n\n" +
+              "Keep the trays flat while you carry them. Leave a little room around the handles.\n\n".repeat(20) +
+              "See you beside the garden gate.\n"
+            : "Three seed trays are ready.\n\tPlease bring a cloth.\n",
         },
         options: [{ key: "B", label: "Do not send", recommended: true }, { key: "A", label: "Send it", recommended: false }],
       });
+    };
+    cases.forEach((delivery, index) => {
+      seed("sample-letter-" + (delivery.reason ?? delivery.state).replaceAll("_", "-"), index, delivery);
     });
+    seed("sample-letter-long", cases.length, cases[0], 1, true);
+    seed("sample-letter-older-hub", cases.length + 1, undefined);
+    seed("sample-letter-future-format", cases.length + 2, cases[0], 2);
   }
 
   private queue(viewer: Actor): DecisionQueueView {

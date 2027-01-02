@@ -12,7 +12,7 @@ enum SignerError: String, LocalizedError {
     case alreadyEnrolled = "An owner key already exists on this Mac."
     case keyLost = "The owner key is no longer usable. The fingerprints may have changed."
     case lockedOut = "Touch ID is locked. Unlock it before signing."
-    case cancelled = "You cancelled. The letter was not signed."
+    case cancelled = "Not signed. Nothing was sent."
     case unavailable = "This Mac can’t use the owner key right now."
     case unsafeText = "The letter contains hidden characters or changes text direction."
     case unsupportedLetter = "This Mac can’t sign this letter format."
@@ -32,6 +32,8 @@ protocol OwnerKeyDevice {
     func read() throws -> OwnerRecord?
     func create() throws -> Data
     func insert(_ record: OwnerRecord) throws
+    func delete() throws
+    nonisolated(nonsending) func authorizeSetup() async throws
     func publicPoint(_ wrapped: Data) throws -> Data
     nonisolated(nonsending) func sign(_ bytes: Data, wrapped: Data, check: () async throws -> Void) async throws -> Data
 }
@@ -39,11 +41,40 @@ protocol OwnerKeyDevice {
 struct OwnerKey {
     private let device: any OwnerKeyDevice
 
-    #if LETTER_SIGNER_TESTS
+    #if DEBUG || LETTER_SIGNER_TESTS
     init(device: any OwnerKeyDevice) { self.device = device }
-    #else
+    #endif
+    #if !LETTER_SIGNER_TESTS
     init() { device = EnclaveDevice() }
     #endif
+
+    nonisolated(nonsending) func setUp() async throws -> String {
+        guard try device.read() == nil else { throw SignerError.alreadyEnrolled }
+        let enrollment = try device.currentEnrollment()
+        try await device.authorizeSetup()
+        try Task.checkCancellation()
+        return try enroll(expectedEnrollment: enrollment)
+    }
+
+    /// Called only after the owner confirms the old key should be discarded.
+    func forget() throws { try device.delete() }
+
+    func status() -> Result<String, SignerError> {
+        do { return .success(try publicKey()) }
+        catch SignerError.noKey {
+            do {
+                _ = try device.currentEnrollment()
+                return .failure(.noKey)
+            } catch { return .failure((error as? SignerError) ?? .unavailable) }
+        } catch { return .failure((error as? SignerError) ?? .unavailable) }
+    }
+
+    /// Short fingerprint of the public key's Base64 text, using the same
+    /// digest as post's owner fingerprint.
+    static func comparisonCode(for publicKey: String) -> String {
+        SHA256.hash(data: Data(publicKey.utf8)).prefix(8).map { String(format: "%02x", $0) }
+            .enumerated().map { index, byte in index > 0 && index.isMultiple(of: 2) ? "-" + byte : byte }.joined()
+    }
 
     static func accessGroup(appID: String?) throws -> String {
         guard let appID, appID.wholeMatch(of: /[A-Za-z0-9]+[.]com[.]morndo[.]Morndo/) != nil else {
@@ -53,9 +84,12 @@ struct OwnerKey {
     }
 
     /// Explicit setup only. SecItemAdd arbitrates concurrent attempts without replacing a pin.
-    func enroll() throws -> String {
+    func enroll() throws -> String { try enroll(expectedEnrollment: nil) }
+
+    private func enroll(expectedEnrollment: Data?) throws -> String {
         guard try device.read() == nil else { throw SignerError.alreadyEnrolled }
         let enrollment = try device.currentEnrollment()
+        if let expectedEnrollment, enrollment != expectedEnrollment { throw SignerError.keyLost }
         let wrapped = try device.create()
         let point = try device.publicPoint(wrapped)
         guard try device.currentEnrollment() == enrollment else { throw SignerError.keyLost }
@@ -166,6 +200,20 @@ private struct EnclaveDevice: OwnerKeyDevice {
         }
     }
 
+    func delete() throws {
+        switch SecItemDelete(try item() as CFDictionary) {
+        case errSecSuccess, errSecItemNotFound: return
+        case errSecMissingEntitlement: throw SignerError.unprovisioned
+        default: throw SignerError.unavailable
+        }
+    }
+
+    nonisolated(nonsending) func authorizeSetup() async throws {
+        let context = LAContext()
+        defer { context.invalidate() }
+        try await authenticate(context, reason: "Set up the owner key for letters")
+    }
+
     func create() throws -> Data {
         guard let acl = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
                                                         [.privateKeyUsage, .biometryCurrentSet], nil)
@@ -184,23 +232,8 @@ private struct EnclaveDevice: OwnerKeyDevice {
     nonisolated(nonsending) func sign(_ bytes: Data, wrapped: Data, check: () async throws -> Void) async throws -> Data {
         let context = LAContext()
         defer { context.invalidate() }
-        context.touchIDAuthenticationAllowableReuseDuration = 0
-        context.localizedFallbackTitle = ""
         let key = try Key(dataRepresentation: wrapped, authenticationContext: context)
-        do {
-            let accepted = try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
-                                                            localizedReason: "Sign the letter you reviewed")
-            guard accepted else { throw SignerError.cancelled }
-        } catch let error as LAError {
-            switch error.code {
-            case .userCancel, .systemCancel, .appCancel, .userFallback, .authenticationFailed:
-                throw SignerError.cancelled
-            case .biometryLockout: throw SignerError.lockedOut
-            case .biometryNotEnrolled: throw SignerError.keyLost
-            case .biometryNotAvailable: throw SignerError.noTouchID
-            default: throw SignerError.unavailable
-            }
-        }
+        try await authenticate(context, reason: "Sign the letter you reviewed")
         try await check()
         // Only this operation may use this context's newly acquired credential.
         context.interactionNotAllowed = true
@@ -211,6 +244,25 @@ private struct EnclaveDevice: OwnerKeyDevice {
             // with a weaker policy or carry the context into another attempt.
             guard try currentEnrollment() == context.domainState.biometry.stateHash else { throw SignerError.keyLost }
             throw SignerError.unavailable
+        }
+    }
+
+    private nonisolated(nonsending) func authenticate(_ context: LAContext, reason: String) async throws {
+        context.touchIDAuthenticationAllowableReuseDuration = 0
+        context.localizedFallbackTitle = ""
+        do {
+            let accepted = try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
+                                                            localizedReason: reason)
+            guard accepted else { throw SignerError.cancelled }
+        } catch let error as LAError {
+            switch error.code {
+            case .userCancel, .systemCancel, .appCancel, .userFallback, .authenticationFailed:
+                throw SignerError.cancelled
+            case .biometryLockout: throw SignerError.lockedOut
+            case .biometryNotEnrolled: throw SignerError.keyLost
+            case .biometryNotAvailable: throw SignerError.noTouchID
+            default: throw SignerError.unavailable
+            }
         }
     }
 }

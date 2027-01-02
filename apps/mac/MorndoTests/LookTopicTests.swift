@@ -185,6 +185,7 @@ struct ProjectWordsTests {
     func hub() -> MockHub {
         let hub = MockHub.gtm()
         hub.reply("/topics/partnerships", "topic-partnerships")
+        hub.reply(Path.decision("d4"), "decision-d1")
         return hub
     }
 

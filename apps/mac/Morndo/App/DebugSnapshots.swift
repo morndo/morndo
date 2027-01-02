@@ -67,6 +67,13 @@ enum DebugSnapshots {
                 case step == "newlane": model.openPalette()
                 case step == "change":
                     if let decision = model.decision { model.changeSomething(on: decision) }
+                case step == "letters-settings" && env["MORNDO_DEBUG_LETTERS"] != nil:
+                    model.navigate(to: .settings)
+                    model.lettersSettingsOpen = true
+                case step == "letter-sign" && env["MORNDO_DEBUG_LETTERS"] != nil:
+                    if let decision = model.decision {
+                        Task { await decision.signLetter(with: model.ownerKey) { model.decision === decision } }
+                    }
                 case step == "answer": model.answerInChat()
                 case step == "dock": model.setChatDocked(!model.chatDocked)
                 case step == "sweep": DebugSweep.shared.start()

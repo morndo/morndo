@@ -74,6 +74,9 @@ final class QueueModel {
     func detail(for id: Cockpit.DecisionId) -> Cockpit.DecisionView? { details[id] }
 
     func approveLabel(for id: Cockpit.DecisionId) -> String {
+        #if os(macOS)
+        guard items.first(where: { $0.id == id })?.letterDelivery == nil else { return "" }
+        #endif
         guard let detail = details[id] else { return "" }
         return DecisionModel.inlineLabel(for: detail)
     }
@@ -96,6 +99,105 @@ final class DecisionModel {
     private let hub: any Hub
     private(set) var view: Cockpit.DecisionView?
     private var readFailure: String?
+    #if os(macOS)
+    private let outbox: LetterOutbox
+    private(set) var letterReview: LetterReview?
+    private var supersededLetter: LetterReview?
+    private var letterRemoved = false
+    private var coverage: [ClosedRange<CGFloat>] = []
+    private var readingSize: CGSize = .zero
+    private(set) var didReadLetter = false
+    private(set) var letterMessage: String?
+    private(set) var waitingForFingerprint = false
+    private(set) var letterSigningUnavailable = false
+
+    var canRetryLetter: Bool {
+        guard let entry = outbox[id] else { return false }
+        return !entry.acknowledged && Double(entry.expiresAt) > Date.now.timeIntervalSince1970
+    }
+
+    var hasLetterSubmission: Bool { outbox[id] != nil }
+    var letterSubmissionExpired: Bool {
+        guard let entry = outbox[id] else { return false }
+        return Double(entry.expiresAt) <= Date.now.timeIntervalSince1970
+    }
+    var canReviewReplacement: Bool { supersededLetter != nil && !hasLetterSubmission }
+
+    var letterBlock: String? {
+        guard let review = letterReview else { return nil }
+        if letterRemoved {
+            return hasLetterSubmission ? "This question is no longer available." : "This question is no longer available. Nothing was signed."
+        }
+        if supersededLetter != nil { return "The letter changed. Nothing was signed. Review the new draft." }
+        if view?.state == .expired || (view?.state == .open && letterExpired) {
+            return "This question expired. Nothing was signed."
+        }
+        if let problem = review.problem { return problem.localizedDescription }
+        if view?.state == .open, view?.letterDelivery?.state != "open", view?.letterDelivery != nil {
+            return "This version of Morndo cannot confirm that this letter is open for signing."
+        }
+        if view?.letterDelivery == nil { return "Update the hub to a version that can confirm letter delivery before signing here." }
+        if letterSigningUnavailable { return "Check the owner key in Settings → Letters before signing again." }
+        if readError != nil { return "The current letter could not be checked. Try again when the hub answers." }
+        return nil
+    }
+
+    private var letterExpired: Bool {
+        _ = letterClockTick
+        guard let due = view?.dueAt.date else { return true }
+        return due <= hubNow(at: .now)
+    }
+
+    var letterCanAnswer: Bool {
+        view?.state == .open && canDecide && !letterExpired && !letterRemoved && supersededLetter == nil && !hasLetterSubmission
+    }
+
+    var letterCanSign: Bool {
+        letterCanAnswer && letterBlock == nil && view?.letterDelivery?.state == "open" && didReadLetter
+    }
+
+    var letterExpiry: Date? { letterReview == nil || view?.state != .open ? nil : view?.dueAt.date }
+    private(set) var letterClockTick = 0
+
+    func refreshLetterAtDeadline() async {
+        guard let expiry = letterExpiry else { return }
+        let delay = expiry.timeIntervalSince(hubNow(at: .now))
+        if delay > 0 {
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+        }
+        guard !Task.isCancelled else { return }
+        letterClockTick += 1
+        await load()
+    }
+
+    func showLetterRange(_ range: ClosedRange<CGFloat>, height: CGFloat, width: CGFloat) {
+        guard !didReadLetter, height > 0, width > 0 else { return }
+        let size = CGSize(width: width, height: height)
+        if readingSize != size { coverage = []; readingSize = size }
+        // Merge only touching ranges. Jumping straight to the end leaves a gap.
+        var span = range
+        coverage.removeAll { seen in
+            guard seen.lowerBound <= span.upperBound + 0.5, span.lowerBound <= seen.upperBound + 0.5 else { return false }
+            span = min(seen.lowerBound, span.lowerBound)...max(seen.upperBound, span.upperBound)
+            return true
+        }
+        coverage.append(span)
+        didReadLetter = span.lowerBound <= 0.5 && span.upperBound >= height - 0.5
+    }
+
+    func reviewReplacement() {
+        guard canReviewReplacement, let next = supersededLetter else { return }
+        letterReview = next
+        supersededLetter = nil
+        coverage = []
+        didReadLetter = false
+        letterMessage = nil
+        letterSigningUnavailable = false
+        letterEpoch += 1
+    }
+
+    private(set) var letterEpoch = 0
+    #endif
     private var readError: HubFailure?
     private var actionError: HubFailure?
     var actionFailure: String? { actionError?.words(record: "decision") }
@@ -128,10 +230,27 @@ final class DecisionModel {
         }
     }
 
+    #if os(macOS)
+    init(hub: any Hub, id: Cockpit.DecisionId, outbox: LetterOutbox = LetterOutbox()) {
+        self.hub = hub
+        self.outbox = outbox
+        self.id = id
+        questions = DecisionQuestionsModel(hub: hub, id: id, title: "")
+    }
+    #else
     init(hub: any Hub, id: Cockpit.DecisionId) {
         self.hub = hub
         self.id = id
         questions = DecisionQuestionsModel(hub: hub, id: id, title: "")
+    }
+    #endif
+
+    private var isLetter: Bool {
+        #if os(macOS)
+        letterReview != nil
+        #else
+        false
+        #endif
     }
 
     var page: Page { .decision(id) }
@@ -139,15 +258,27 @@ final class DecisionModel {
     func load() async {
         let requestedAt = Date.now
         do {
+            #if os(macOS)
+            let (loaded, review) = try await LetterReview.read(hub: hub, id: id)
+            accept(loaded, review: review)
+            #else
             let loaded = try await hub.read(Cockpit.DecisionView.self, "/decisions/\(id)")
             view = loaded
+            #endif
             offersReadAt = hubNow(at: requestedAt)
             questions.title = loaded.title
             readFailure = nil
             readError = nil
         } catch {
             readError = (error as? HubFailure) ?? .unreachable("decision read failed")
-            if readError?.isNotFound == true { view = nil }
+            if readError?.isNotFound == true {
+                #if os(macOS)
+                if isLetter { letterRemoved = true }
+                else { view = nil }
+                #else
+                view = nil
+                #endif
+            }
             readFailure = (error as? HubFailure)?.words(record: "decision") ?? "The hub cannot be reached."
         }
     }
@@ -171,7 +302,7 @@ final class DecisionModel {
     }
 
     var questionSubject: String { view?.need == .task ? "task" : "decision" }
-    var changeLabel: String { view?.need == .task || !options.isEmpty ? "Answer in my own words" : "Change something" }
+    var changeLabel: String { isLetter || view?.need == .task || !options.isEmpty ? "Answer in my own words" : "Change something" }
 
     static func taskConsequence(_ text: String?) -> String? {
         guard let text, !text.isEmpty else { return nil }
@@ -213,6 +344,9 @@ final class DecisionModel {
     }
 
     static func inlineLabel(for detail: Cockpit.DecisionView) -> String {
+        #if os(macOS)
+        guard detail.letter == nil, detail.letterDelivery == nil else { return "" }
+        #endif
         if let word = completionWord(for: detail) { return word }
         return (detail.blocks ?? []).isEmpty ? detail.approveLabel : ""
     }
@@ -229,10 +363,24 @@ final class DecisionModel {
     }
     /// Where a reader who may not decide is told who does: the hub's own sentence.
     var whoDecides: String { view?.whyYours ?? "Someone else decides this." }
-    var breadcrumb: [String] { ["Decide", view?.shortTitle ?? "Decision"] }
+    var breadcrumb: [String] {
+        #if os(macOS)
+        if let letterReview {
+            let subject = letterReview.words.subject
+            return ["Decide", subject.isEmpty ? "Letter" : subject]
+        }
+        #endif
+        return ["Decide", view?.shortTitle ?? "Decision"]
+    }
 
     var stateWord: String {
         guard let view else { return "" }
+        #if os(macOS)
+        if isLetter {
+            if view.state == .open && letterExpired { return "Expired" }
+            return LetterDeliveryWords.title(view.letterDelivery, state: view.state) ?? "Open"
+        }
+        #endif
         return switch view.state {
         case .open: "Open"
         case .answered: view.doneNote.isEmpty ? "Answered" : view.doneNote
@@ -277,11 +425,12 @@ final class DecisionModel {
     }
 
     var options: [Cockpit.DecisionOption] {
-        guard let view, view.state == .open, view.canDecide else { return [] }
+        guard !isLetter, let view, view.state == .open, view.canDecide else { return [] }
         return view.options ?? []
     }
 
     var showsBar: Bool {
+        if isLetter { return true }
         switch view?.state {
         case .open, .approved, .declined: return true
         case .answered: return actions.contains(.undo)
@@ -292,7 +441,7 @@ final class DecisionModel {
     var showsQuestions: Bool { view?.state == .open || view?.state == .answered }
 
     var actions: [Action] {
-        guard let view else { return [] }
+        guard !isLetter, let view else { return [] }
         if view.state == .answered { return view.canUndo == true ? [.undo] : [] }
         guard view.canDecide else { return [] }
         switch view.state {
@@ -311,12 +460,13 @@ final class DecisionModel {
     }
 
     func approve() async {
+        guard !isLetter else { return }
         if view?.need == .task { await completeTask() }
         else { await run(.decisionApprove(.init(decisionId: id))) }
     }
 
     func completeTask() async {
-        guard let view, view.canDecide, view.state == .open, let word = Self.completionWord(for: view) else { return }
+        guard !isLetter, let view, view.canDecide, view.state == .open, let word = Self.completionWord(for: view) else { return }
         await run(.decisionChange(.init(decisionId: id, text: word)))
     }
 
@@ -327,6 +477,128 @@ final class DecisionModel {
     func bringBack() async { await run(.decisionBringBack(.init(decisionId: id))) }
     func decline() async { await run(.decisionDecline(.init(decisionId: id))) }
     func undo() async { await run(.decisionUndo(.init(decisionId: id))) }
+
+    #if os(macOS)
+    private func accept(_ loaded: Cockpit.DecisionView, review: LetterReview?) {
+        let wasOpen = view?.state == .open
+        view = loaded
+        letterRemoved = letterReview != nil && review == nil
+        if let review {
+            if let frozen = letterReview {
+                if !frozen.matches(review) { supersededLetter = review }
+                if wasOpen && loaded.state != .open && !hasLetterSubmission && !acting {
+                    if loaded.letterDelivery?.reason == "unanswered" || loaded.state == .expired {
+                        letterMessage = ReviewEnded.expired.rawValue
+                    } else {
+                        letterMessage = "This question has already been answered."
+                    }
+                }
+            } else {
+                letterReview = review
+            }
+        }
+        if outbox[id] != nil, let state = loaded.letterDelivery?.state, state != "open" {
+            outbox[id] = nil
+        }
+    }
+
+    private enum ReviewEnded: String, LocalizedError {
+        case missing = "This question is no longer available. Nothing was signed."
+        case answered = "This question was answered elsewhere. Nothing was signed."
+        case expired = "This question expired. Nothing was signed."
+        case changed = "The letter changed. Nothing was signed. Review the new draft."
+        case unreadable = "The current letter could not be checked. Nothing was signed."
+
+        var errorDescription: String? { rawValue }
+    }
+
+    private func currentLetter(matching frozen: LetterReview) async throws -> LetterSnapshot {
+        let loaded: Cockpit.DecisionView
+        let review: LetterReview?
+        do {
+            (loaded, review) = try await LetterReview.read(hub: hub, id: id)
+        } catch let error as HubFailure where error.isNotFound {
+            letterRemoved = true
+            throw ReviewEnded.missing
+        } catch {
+            throw ReviewEnded.unreadable
+        }
+        try Task.checkCancellation()
+        guard loaded.id == id, supersededLetter == nil else { throw ReviewEnded.changed }
+        guard !letterRemoved else { throw ReviewEnded.missing }
+        if view?.state != .open { throw ReviewEnded.answered }
+        accept(loaded, review: review)
+        if loaded.letterDelivery?.reason == "unanswered" || loaded.state == .expired { throw ReviewEnded.expired }
+        guard loaded.state == .open, loaded.canDecide else { throw ReviewEnded.answered }
+        guard !letterExpired else { throw ReviewEnded.expired }
+        guard loaded.letterDelivery?.state == "open", let review, frozen.matches(review),
+              let snapshot = review.snapshot, loaded.options?.contains(where: { $0.key == "A" }) == true else {
+            throw ReviewEnded.changed
+        }
+        return snapshot
+    }
+
+    func signLetter(with owner: OwnerKey, isViewing: () -> Bool = { true }) async {
+        guard !acting, letterCanSign, let frozen = letterReview, let snapshot = frozen.snapshot else { return }
+        acting = true
+        waitingForFingerprint = true
+        letterMessage = nil
+        defer { acting = false; waitingForFingerprint = false }
+        do {
+            let approval = try await snapshot.sign(with: owner) {
+                guard isViewing() else { throw CancellationError() }
+                let current = try await self.currentLetter(matching: frozen)
+                guard isViewing() else { throw CancellationError() }
+                return current
+            }
+            let proof = try JSONDecoder().decode(Cockpit.LetterApproval.self, from: JSONEncoder().encode(approval))
+            let command = Cockpit.Command.decisionChoose(.init(decisionId: id, letterApproval: proof, option: "A"))
+            waitingForFingerprint = false
+            let entry = LetterOutbox.Entry(command: command, key: hub.actionKeys.fresh(), expiresAt: approval.expiresAt)
+            outbox[id] = entry
+            await sendLetter(entry)
+            if canRetryLetter { await sendLetter(entry) }
+        } catch is CancellationError {
+            letterMessage = SignerError.cancelled.localizedDescription
+        } catch let error as SignerError {
+            letterMessage = error == .changed ? ReviewEnded.changed.rawValue : error.localizedDescription
+            letterSigningUnavailable = [.noKey, .keyLost, .noTouchID, .noEnclave, .notEnrolled, .unprovisioned].contains(error)
+        } catch {
+            letterMessage = error.localizedDescription
+        }
+    }
+
+    func retryLetter() async {
+        guard !acting, canRetryLetter, let entry = outbox[id] else { return }
+        acting = true
+        defer { acting = false }
+        await sendLetter(entry)
+    }
+
+    private func sendLetter(_ entry: LetterOutbox.Entry) async {
+        do {
+            try await hub.send(entry.command, key: entry.key)
+            if outbox[id]?.key == entry.key { outbox[id]?.acknowledged = true }
+            letterMessage = nil
+        } catch {
+            guard outbox[id]?.key == entry.key else { return }
+            if case .http(let code, _) = error as? HubFailure, (400..<500).contains(code), code != 429 {
+                outbox[id]?.acknowledged = true
+                letterMessage = (error as? HubFailure)?.words(record: "letter")
+            } else {
+                letterMessage = "The hub’s reply was lost. Try the same approval again."
+            }
+        }
+        await load()
+        if outbox[id] == nil, view?.letterDelivery?.state != "open" { letterMessage = nil }
+    }
+
+    func doNotSendLetter() async {
+        guard letterCanAnswer, view?.options?.contains(where: { $0.key == "B" }) == true else { return }
+        await run(.decisionChoose(.init(decisionId: id, option: "B")))
+    }
+
+    #endif
 
     @discardableResult private func run(_ command: Cockpit.Command) async -> Bool {
         guard !acting else { return false }

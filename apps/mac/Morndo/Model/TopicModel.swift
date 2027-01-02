@@ -13,6 +13,13 @@ final class TopicModel {
     private(set) var failure: String?
     /// A command the page sent is on its way (the Needs you box's approve, a stuck lane's action).
     private(set) var acting = false
+    private var inlineDecision: Cockpit.DecisionId?
+
+    func offer(_ decision: Cockpit.GoalDecision) -> TopicWords.DecisionOffer {
+        let offer = TopicWords.offer(decision)
+        if case .approve(let id, _) = offer, inlineDecision != id { return .nothing }
+        return offer
+    }
     private(set) var actionFailure: String?
 
     init(hub: any Hub, id: Cockpit.TopicId) {
@@ -22,7 +29,14 @@ final class TopicModel {
 
     func load() async {
         do {
-            view = try await hub.read(Cockpit.TopicView.self, "/topics/\(id.rawValue)")
+            let loaded = try await hub.read(Cockpit.TopicView.self, "/topics/\(id.rawValue)")
+            if let decision = loaded.goal?.decision, case .approve(let id, _) = TopicWords.offer(decision),
+               let (detail, letter) = try? await LetterReview.read(hub: hub, id: id), letter == nil, detail.letterDelivery == nil {
+                inlineDecision = id
+            } else {
+                inlineDecision = nil
+            }
+            view = loaded
             failure = nil
         } catch {
             failure = (error as? HubFailure)?.words(record: "topic") ?? "The hub cannot be reached."
@@ -31,6 +45,8 @@ final class TopicModel {
 
     /// The Needs you box's approve: the decision the topic's goal waits for.
     func approve(_ decision: Cockpit.DecisionId) async {
+        guard inlineDecision == decision,
+              let (_, letter) = try? await LetterReview.read(hub: hub, id: decision), letter == nil else { return }
         await run(.decisionApprove(.init(decisionId: decision)))
     }
 

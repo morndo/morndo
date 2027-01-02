@@ -225,6 +225,7 @@ struct PagePane: View {
     @State private var pageSize: CGSize = .zero
     /// The decide bar's height with its foot, for the chat that stands above it on a narrow page.
     @State private var barHeight: CGFloat = 0
+    @State private var letterBarTop: CGFloat?
     /// The page and a chat kept beside it, together: the room the docked chat shares with the page.
     @State private var paneWidth: CGFloat = 0
     /// The feed has been reconnecting for long enough to say so (`Reconnecting.grace`).
@@ -377,6 +378,7 @@ struct PagePane: View {
         ScrollViewReader { proxy in
             ScrollView {
                 PageContent(model: model)
+                    .environment(\.letterBarTop, letterBarTop)
                     .frame(maxWidth: .infinity)
                     .commentLayer(model)
                     .background(NoBounce())
@@ -397,11 +399,15 @@ struct PagePane: View {
                 if case .decision = model.page, let decision = model.decision {
                     DecisionBar(model: model, decision: decision, placement: barPlacement)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: {
+                            if decision.letterReview != nil { letterBarTop = $0 }
+                        }
                 } else if model.page == .manager {
                     ManagerDock(model: model)
                 }
             }
             .accessibilityIdentifier("shell.content")
+            .onChange(of: model.page) { letterBarTop = nil }
         }
         .id(model.page)
     }
