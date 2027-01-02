@@ -63,7 +63,11 @@ fn an_earlier_signed_test_home_is_refused_without_rewriting_it() {
         fs::write(&path, &bytes).unwrap();
         let result = home.run(&["status", "--json"]);
         assert_ne!(result.code, Some(0));
-        assert!(result.err.contains("Discard this test home"), "{}", result.err);
+        assert!(
+            result.err.contains("Discard this test home"),
+            "{}",
+            result.err
+        );
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 }

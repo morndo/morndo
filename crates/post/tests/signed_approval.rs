@@ -920,7 +920,8 @@ fn security_send_rejects_body_in_process_arguments() {
 #[test]
 fn sender_and_receiver_can_be_five_minutes_behind_the_mac() {
     let f = Fixture::new();
-    let draft = f.a.json(&["send", "reed@cove", BODY, "--about", "Seed tray"]);
+    let draft =
+        f.a.json(&["send", "reed@cove", BODY, "--about", "Seed tray"]);
     let id = draft["id"].as_str().unwrap();
     let letter = f.a.json(&["approval", id]);
     let mac_now = NOW + 300;
