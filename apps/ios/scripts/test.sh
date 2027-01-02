@@ -8,6 +8,10 @@ shift
 
 cd "$here/.."
 xcodegen
+start_standin --jump
+jump_address=$address
+jump_pid=$server_pid
+trap 'kill "$jump_pid" 2>/dev/null || :; cleanup' EXIT
 start_standin
 interactive_address=$address
 interactive_pid=$server_pid
@@ -20,7 +24,7 @@ simulator
 calm
 calm
 boot_simulator
-TEST_RUNNER_MORNDO_IOS_CLOSED="$closed_address" TEST_RUNNER_MORNDO_IOS_STANDIN="$interactive_address" TEST_RUNNER_MORNDO_IOS_PLAIN="$address" \
+TEST_RUNNER_MORNDO_IOS_JUMP="$jump_address" TEST_RUNNER_MORNDO_IOS_CLOSED="$closed_address" TEST_RUNNER_MORNDO_IOS_STANDIN="$interactive_address" TEST_RUNNER_MORNDO_IOS_PLAIN="$address" \
     taskpolicy -b nice -n 19 /usr/bin/xcodebuild test -jobs 2 \
     -project Morndo.xcodeproj -scheme Morndo -destination "id=$device" \
     -derivedDataPath "$derived" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO "$@"

@@ -5,15 +5,20 @@ import Foundation
 /// appears in a filename, preferences or an error presented to the reader.
 struct PhoneDraftFile {
     let url: URL
+    let originDigest: String
 
     init(origin: String, root: URL = .applicationSupportDirectory) {
+        originDigest = Self.digest(origin)
         url = root.appending(component: "ManagerDrafts", directoryHint: .isDirectory)
             .appending(component: Self.digest(origin))
     }
 
-    private init(url: URL) { self.url = url }
+    private init(url: URL, originDigest: String) {
+        self.url = url
+        self.originDigest = originDigest
+    }
 
-    private static func digest(_ value: String) -> String {
+    static func digest(_ value: String) -> String {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -24,7 +29,7 @@ struct PhoneDraftFile {
     }
 
     func agent(_ id: Cockpit.LaneId) -> Self {
-        Self(url: agents.appending(component: Self.digest(id.rawValue)))
+        Self(url: agents.appending(component: Self.digest(id.rawValue)), originDigest: originDigest)
     }
 
     /// An answer in the person's own words, kept by question.
@@ -32,7 +37,7 @@ struct PhoneDraftFile {
         Self(url: url.deletingLastPathComponent().deletingLastPathComponent()
             .appending(component: "DecisionDrafts", directoryHint: .isDirectory)
             .appending(component: url.lastPathComponent, directoryHint: .isDirectory)
-            .appending(component: Self.digest(id.rawValue)))
+            .appending(component: Self.digest(id.rawValue)), originDigest: originDigest)
     }
 
     /// The first roster without a lane starts its absence. An inaccessible
@@ -48,16 +53,16 @@ struct PhoneDraftFile {
         }
         let names = Set(drafts.filter { $0.pathExtension.isEmpty }.map(\.lastPathComponent))
         for draft in drafts where draft.pathExtension == "absent" {
-            if !names.contains(draft.deletingPathExtension().lastPathComponent) { try Self(url: draft).remove() }
+            if !names.contains(draft.deletingPathExtension().lastPathComponent) { try Self(url: draft, originDigest: originDigest).remove() }
         }
         let time = now.timeIntervalSince1970
         for draft in drafts where draft.pathExtension.isEmpty {
-            let absence = Self(url: draft.appendingPathExtension("absent"))
+            let absence = Self(url: draft.appendingPathExtension("absent"), originDigest: originDigest)
             if alive.contains(draft.lastPathComponent) {
                 try absence.remove()
             } else if let since = try Double(absence.read()) {
                 if time - since >= 30 * 86_400 {
-                    try Self(url: draft).remove()
+                    try Self(url: draft, originDigest: originDigest).remove()
                     didExpire(draft.lastPathComponent)
                     try absence.remove()
                 }
