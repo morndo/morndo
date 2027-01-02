@@ -1078,7 +1078,11 @@ it("refuses an overlong approval before running post release", async () => {
   const snapshot = (await show(request!.id)).letter!;
   const proof = fixtureOwner.approve(snapshot, Math.floor(Date.now() / 1000) + 3900);
   await action(request!.id, "decision.choose", { option: "A", letterApproval: proof });
+  const deliverable_until = proof.expires_at + 300;
+  expect(await show(request!.id)).toMatchObject({ letterDelivery: { state: "on_its_way", deliverable_until } });
   await good();
   expect(load().calls).not.toContain("release");
-  expect(await show(request!.id)).toMatchObject({ letterDelivery: { state: "not_sent", reason: "approval_refused", deliverable_until: null } });
+  expect(await show(request!.id)).toMatchObject({
+    letterDelivery: { state: "not_sent", reason: "approval_refused", deliverable_until },
+  });
 });
