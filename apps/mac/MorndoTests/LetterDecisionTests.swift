@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Morndo
 
@@ -142,6 +143,27 @@ import Testing
         #expect(decision.didReadLetter)
         decision.showLetterRange(0...100, height: 500, width: 400)
         #expect(decision.didReadLetter)
+    }
+
+    @Test func largestTextUsesTheFullReadingScale() {
+        #expect(LetterPage.readingScale(.large) == 1)
+        #expect(LetterPage.readingScale(.accessibility5) == 2.5)
+    }
+
+    @Test func aCancelledPasskeyCheckDoesNotAutomaticallyRepeatTheCommand() async throws {
+        let hub = MockHub.gtm()
+        reply(hub, letter: letter())
+        hub.failCommands(HubFailure.stepUp(.cancelled))
+        let signer = SoftwareLetterDevice()
+        let owner = OwnerKey(device: signer)
+        _ = try await owner.setUp()
+        let decision = DecisionModel(hub: hub, id: "d1")
+        await decision.load()
+        decision.showLetterRange(0...400, height: 400, width: 500)
+        await decision.signLetter(with: owner)
+        #expect(hub.commands.count == 1)
+        #expect(decision.canRetryLetter)
+        #expect(signer.prompts == 1)
     }
 
     @Test func startingOverForgetsOnlyTheOldKey() async throws {
