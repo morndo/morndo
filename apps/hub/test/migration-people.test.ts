@@ -48,7 +48,7 @@ it("only people and signed letters raise the schema floor", () => {
   expect(MIGRATIONS.filter(item => item.compat !== "additive").map(item => item.name)).toEqual([PEOPLE, "require a hub that protects owner-signed letter decisions", "require the hub that limits access to stored letters"]);
   expect(lintMigrations(MIGRATIONS)).toEqual([]);
   const db = new Database(":memory:");
-  try { expect(schemaFloor(db, migrate(db).to)).toBe(56); }
+  try { expect(schemaFloor(db, migrate(db).to)).toBe(57); }
   finally { db.close(); }
 });
 

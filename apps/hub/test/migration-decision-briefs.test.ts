@@ -63,7 +63,7 @@ it("adds letter receipts to a copy of the v53 store without rewriting a brief or
   } finally { old.close(); }
   const db = new Database(snapshot);
   try {
-    expect(migrate(db)).toEqual({ from: 53, to: 56 });
+    expect(migrate(db)).toEqual({ from: 53, to: 57 });
     expect(db.prepare("SELECT body FROM decisions WHERE escalation_id = 'd-1'").get()).toEqual({ body: saved });
     expect(db.prepare("SELECT brief, state, letter_delivery FROM decision_briefs WHERE id = 'd-1'").get())
       .toEqual({ brief, state: "settled", letter_delivery: null });
