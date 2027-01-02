@@ -168,6 +168,13 @@ final class LetterSignerTests: XCTestCase {
         XCTAssertEqual(try OwnerKey.accessGroup(appID: appID), appID)
     }
 
+    func testUnrecognizedFieldsCannotHideInTheReview() throws {
+        refused(.unsupportedLetter, try snapshot(["signature": "from elsewhere"]))
+        refused(.unsupportedLetter, try snapshot(["nonce": "from elsewhere"]))
+        refused(.unsupportedLetter, try snapshot(["digest": "from elsewhere"]))
+        refused(.unsupportedLetter, try snapshot(["version": 0]))
+    }
+
     func testInvalidReferencesAndMissingCurrentDraftNeverPrompt() async throws {
         let device = TestDevice()
         let owner = OwnerKey(device: device)
@@ -191,6 +198,8 @@ final class LetterSignerTests: XCTestCase {
         device.failure = .lockedOut
         await refusesSigning(.lockedOut, letter, owner) { letter }
         device.failure = .noTouchID
+        await refusesSigning(.noTouchID, letter, owner) { letter }
+        device.failure = .notEnrolled
         await refusesSigning(.keyLost, letter, owner) { letter }
         XCTAssertEqual(device.prompts, 0)
         XCTAssertEqual(device.signatures, 0)
@@ -227,7 +236,7 @@ final class LetterSignerTests: XCTestCase {
     func testNoSilentReplacementAndCancellationSignsNothing() async throws {
         let device = TestDevice()
         let owner = OwnerKey(device: device)
-        for error in [SignerError.noEnclave, .noTouchID, .unprovisioned, .lockedOut] {
+        for error in [SignerError.noEnclave, .noTouchID, .notEnrolled, .unprovisioned, .lockedOut, .unavailable] {
             device.failure = error
             refused(error, try owner.enroll())
             XCTAssertNil(device.record)

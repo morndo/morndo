@@ -118,6 +118,7 @@ targets:
       - path: LetterSignerTests
     settings:
       base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) LETTER_SIGNER_TESTS
         PRODUCT_BUNDLE_IDENTIFIER: com.morndo.LetterSignerTests
         GENERATE_INFOPLIST_FILE: YES
         ENABLE_HARDENED_RUNTIME: NO
