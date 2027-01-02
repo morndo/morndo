@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,10 +7,13 @@ import Database from "better-sqlite3";
 import type { OverviewProject, OverviewPut, OverviewSheet } from "@morndo/cockpit-api";
 import { createValidator, validateWith } from "../../../packages/cockpit-api/src/validate.ts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { run } from "../../board-cli/src/cli.ts";
 import { CockpitFeed } from "../src/application/cockpit-feed.ts";
 import { GrantTables } from "../src/adapters/grant-tables.ts";
+import { log } from "../src/adapters/log.ts";
+import { openKeyring } from "../src/adapters/record-keys.ts";
 import { MIGRATIONS, migrate } from "../src/adapters/migrations.ts";
-import { openFeed, readCockpit } from "./helpers/cockpit.ts";
+import { expectApiError, openFeed, readCockpit } from "./helpers/cockpit.ts";
 import { makeFixtureMember, PERSON } from "./helpers/people.ts";
 import { startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 
@@ -63,7 +67,7 @@ function put(body: unknown = { expectedVersion: 0, sheet: sheet() }, token: stri
       "x-morndo-lane": "manager",
       ...(token === null ? {} : { authorization: `Bearer ${token}` }),
     },
-    body: JSON.stringify(body),
+    body: typeof body === "string" ? body : JSON.stringify(body),
   });
 }
 
@@ -439,6 +443,132 @@ it("refuses requests above the 1 KiB envelope allowance before parsing JSON", as
   expect(await readAsManager()).toEqual({ status: 200, body: { sheet: null } });
 });
 
+function damageLatest(clear: string | null) {
+  const stored = clear === null ? "broken" : hub.store.seals.seal(clear, { table: "overview_sheets", row: "2", column: "sheet" });
+  hub.store.db.prepare("UPDATE overview_sheets SET sheet = ? WHERE version = 2").run(stored);
+}
+
+for (const [fault, value] of [
+  ["unopenable", null], ["invalid JSON", "Sample torn sheet"],
+  ["odd projects", JSON.stringify({ ...sheet(), projects: {} })],
+  ["odd nested row", JSON.stringify({ ...sheet(), projects: [null] })],
+] as const) {
+  it(`reports a cockpit error for the ${fault} latest sheet on both routes`, async () => {
+    expect((await put()).status).toBe(200);
+    expect((await put({ expectedVersion: 1, sheet: sheet() })).status).toBe(200);
+    damageLatest(value);
+    const guest = await makeFixtureMember(hub, "active");
+    using errors = vi.spyOn(log, "error").mockImplementation(() => {});
+    using warnings = vi.spyOn(log, "warn").mockImplementation(() => {});
+    for (const response of [await readAsManager(), await readCockpit(hub, ROUTE, await hub.cookie()), await readCockpit(hub, ROUTE, guest.cookie)]) {
+      expect(response.status).toBe(500);
+      expectApiError(response.status, response.body);
+      expect(JSON.stringify(response.body)).not.toContain("Sample torn sheet");
+    }
+    const calls = [...errors.mock.calls, ...warnings.mock.calls];
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) expect(call).toEqual([expect.stringMatching(/overview/i)]);
+  });
+
+  it(`replaces the ${fault} latest sheet and invalidates even a reader losing their last project`, async () => {
+    addTopic(TOPIC_ID);
+    const guest = await makeFixtureMember(hub, "active");
+    new GrantTables(hub.store).set(TOPIC_ID, PERSON.id, "view", "owner", 0);
+    expect((await put()).status).toBe(200);
+    expect((await put({ expectedVersion: 1, sheet: sheet() })).status).toBe(200);
+    damageLatest(value);
+    const replacement = sheet();
+    replacement.projects[0]!.topicId = null;
+    expect((await put({ expectedVersion: 1, sheet: replacement })).status).toBe(409);
+    const feed = await openFeed(hub, "/api/cockpit/feed", guest.cookie);
+    expect(await put({ expectedVersion: 2, sheet: replacement })).toEqual({ status: 200, body: { version: 3 } });
+    expect(await readAsManager()).toEqual({ status: 200, body: { version: 3, sheet: replacement } });
+    await expect.poll(() => feed.messages.filter(line => line.includes("overview.changed")).length).toBe(1);
+  });
+}
+
+it.each([false, true])("push replaces a damaged sheet once unless another save wins (race=%s)", async race => {
+  expect((await put()).status).toBe(200);
+  expect((await put({ expectedVersion: 1, sheet: sheet() })).status).toBe(200);
+  damageLatest(null);
+  const replacement = { ...sheet(), lede: "The kites flew." };
+  const calls: string[] = [];
+  const output: string[] = [];
+  const errors: string[] = [];
+  const code = await run(["overview", "push", "-"], { MORNDO_HUB: hub.base, MORNDO_AGENT_TOKEN: manager }, {
+    lane: async () => null, readFile: async () => JSON.stringify(replacement),
+    fetch: async (url, init) => {
+      calls.push(init!.method!);
+      if (race && init?.method === "PUT") expect((await put({ expectedVersion: 2, sheet: sheet() })).status).toBe(200);
+      return fetch(url, init);
+    },
+    out: line => output.push(line), err: line => errors.push(line),
+  });
+  expect(calls).toEqual(["GET", "PUT"]);
+  expect(code).toBe(race ? 1 : 0);
+  if (race) {
+    expect(errors.join(" ")).toContain("The overview changed.");
+    expect(output).toEqual([]);
+  } else expect(output).toEqual(["The old sheet could not be read and was replaced with overview version 3."]);
+  expect(await readAsManager()).toEqual({ status: 200, body: { version: 3, sheet: race ? sheet() : replacement } });
+});
+
+it("keeps the committed version successful when overview publication fails", async () => {
+  using publish = vi.spyOn(CockpitFeed.prototype, "publish").mockImplementationOnce(() => { throw new Error("Sample failure"); });
+  expect(await put()).toEqual({ status: 200, body: { version: 1 } });
+  expect(publish).toHaveBeenCalled();
+  expect(await readAsManager()).toEqual({ status: 200, body: { version: 1, sheet: sheet() } });
+});
+
+it("sends only projected changes live and on replay, rechecking the changed topics", async () => {
+  const guest = await makeFixtureMember(hub, "active");
+  const other = "paper-workshop";
+  addTopic(TOPIC_ID);
+  addTopic(other);
+  const grants = new GrantTables(hub.store);
+  grants.set(TOPIC_ID, PERSON.id, "view", "owner", 0);
+  using resume = vi.spyOn(CockpitFeed.prototype, "resume");
+  const feed = await openFeed(hub, "/api/cockpit/feed", guest.cookie);
+  const source = resume.mock.contexts[0] as CockpitFeed;
+  const value = sheet();
+  value.projects.push(project("paper-towers", other));
+  value.projects[0]!.strip[0]!.share = 0;
+  const save = async (expectedVersion: number) => {
+    expect((await put({ expectedVersion, sheet: value })).status).toBe(200);
+  };
+  await save(0);
+  value.projects[1]!.line = "The tower held.";
+  await save(1);
+  value.lede = "A fresh plan.";
+  await save(2);
+  value.burns[0]!.detail = "The spool is full.";
+  await save(3);
+  const signedZero = JSON.stringify({ expectedVersion: 4, sheet: value }).replace('"share":0', '"share":-0');
+  expect((await put(signedZero)).status).toBe(200);
+  const pong = once(feed.ws, "pong");
+  feed.ws.ping();
+  await pong;
+  const replay = () => source.resume(0, source.epoch, PERSON.id);
+  const live = feed.messages.map(line => JSON.parse(line) as { type: string }).filter(frame => frame.type === "overview.changed");
+  expect(live).toHaveLength(2);
+  expect(replay()).toEqual(live);
+  grants.set(other, PERSON.id, "view", "owner", 1);
+  expect(replay()).toEqual(live);
+  grants.set(TOPIC_ID, PERSON.id, "none", "owner", 2);
+  expect(replay()).toEqual([]);
+  value.projects.reverse();
+  await save(5);
+  expect(replay()).toEqual([]);
+  grants.set(TOPIC_ID, PERSON.id, "view", "owner", 3);
+  await save(6);
+  value.projects.reverse();
+  await save(7);
+  expect(replay()).toHaveLength(3);
+  expect(source.resume(0, source.epoch, "owner")).toHaveLength(8);
+  grants.set(other, PERSON.id, "none", "owner", 4);
+  expect(replay()).toEqual(live);
+});
+
 it("keeps the released Brief readable and sends a content-free overview feed frame after save", async () => {
   const owner = await hub.cookie();
   const guest = await makeFixtureMember(hub, "active");
@@ -465,7 +595,9 @@ it("keeps the released Brief readable and sends a content-free overview feed fra
 
   const grants = new GrantTables(hub.store);
   grants.set(TOPIC_ID, PERSON.id, "view", "owner", 0);
-  expect((await put({ expectedVersion: 1, sheet: sheet() })).status).toBe(200);
+  const linked = sheet();
+  linked.projects[0]!.line = "The second sail held.";
+  expect((await put({ expectedVersion: 1, sheet: linked })).status).toBe(200);
   const contentFree = { type: "overview.changed", seq: expect.any(Number), at: expect.any(String) };
   await expect.poll(() => changes(full)).toEqual([contentFree, contentFree]);
   await expect.poll(() => changes(scoped)).toEqual([contentFree]);
@@ -499,9 +631,29 @@ it("keeps the released Brief readable and sends a content-free overview feed fra
 });
 
 it("keeps the saved sheet and its version across a restart", async () => {
+  const path = join(dir, "sample-ring.json");
+  await hub.close();
+  hub = await startInProcessHub({ dataDir: dir, keys: openKeyring({ path }), now: () => Date.parse(AT) });
   expect((await put()).status).toBe(200);
   await hub.close();
-  hub = await startInProcessHub({ dataDir: dir, now: () => Date.parse(AT) });
+  try {
+    execFileSync(process.execPath, ["--input-type=module", "--eval", `
+      import assert from "node:assert/strict";
+      import { readFileSync } from "node:fs";
+      import { openKeyring } from "../src/adapters/record-keys.ts";
+      import { startInProcessHub } from "./inprocess-hub.ts";
+      import { readCockpit } from "./helpers/cockpit.ts";
+      const { dataDir, path, expected } = JSON.parse(readFileSync(0, "utf8"));
+      const keys = openKeyring({ path, create: false });
+      const hub = await startInProcessHub({ dataDir, keys, now: () => Date.parse(expected.at) });
+      try {
+        const result = await readCockpit(hub, "/api/cockpit/overview", await hub.cookie());
+        assert.deepEqual(result, { status: 200, body: { version: 1, sheet: expected } });
+      } finally { await hub.close(); }
+    `], { cwd: import.meta.dirname, input: JSON.stringify({ dataDir: dir, path, expected: sheet() }), timeout: 10000 });
+  } finally {
+    hub = await startInProcessHub({ dataDir: dir, keys: openKeyring({ path, create: false }), now: () => Date.parse(AT) });
+  }
   expect(await readAsManager()).toEqual({ status: 200, body: { version: 1, sheet: sheet() } });
   expect((await put({ expectedVersion: 1, sheet: sheet() })).body).toEqual({ version: 2 });
 });

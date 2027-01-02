@@ -32,6 +32,7 @@ import { OutsideStore } from "./outside-store.ts";
 import { pageInput } from "./page-input.ts";
 import { PageStore } from "./page-store.ts";
 import { OverviewStore } from "./overview-store.ts";
+import { overviewAudience } from "../application/overview-changes.ts";
 import { overviewInput } from "../application/overview-input.ts";
 import type { DeliverText } from "../application/board-inbox.ts";
 import { fleetDeliveries } from "./fleet-deliveries.ts";
@@ -879,15 +880,6 @@ export function startHttp(p: {
     return topics === null ? null : id => topics.has(id) && work.topic(id) !== null;
   }
 
-  function publishOverviewChange(topicIds: readonly string[]) {
-    const recheck = (person: string) => {
-      const canRead = overviewTopicReader(person);
-      return canRead === null || topicIds.some(canRead);
-    };
-    const audience = [OWNER_ID, ...p.store.people().filter(person => person.state !== "removed" && recheck(person.id)).map(person => person.id)];
-    cockpitFeed.publish([{ type: "overview.changed" }], { actor: OWNER_ID, audience, recheck });
-  }
-
   async function managerOverview(req: IncomingMessage, res: ServerResponse, method: string) {
     const headers = secureHeaders();
     const refuse = (status: number) => writeCockpitError(res, headers, status, cockpitErrorCode(status),
@@ -896,7 +888,13 @@ export function startHttp(p: {
     const who = agentCaller(req, res, agentAccess, true, false, refuse);
     if (!who) return;
     if (who.token.scopes.length) return refuse(403);
-    if (method !== "PUT") return sendOverview(req, res, headers, overview.read());
+    if (method !== "PUT") {
+      const latest = overview.latest();
+      if (latest && !("sheet" in latest)) {
+        return sendOverview(req, res, { ...headers, "Overview-Version": String(latest.version) }, null);
+      }
+      return sendOverview(req, res, headers, latest);
+    }
 
     const params = new URL(req.url ?? "/", "http://hub").searchParams;
     const dry = params.get("dry") === "1";
@@ -928,9 +926,12 @@ export function startHttp(p: {
         errors: [{ path: "/expectedVersion", message: "The version is stale." }],
       });
     }
-    // The frame carries no sheet details. Each signed-in reader fetches their own view.
-    const projects = [...(saved.previous?.projects ?? []), ...input.sheet.projects];
-    publishOverviewChange(projects.flatMap(project => project.topicId === null ? [] : [project.topicId]));
+    try {
+      const who = overviewAudience(saved.previous, input.sheet, p.store, rights, id => work.topic(id) !== null);
+      cockpitFeed.publish([{ type: "overview.changed" }], who);
+    } catch {
+      log.error("The overview was saved but its change could not be published.");
+    }
     return writeCockpitJson(res, headers, 200, { version: saved.version });
   }
   const agentIdentity = (res: ServerResponse, who: NonNullable<ReturnType<typeof agentCaller>>) =>
@@ -1245,6 +1246,7 @@ export function startHttp(p: {
         usage: () => readAccountViews().usage,
         overview: person => {
           const view = overview.read();
+          if (!view) return null;
           const canRead = overviewTopicReader(person);
           return canRead === null ? view : overviewForTopics(view, canRead);
         },

@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import {
   SIGNIN_ACCOUNT, SIGNIN_TTL_MS, linkAllowed, type SignInIdentity, type SignInPhase,
 } from "@morndo/domain";
+import { parseCursorStatus, type CursorStatus } from "@morndo/node-ops";
 import { Decrypter, generateX25519Identity, identityToRecipient } from "age-encryption";
 import { SIGNIN_ACCOUNTS_MAX, type OpArgs, type OpResult } from "@morndo/protocol";
 import { fail, ok, type Outcome } from "../ops/executor.ts";
@@ -145,7 +146,7 @@ export class SignInRunner {
     this.#pendingTargets.add(slot);
     try {
       if (a.runtime === "cursor") {
-        const signedIn = await this.#cursorSignedIn();
+        const { status: signedIn } = await this.#cursorStatus();
         if (signedIn === "ok") return fail("not_allowed", "already_signed_in");
         if (signedIn !== "missing") return fail("not_allowed", "cursor_status_unknown");
       }
@@ -489,15 +490,8 @@ export class SignInRunner {
   }
 
   async #cursorIdentity(): Promise<SignInIdentity | null> {
-    const recipe = RECIPES.cursor;
-    const argv = recipe.argv(this.#bins);
-    const cmd = sessionCommand(this.#homes.home, argv[0]!, ["status"], recipe.extraEnv(this.#homes.home, null));
-    try {
-      const { stdout } = await run(cmd[0]!, cmd.slice(1), { encoding: "utf8", timeout: ACCOUNT_CHECK_MS, env: PATH_ENV });
-      const m = /Logged in as\s+(\S+)/.exec(stdout);
-      if (!m) return null;
-      return { email: m[1]!, plan: null };
-    } catch { return null; }
+    const { status, email } = await this.#cursorStatus(1);
+    return status === "ok" ? { email, plan: null } : null;
   }
 
   async #claudeAccounts(): Promise<Outcome<"signin.accounts">> {
@@ -521,9 +515,8 @@ export class SignInRunner {
   }
 
   async #cursorAccounts(): Promise<Outcome<"signin.accounts">> {
-    const signedIn = await this.#cursorSignedIn();
-    const id = signedIn === "ok" ? await this.#cursorIdentity() : null;
-    return ok<"signin.accounts">({ accounts: [{ name: "main", signedIn, retired: false, plan: null, email: id?.email ?? null }] });
+    const { status: signedIn, email } = await this.#cursorStatus();
+    return ok<"signin.accounts">({ accounts: [{ name: "main", signedIn, retired: false, plan: null, email }] });
   }
 
   async #claudeSignedIn(claudeConfigDir: string | null): Promise<"ok" | "missing" | "unknown"> {
@@ -552,20 +545,25 @@ export class SignInRunner {
     return "unknown";
   }
 
-  async #cursorSignedIn(): Promise<"ok" | "missing" | "unknown"> {
+  async #cursorStatus(attempts = STATUS_RETRIES): Promise<CursorStatus> {
     const recipe = RECIPES.cursor;
     const argv = recipe.argv(this.#bins);
     const cmd = sessionCommand(this.#homes.home, argv[0]!, ["status"], recipe.extraEnv(this.#homes.home, null));
-    for (let i = 0; i < STATUS_RETRIES; i++) {
+    for (let i = 0; i < attempts; i++) {
       try {
-        const { stdout } = await run(cmd[0]!, cmd.slice(1), { encoding: "utf8", timeout: ACCOUNT_CHECK_MS, env: PATH_ENV });
-        if (/Logged in as/i.test(stdout)) return "ok";
-        if (/Not logged in/i.test(stdout)) return "missing";
-      } catch {
-        if (i < STATUS_RETRIES - 1) await sleep(STATUS_RETRY_MS);
+        const { stdout, stderr } = await run(cmd[0]!, cmd.slice(1), { encoding: "utf8", timeout: ACCOUNT_CHECK_MS, env: PATH_ENV });
+        const reading = parseCursorStatus(stdout, stderr);
+        if (reading.status !== "unknown") return reading;
+      } catch (error) {
+        const { code, stdout, stderr } = error as { code?: unknown; stdout?: unknown; stderr?: unknown };
+        if (typeof code === "number") {
+          const reading = parseCursorStatus(typeof stdout === "string" ? stdout : "", typeof stderr === "string" ? stderr : "");
+          if (reading.status === "missing") return reading;
+        }
+        if (i < attempts - 1) await sleep(STATUS_RETRY_MS);
       }
     }
-    return "unknown";
+    return { status: "unknown", email: null };
   }
 
   async #poolRetired(): Promise<Map<string, boolean>> {

@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { cursorStatusCases } from "../../../test/fixtures/cursor-status.ts";
 import type { RunPlan } from "../src/application/ports.ts";
 import { acceptsSubscription, assertSubscription, isStatusRefusal, readAuth, statusOf, StatusRefused, ClaudeRuntime, turnCheckTimeoutMs } from "../src/adapters/runtime-claude.ts";
 import { CodexRuntime } from "../src/adapters/runtime-codex.ts";
@@ -129,6 +130,16 @@ describe("subscription login", () => {
     writeFileSync(bin, `process.stdout.write("Not logged in. Run agent login\\n");\n`);
     await expect(cursor.execute(plan, [])).rejects.toThrow("not the subscription");
     expect(await cursor.loginStatus(dir)).toBe("missing");
+  });
+
+  it.each(cursorStatusCases)("checks Cursor launch status for %s", async (_name, signedIn, stdout, stderr: string = "", _email: string | null = null, exitCode: number = 0) => {
+    const dir = mkdtempSync(join(tmpdir(), "morndo-login-"));
+    dirs.push(dir);
+    const bin = join(dir, "agent.mjs");
+    writeFileSync(bin, `process.stdout.write(${JSON.stringify(stdout)});\nprocess.stderr.write(${JSON.stringify(stderr)});\nprocess.exitCode = ${exitCode};\n`);
+    const check = assertSubscription(bin, ["status"], {}, "cursor");
+    if (signedIn === "ok") await expect(check).resolves.toBeUndefined();
+    else await expect(check).rejects.toThrow("not the subscription");
   });
 
   it("names a denied or killed status check instead of a missing binary or a sign-out", async () => {

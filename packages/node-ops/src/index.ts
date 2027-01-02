@@ -17,3 +17,4 @@ export * from "./receipt.ts";
 export * from "./menu.ts";
 export * from "./secret-scan.ts";
 export * from "./secret-index-file.ts";
+export * from "./cursor-status.ts";

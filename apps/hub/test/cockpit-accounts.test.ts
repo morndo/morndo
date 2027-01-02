@@ -168,12 +168,15 @@ it("an account carries its usage windows with their resets and the lanes on it n
   ]);
 });
 
-it("a subscription signed in on two nodes is one row on Usage, with its lanes added, its email and its logins named", async () => {
+it.each([
+  ["ok", "Signed in as a1 on north and a3 on south. Next for new lanes on north. Next for new lanes on south."],
+  ["unknown", "Signed in as a1 on north. Next for new lanes on north."],
+] as const)("shows one subscription when a second node reports sign-in as %s", async (signedIn, note) => {
   const email = "kite@example.com";
   const profile: AccountProfile = { email, org: "team", plan: "Maple" };
   const rig = await start({
     north: { claude: [row("a1", email, "Maple")] },
-    south: { claude: [row("a3", email, "Maple")] },
+    south: { claude: [row("a3", email, "Maple", signedIn)] },
   }, ["builder"], new Map([["a1", profile], ["a3", profile]]), ["reviewer"]);
   await rig.reportLane("builder", "a1");
   await rig.reportLane("reviewer", "a3", "south");
@@ -191,8 +194,7 @@ it("a subscription signed in on two nodes is one row on Usage, with its lanes ad
     name: "Anthropic · kite@example.com",
     lanes: 2,
     state: "ok",
-    // The row is named by the email, so the note does not say it again.
-    note: "Signed in as a1 on north and a3 on south. Next for new lanes on north. Next for new lanes on south.",
+    note,
   });
   expect(usage.subscriptions[0]?.meters.map(meter => [meter.what, meter.used])).toEqual([
     ["5 hours", 0.45], ["Week", 0.65],
@@ -392,7 +394,7 @@ it("an unknown sign-in reads unknown, and a Cursor row the node cannot vouch for
   ]);
 });
 
-it("usage lists only logins that can work", async () => {
+it("usage leaves out retired, signed-out and unknown logins without readings", async () => {
   const rig = await start({ north: {
     claude: [row("main", "sample@example.com", "Maple"), row("spent", "spent@example.com", "Birch"),
       { ...row("retired", "retired@example.com", "Juniper"), retired: true },
@@ -410,6 +412,54 @@ it("usage lists only logins that can work", async () => {
     ["OpenAI · codex-sample", "standingBy", [0.45]],
   ]);
   expect(usage.missing).toEqual(["cursor", "mistral", "apiKey"]);
+});
+
+it("shows meters for unknown logins under their usual Usage names", async () => {
+  const rig = await start({ north: {
+    claude: [row("maple", "maple@example.com", "Maple", "unknown"),
+      row("unread", "unread@example.com", "Maple", "unknown"), row("away", "away@example.com", "Maple", "missing"),
+      { ...row("old", "old@example.com", "Juniper", "unknown"), retired: true }],
+    codex: [row("main", "sample@example.com", "Juniper", "unknown")],
+    cursor: [{ name: "main", signedIn: "unknown", retired: false, email: null, plan: null }],
+  } });
+  await rig.reading("maple", [fiveHour(25)]);
+  await rig.reading("away", [fiveHour(20)]);
+  await rig.reading("old", [fiveHour(20)]);
+  await rig.reading("codex", [fiveHour(45)], "north", "app-server");
+  await rig.reading("cursor", [{ id: "Cursor models", used_percent: 60, resets_at: WEEK_RESET / 1_000 }], "north", "cli-screen");
+
+  const { status, body } = await rig.get("usage");
+  const usage = expectContract<UsageView>("UsageView", status, body);
+  expect(usage.subscriptions.map(({ name, note, meters }) => [name, note, meters.map(meter => meter.used)])).toEqual([
+    ["Anthropic · maple (north)", "maple@example.com", [0.25]],
+    ["OpenAI · main (north)", "sample@example.com", [0.45]],
+    ["Cursor · main (north)", null, [0.6]],
+  ]);
+  expect(usage.missing).toEqual(["mistral", "apiKey"]);
+  expect((await accountsOf(rig)).accounts.map(({ kind, name, state }) => [kind, name, state])).toEqual([
+    ["claude", "away", "signedOut"], ["claude", "maple", "unknown"], ["claude", "old", "retired"],
+    ["claude", "unread", "unknown"], ["codex", "main", "unknown"],
+  ]);
+});
+
+it("shows an unknown login at its limit even when it has no meters", async () => {
+  const rig = await start({ north: {
+    claude: [row("maple", "maple@example.com", "Maple", "unknown")],
+    codex: [row("main", "sample@example.com", "Juniper", "unknown")],
+    cursor: [{ name: "main", signedIn: "unknown", retired: false, email: null, plan: null }],
+  } });
+  for (const account of ["maple", "codex", "cursor"]) {
+    rig.hub.store.saveUsageSeat(account, {
+      state: "out", why: "usage_limit", since: START, markedAt: START, backAt: null,
+      cycleReset: null, windowId: null, owner: "derived", by: "sample-reporter",
+    });
+  }
+
+  const { status, body } = await rig.get("usage");
+  const usage = expectContract<UsageView>("UsageView", status, body);
+  expect(usage.subscriptions.map(({ name, state, meters }) => [name, state, meters])).toEqual([
+    ["Anthropic · maple (north)", "limit", []], ["OpenAI · main (north)", "limit", []], ["Cursor · main (north)", "limit", []],
+  ]);
 });
 
 it("an offline node's logins leave the list, and the owner hears of it", async () => {
@@ -539,6 +589,26 @@ const rowsOf = async (rig: Awaited<ReturnType<typeof start>>) => {
     .map(({ name, state, meters }) => [name, state, meters.map(meter => [meter.what, meter.used])]);
 };
 
+it.each([
+  ["the reporting node when both logins are unknown", "unknown", true, "south"],
+  ["the first node when the reading has no node", "unknown", false, "north"],
+  ["the signed-in node even when the other node reported", "ok", true, "north"],
+] as const)("shows one Cursor Usage row for %s", async (_name, signedIn, namesNode, expectedNode) => {
+  const unknown: AccountRow = { name: "main", signedIn: "unknown", retired: false, email: null, plan: null };
+  const rig = await start({
+    north: { cursor: [signedIn === "ok" ? row("main", "editor@example.com", "Birch") : unknown] },
+    south: { cursor: [unknown] },
+  });
+  if (namesNode) {
+    await rig.reading("cursor", [{ id: "Cursor models (weekly)", used_percent: 60, resets_at: WEEK_RESET / 1_000 }], "south", "cli-screen");
+  } else {
+    await statusLine(rig, "cursor", { limits: cursorWindows(60, 8).limits.slice(0, 1) });
+  }
+  expect(await rowsOf(rig)).toEqual([
+    [`Cursor · main (${expectedNode})`, "standingBy", [["Cursor models (weekly)", 0.6]]],
+  ]);
+});
+
 it("Codex and Cursor logins have the numbers that came as a status line", async () => {
   const rig = await start({ north: {
     claude: [row("a1", "kite@example.com", "max")],
@@ -564,6 +634,17 @@ it("the numbers of the one Codex login on a node come under codex, and are not a
   const rig = await start({ north: { codex: [row("main", "thread@example.com", "plus")] } });
   await statusLine(rig, "codex", pair(42, 17));
   expect(await rowsOf(rig)).toEqual([["OpenAI · main (north)", "standingBy", [["5 hours", 0.42], ["Week", 0.17]]]]);
+});
+
+it("keeps the newest Codex meters after a session-only report under the older alias", async () => {
+  const rig = await start({ north: { codex: [row("main", "thread@example.com", "plus")] } });
+  await statusLine(rig, "codex", pair(20, 10));
+  now += 1_000;
+  await statusLine(rig, "main", pair(95, 10));
+  now += 1_000;
+  await statusLine(rig, "codex", {});
+
+  expect(await rowsOf(rig)).toEqual([["OpenAI · main (north)", "near", [["5 hours", 0.95], ["Week", 0.1]]]]);
 });
 
 // A node can run a plan's lanes on a token of it, without the login: the Manager's node does.
