@@ -9334,7 +9334,7 @@
                 "type": "null"
               }
             ],
-            "description": "UTC Unix seconds through which a retry is still allowed."
+            "description": "UTC Unix seconds through which an already mailed letter can still arrive."
           },
           "reason": {
             "anyOf": [

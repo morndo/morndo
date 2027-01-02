@@ -4775,7 +4775,7 @@ extension Cockpit {
     struct LetterDelivery: Codable, Hashable, Sendable {
         /// UTC Unix seconds from the mailbox receipt.
         @Present var accepted_at: UInt64?
-        /// UTC Unix seconds through which a retry is still allowed.
+        /// UTC Unix seconds through which an already mailed letter can still arrive.
         var deliverable_until: UInt64? = nil
         @Present var reason: String?
         var state: String

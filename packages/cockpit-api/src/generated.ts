@@ -6014,7 +6014,7 @@ export interface LetterDelivery {
    */
   accepted_at: number | null;
   /**
-   * UTC Unix seconds through which a retry is still allowed.
+   * UTC Unix seconds through which an already mailed letter can still arrive.
    */
   deliverable_until?: number | null;
   reason: string | null;
