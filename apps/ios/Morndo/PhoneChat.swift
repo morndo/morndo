@@ -20,6 +20,17 @@ final class PhoneChat {
     private(set) var focusRequest = 0
     private(set) var failure: String?
 
+    var followSend = false
+    var readyToFollowSend: Bool {
+        followSend && !writing && (chat.sentMessage == nil || arrivedSend != nil)
+    }
+
+    private func acceptedSend() {
+        bookmark = nil
+        atBottom = true
+        followSend = true
+    }
+
     var arrivedSend: Cockpit.MessageId? {
         guard let id = chat.sentMessage, chat.messages.contains(where: { $0.id == id }) else { return nil }
         return id
@@ -58,6 +69,21 @@ final class PhoneChat {
         }
         return chat.messages + [failed]
     }
+    @ObservationIgnored private var jumpCache: (reader: Cockpit.PersonId?, index: PhoneJumps)?
+
+    func jumps(for reader: Cockpit.PersonId?) -> PhoneJumps {
+        // The merged rows change on prepends, edits and receipts, even if
+        // the cursor and the last message ID both stay the same.
+        if let jumpCache, jumpCache.reader == reader { return jumpCache.index }
+        let index = withObservationTracking {
+            PhoneJumps(messages, me: reader)
+        } onChange: { [weak self] in
+            MainActor.assumeIsolated { self?.jumpCache = nil }
+        }
+        jumpCache = (reader, index)
+        return index
+    }
+
     var records: [String] { Self.records(in: view) }
 
     static func records(in view: Cockpit.ManagerView?) -> [String] {
@@ -139,6 +165,7 @@ final class PhoneChat {
 
     private func open() {
         searchID = nil
+        followSend = false
         openedTranscript = false
         bookmark = nil
         chat.open(page)
@@ -233,7 +260,7 @@ final class PhoneChat {
         let accepted = await chat.sendReporting(keepFailedDraft: true, source: source?.chatPlace.page)
         if accepted {
             saveDraft()
-            atBottom = true
+            acceptedSend()
         } else {
             flushDraft()
         }
@@ -256,6 +283,7 @@ final class PhoneChat {
             if usesDraft { flushDraft() }
             return false
         }
+        acceptedSend()
         await refresh(.thread)
         return true
     }

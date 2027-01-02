@@ -1,6 +1,5 @@
 import QuickLook
 import SwiftUI
-import Synchronization
 
 struct PhoneChatView<Header: View, Footer: View>: View {
     let conversation: PhoneChat
@@ -18,7 +17,7 @@ struct PhoneChatView<Header: View, Footer: View>: View {
     #if DEBUG
     var createdRow: ((Cockpit.MessageId) -> Void)?
     var measuredRows: (([Cockpit.MessageId: CGFloat]) -> Void)?
-    var visibleArea: ((CGRect) -> Void)?
+    var visibleArea: ((CGRect, CGFloat) -> Void)?
     #endif
     @State private var position = ScrollPosition()
     @State private var preview = PhoneChatPreview()
@@ -48,7 +47,7 @@ struct PhoneChatView<Header: View, Footer: View>: View {
     @AccessibilityFocusState private var focus: ID?
     @Environment(\.scenePhase) private var phase
 
-    private var jumps: PhoneJumps { PhoneJumps(conversation.messages, me: me) }
+    private var jumps: PhoneJumps { conversation.jumps(for: me) }
     private var active: Bool { selected && phase == .active && !conversation.awaitingRefresh }
 
     private var seenAnswer: AnswerEnd? {
@@ -132,7 +131,7 @@ struct PhoneChatView<Header: View, Footer: View>: View {
             } action: { _, layout in
                 viewport = layout.viewport
                 #if DEBUG
-                visibleArea?(layout.viewport)
+                visibleArea?(layout.viewport, layout.height)
                 #endif
                 scrollHeight = layout.height
                 updateBottom()
@@ -140,6 +139,7 @@ struct PhoneChatView<Header: View, Footer: View>: View {
             .onScrollPhaseChange { _, next in
                 if next == .tracking || next == .interacting {
                     stopSearch()
+                    conversation.followSend = false
                     // Changing stacks under a drag would disturb its starting point.
                     if let jump { measuredAround = jump }
                     userMoved = true
@@ -200,15 +200,10 @@ struct PhoneChatView<Header: View, Footer: View>: View {
                 if active { openConversation() }
             }
             .onChange(of: readKey) { if active { openConversation() } }
-            .onChange(of: conversation.arrivedSend) { _, id in
-                guard selected, !conversation.writing, let id else { return }
-                stopSearch()
-                jump = nil
-                if id == conversation.messages.last?.id {
-                    scrollToEnd()
-                } else {
-                    position.scrollTo(id: id, anchor: .bottom)
-                }
+            .onChange(of: selected && conversation.readyToFollowSend, initial: true) {
+                guard selected, conversation.readyToFollowSend else { return }
+                conversation.followSend = false
+                returnToEnd()
             }
             .onChange(of: topRequest) {
                 if selected {
@@ -288,8 +283,10 @@ struct PhoneChatView<Header: View, Footer: View>: View {
             return
         }
         guard active, conversation.openedTranscript, search == nil, height > 0, viewport.height > 0 else { return }
-        let bottom = viewport.maxY >= height - 2
         guard jump == nil else { return }
+        // A lazy stack can revise its estimate after a long jump. Compare
+        // both edges from the same scroll geometry sample.
+        let bottom = viewport.maxY >= scrollHeight - 2
         if bottom { seekingEnd = false }
         if seekingEnd && !bottom && conversation.atBottom { return }
         if conversation.atBottom != bottom { conversation.atBottom = bottom }
@@ -342,21 +339,14 @@ struct PhoneChatView<Header: View, Footer: View>: View {
         failedLookup = false
         pausedAt = nil
         search = request
-        // The shared model keeps its epoch private. Only a fresh latest
-        // page or a reset assigns thread. A replacement can reuse every ID.
-        let replaced = Mutex(false)
-        withObservationTracking {
-            _ = chat.thread
-        } onChange: {
-            replaced.withLock { $0 = true }
-        }
+        let epoch = chat.historyEpoch
         Task {
             defer { if search == request { search = nil } }
             for _ in 0..<10 {
                 guard search == request, let cursor = chat.nextCursor, visited.insert(cursor).inserted else { break }
                 await chat.loadEarlier()
                 guard search == request else { return }
-                guard !replaced.withLock({ $0 }) else {
+                guard chat.historyEpoch == epoch else {
                     stopSearch()
                     return
                 }
@@ -375,7 +365,10 @@ struct PhoneChatView<Header: View, Footer: View>: View {
                 }
             }
             pausedAt = conversation.messages.count
-            if chat.nextCursor == nil { conversation.openedTranscript = true }
+            if chat.nextCursor == nil {
+                pendingUnread = nil
+                conversation.openedTranscript = true
+            }
         }
     }
 
@@ -451,7 +444,7 @@ struct PhoneChatView<Header: View, Footer: View>: View {
         let latest = jumps
         let reply = latest.answer?.id
         let version = latest.mark
-        let newest = conversation.messages.last { $0.author.kind == .person }?.id
+        let newest = latest.newestPerson
         return ForEach(messages, id: \.id) { message in
             #if DEBUG
             let _ = createdRow?(message.id)

@@ -12,6 +12,8 @@ struct PhoneJumps: Equatable {
     typealias ID = Cockpit.MessageId
     let own: [ID]
     let answer: Cockpit.Message?
+    let newestPerson: ID?
+    let mark: String
 
     init(_ messages: [Cockpit.Message], me: Cockpit.PersonId?) {
         #if DEBUG
@@ -32,6 +34,8 @@ struct PhoneJumps: Equatable {
         }
         own = questions
         answer = reply
+        newestPerson = messages.last { $0.author.kind == .person }?.id
+        mark = Self.fingerprint(reply)
     }
 
     func previous(_ current: ID?) -> ID? {
@@ -40,7 +44,7 @@ struct PhoneJumps: Equatable {
     }
 
     // Only opaque fingerprints leave memory. The same row can grow after the app closes.
-    var mark: String {
+    private static func fingerprint(_ answer: Cockpit.Message?) -> String {
         guard let answer else { return "waiting" }
         #if DEBUG
         Self.work.withLock { $0.hashes += 1 }

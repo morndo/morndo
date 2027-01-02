@@ -91,6 +91,7 @@ fileprivate actor HistoryHub: Hub {
         var rendered = Set<Cockpit.MessageId>()
         var origins: [Cockpit.MessageId: CGFloat] = [:]
         var viewport = CGRect.zero
+        var total: CGFloat = 0
         var distance: CGFloat? { origins["target"].map { $0 - viewport.minY } }
     }
 
@@ -105,7 +106,10 @@ fileprivate actor HistoryHub: Hub {
         if let probe {
             view.createdRow = { probe.rendered.insert($0) }
             view.measuredRows = { probe.origins = $0 }
-            view.visibleArea = { probe.viewport = $0 }
+            view.visibleArea = { area, total in
+                probe.viewport = area
+                probe.total = total
+            }
         }
         window.rootViewController = UIHostingController(rootView: view.environment(\.scenePhase, .active).ignoresSafeArea())
         window.makeKeyAndVisible()
@@ -167,6 +171,8 @@ fileprivate actor HistoryHub: Hub {
         let after = PhoneJumps.work.withLock { $0 }
         #expect(after.scans == before.scans)
         #expect(after.hashes == before.hashes)
+        #expect(manager.jumps(for: "guest").own.isEmpty)
+        #expect(manager.jumps(for: "paper").own == ["target"])
     }
 
     @Test func sendingFromAnEarlierQuestionReturnsToNewestAfterFocusEnds() async throws {
@@ -185,6 +191,8 @@ fileprivate actor HistoryHub: Hub {
         try await settle()
         manager.inputFocused = false
         try await settle()
+        #expect(!manager.followSend)
+        #expect(abs(probe.total - probe.viewport.maxY) <= 2)
         #expect(manager.atBottom)
         let last = try #require(manager.messages.last)
         let y = try #require(probe.origins[last.id])
@@ -212,7 +220,9 @@ fileprivate actor HistoryHub: Hub {
             try await settle()
             #expect(manager.bookmark == "target")
         case .overlap:
+            let old = manager.jumps(for: "paper").mark
             await manager.chat.load()
+            #expect(manager.jumps(for: "paper").mark != old)
             await hub.resume()
             try await settle()
             #expect(manager.bookmark == "target")
