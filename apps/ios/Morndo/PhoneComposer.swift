@@ -52,13 +52,45 @@ struct PhonePrompts: View {
     let conversation: PhoneChat
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) { choices.fixedSize() }
-            VStack(alignment: .leading, spacing: 8) { choices }
+        if !conversation.inlineArrows {
+            PhonePromptRow(conversation: conversation, arrows: PhoneChatArrows())
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct PhonePromptRow: View {
+    let conversation: PhoneChat
+    let arrows: PhoneChatArrows
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { choices.fixedSize() }
+                scrollingChoices
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if arrows.visible {
+                PhoneArrowButtons(conversation: conversation, state: arrows)
+            }
+        }
         .padding(.horizontal, 16)
         .padding(.top, 6)
+    }
+
+    private var scrollingChoices: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) { choices.fixedSize() }.padding(.trailing, 14)
+        }
+        .scrollIndicators(.hidden)
+        .fixedSize(horizontal: false, vertical: true)
+        .contentShape(Rectangle())
+        .mask {
+            HStack(spacing: 0) {
+                Rectangle()
+                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 14)
+            }
+        }
     }
 
     @ViewBuilder private var choices: some View {
@@ -91,6 +123,8 @@ struct PhoneComposer: View {
         field
             .padding(.horizontal, 16)
             .padding(.bottom, focused.wrappedValue ? 8 : 0)
+            .onChange(of: focused.wrappedValue, initial: true) { conversation.inputFocused = focused.wrappedValue }
+            .onDisappear { conversation.inputFocused = false }
             .onChange(of: conversation.focusRequest) { focused.wrappedValue = true }
             .task(id: capture) {
                 if keyboardCapture {
@@ -167,5 +201,54 @@ struct PhoneComposer: View {
         .disabled(!active)
         .accessibilityLabel("Send to \(name)")
         .accessibilityIdentifier("\(identifier)-send")
+    }
+}
+
+struct PhoneChatArrows: Equatable {
+    enum Direction { case earlier, newest }
+    struct Request: Equatable {
+        let id = UUID()
+        let direction: Direction
+    }
+
+    var up = false
+    var earlier = false
+    var down = false
+    var loading = false
+    var visible: Bool { up || down || loading }
+}
+
+/// Shared by the suggestion row and the plain composer.
+struct PhoneArrowButtons: View {
+    let conversation: PhoneChat
+    let state: PhoneChatArrows
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if state.loading {
+                ProgressView().frame(width: 44, height: 44).accessibilityLabel("Reading earlier messages")
+            } else if state.up {
+                let label = state.earlier ? "Jump to your message before that" : "Jump to your last message"
+                control(label, icon: "arrow.up", direction: .earlier)
+            }
+            if state.down { control("Newest message", icon: "arrow.down", direction: .newest) }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+    }
+
+    private func control(_ title: String, icon: String, direction: PhoneChatArrows.Direction) -> some View {
+        Button {
+            conversation.navigationRequest = .init(direction: direction)
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 18, weight: .medium))
+                .frame(width: 44, height: 44)
+                .background(PhoneColor.field, in: Circle())
+                .overlay(Circle().strokeBorder(PhoneColor.rim))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
     }
 }

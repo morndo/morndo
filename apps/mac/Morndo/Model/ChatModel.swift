@@ -27,7 +27,7 @@ final class ChatModel {
     }
     private var kept: [Cockpit.Message] = []
     private var trimBoundaries: [Cockpit.MessageId: TrimBoundary] = [:]
-    private var historyEpoch = 0
+    private(set) var historyEpoch = 0
     private var nearBottom = true
     private var notesByGroup: [Cockpit.MessageId: Set<String>] = [:]
     private var openGroups = Set<Cockpit.MessageId>()
