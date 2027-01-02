@@ -185,12 +185,8 @@ private struct PhonePicture: View {
                 .onGeometryChange(for: Bool.self) { $0.size.width > 420 * ratio } action: { narrow = $0 }
                 .fullScreenCover(isPresented: $expanded) {
                     if let image = loader.image {
-                        PhonePictureViewer(image: image, alt: item.alt)
-                            .task {
-                                let width = Int(item.width)
-                                let height = Int(item.height)
-                                await loader.grow(width: width, height: height, pixels: PhoneZoom.pixels(width: width, height: height))
-                            }
+                        PhonePictureViewer(image: image, alt: item.alt, data: loader.data,
+                                           width: Int(item.width), height: Int(item.height))
                     }
                 }
                 if narrow && loader.image != nil {
@@ -218,11 +214,15 @@ private struct PhonePicture: View {
 private struct PhonePictureViewer: View {
     let image: CGImage
     let alt: String
+    let data: Data?
+    let width: Int
+    let height: Int
+    @State private var full = DecisionPictureLoad()
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            PhoneZoom(image: image, alt: alt) { dismiss() }
+            PhoneZoom(image: full.image ?? image, alt: alt) { dismiss() }
                 .ignoresSafeArea()
             Button { dismiss() } label: {
                 Image(systemName: "xmark").font(.headline).foregroundStyle(.white)
@@ -233,6 +233,12 @@ private struct PhonePictureViewer: View {
             .accessibilityIdentifier("close-picture")
         }
         .background(Color.black, ignoresSafeAreaEdges: .all)
+        .task {
+            guard let data else { return }
+            let pixels = PhoneZoom.pixels(width: width, height: height)
+            guard DecisionPictureLoad.needsDecode(previous: max(image.width, image.height), requested: pixels) else { return }
+            await full.decode(data, width: width, height: height, pixels: pixels)
+        }
         .statusBarHidden()
         .accessibilityAction(.escape) { dismiss() }
     }
