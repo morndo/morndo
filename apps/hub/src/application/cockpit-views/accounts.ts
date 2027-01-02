@@ -43,10 +43,10 @@ function usageKind(usage: AccountUsage, line: StatusLineUsage | undefined, login
   const lineKind = known ?? (named ? "cursor" : "claude");
   const kinds = new Set(usage.sources?.map(({ source }) => source === "status-line" ? lineKind : SOURCE_KINDS[source]));
   if (line) kinds.add(lineKind);
+  if (kinds.size === 0 && usage.seat?.state === "out") return known;
   // UsageService merges readings by name. A mixed account has no safe provider attribution for its meters or seat.
   if (kinds.size !== 1) return undefined;
   const [kind] = kinds;
-  if (kind === "cursor" && !usage.limits?.length) return undefined;
   return kind ?? undefined;
 }
 
@@ -127,9 +127,15 @@ export function accountViews(input: {
     }
   }
   const usageByKind = new Map<AccountKind, Map<string, AccountUsage>>();
+  const limitsWithoutMeters = new Map<string, AccountUsage>();
   for (const usage of input.usage) {
-    const kind = usageKind(usage, input.statusLineUsage(usage.account), kindsByName.get(usage.account));
+    const line = input.statusLineUsage(usage.account);
+    const kind = usageKind(usage, line, kindsByName.get(usage.account));
     if (!kind) continue;
+    if ((!line && !usage.sources?.length) || (kind === "cursor" && !usage.limits?.length)) {
+      if (usage.seat?.state === "out") limitsWithoutMeters.set(accountKey(kind, usage.account), usage);
+      continue;
+    }
     const byName = usageByKind.get(kind) ?? new Map<string, AccountUsage>();
     byName.set(usage.account, usage);
     usageByKind.set(kind, byName);
@@ -140,6 +146,7 @@ export function accountViews(input: {
   const usageByLogin = new Map<string, AccountUsage | undefined>();
   const keyCounts = new Map<string, number>();
   const accounts: AccountItem[] = [];
+  const usageOnly: AccountItem[] = [];
   const added = new Set<AccountKind>();
 
   // A name alone cannot identify unprofiled usage when the nodes report different emails for it.
@@ -161,12 +168,13 @@ export function accountViews(input: {
       const kind = keyRow?.kind ?? runtime;
       const provider = kind === "apiKey" ? keyRow?.provider : PROVIDERS[kind];
       if (!provider) continue;
-      if (runtime === "cursor" && row.name === "main" && row.signedIn === "unknown" && !row.email) continue;
       const email = row.email?.toLowerCase();
       const byName = usageByKind.get(kind);
-      const usage = reportNames(kind, row.name).map(name => byName?.get(name)).find(candidate =>
+      const names = reportNames(kind, row.name);
+      const matchesLogin = (candidate: AccountUsage | undefined) =>
         candidate && (candidate.profile?.email ? candidate.profile.email.toLowerCase() === email
-          : emailByUsageName.get(accountKey(kind, candidate.account)) !== null));
+          : emailByUsageName.get(accountKey(kind, candidate.account)) !== null);
+      const usage = names.map(name => byName?.get(name)).find(matchesLogin);
       const meters = usageMeters(usage);
       let id = targetKey({ node, runtime: kind, account: row.name });
       const hint = keyRow?.hint;
@@ -188,10 +196,17 @@ export function accountViews(input: {
           : atLimit(usage, meters) ? "limit" : "signedIn",
         meters, lanes: 0, sameAs: [],
       };
+      const limit = account.state === "unknown" && meters.length === 0 && !atLimit(usage, meters)
+        ? names.map(name => limitsWithoutMeters.get(accountKey(kind, name))).find(matchesLogin) : undefined;
+      usageByLogin.set(id, limit ?? usage);
+      // Accounts omits the Cursor placeholder. Its reported usage still has the login's normal label.
+      if (runtime === "cursor" && row.name === "main" && row.signedIn === "unknown" && !row.email) {
+        usageOnly.push(account);
+        continue;
+      }
       accounts.push(account);
-      usageByLogin.set(id, usage);
       added.add(kind);
-      for (const name of reportNames(kind, row.name)) {
+      for (const name of names) {
         const key = accountKey(node, name);
         logins.set(key, [...(logins.get(key) ?? []), account]);
       }
@@ -237,7 +252,25 @@ export function accountViews(input: {
     if (account.kind !== "claude" || nextByNode.has(account.node)) continue;
     nextByNode.set(account.node, nextLaneAccount(forLanes, account.node, input.now));
   }
-  const available = accounts.filter(account => account.state === "signedIn" || account.state === "limit");
+  const candidates = [...accounts, ...usageOnly].filter(account => account.state === "signedIn" || account.state === "limit"
+    || (account.state === "unknown" && (account.kind === "codex" || account.kind === "cursor" || account.kind === "claude")
+      && (account.meters.length > 0 || atLimit(usageByLogin.get(account.id), account.meters)))).sort(order);
+  // A shared reading needs at most one unknown login to show it. Prefer the node with a good read, then the current order.
+  const signedInReadings = new Set<string>();
+  const unknownByReading = new Map<string, { account: AccountItem; reportedByNode: boolean }>();
+  for (const account of candidates) {
+    const usage = usageByLogin.get(account.id);
+    if (!usage) continue;
+    if (account.state !== "unknown") {
+      signedInReadings.add(usage.account);
+      continue;
+    }
+    const reportedByNode = usage.sources?.some(source => source.asOf !== null && source.node === account.node) ?? false;
+    const previous = unknownByReading.get(usage.account);
+    if (!previous || (reportedByNode && !previous.reportedByNode)) unknownByReading.set(usage.account, { account, reportedByNode });
+  }
+  const unknownRows = new Set([...unknownByReading].filter(([name]) => !signedInReadings.has(name)).map(([, { account }]) => account));
+  const available = candidates.filter(account => account.state !== "unknown" || unknownRows.has(account));
   const keyLabels = new Map<string, number>();
   for (const account of available) {
     if (account.kind !== "apiKey") continue;
@@ -301,15 +334,17 @@ export function accountViews(input: {
       atLimit(usage, newest.meters));
     const nextNodes = [...new Set(group.filter(login => login.kind === "claude" && nextByNode.get(login.node) === login.name)
       .map(login => login.node))].sort();
+    const signedIn = group.filter(login => login.state !== "unknown");
     // The email, unless the row is named by it, the logins of a folded row, and the nodes whose new lanes go to it. One of these
     // stands alone; several are sentences.
     const facts = [
       ...(first.email && !name.includes(first.email) ? [first.email] : []),
-      ...(group.length > 1 ? [signedInNote(group)] : []),
+      ...(group.length > 1 && signedIn.length > 0 ? [signedInNote(signedIn)] : []),
       ...nextNodes.map(node => nextLaneNote(node, null)),
     ];
     item.note = facts.length > 1 ? facts.map(fact => `${fact}.`).join(" ") : facts[0] ?? null;
     subscriptions.push(item);
+    added.add(first.kind);
   }
   // Numbers of a login no node reports, such as one on a node of an older version.
   for (const kind of ["codex", "cursor"] as const) {

@@ -23,6 +23,9 @@ const POOL_LIST_MS = 20_000;
 const STATUS_RETRIES = 3;
 const STATUS_RETRY_MS = 300;
 const PATH_ENV = { PATH: process.env.PATH ?? "" };
+const CURSOR_SIGNED_IN = /^[ \t]*(?:✓[ \t]*)?Logged in (?:as[ \t]+([^\s@()]+@[^\s@()]+)|\(unable to fetch user details\)[ \t]*$)/im;
+const CURSOR_SIGNED_OUT = /^[ \t]*(?:✓[ \t]*)?Not logged in\b/im;
+const CURSOR_API_KEY = /api[ \t_-]*key/i;
 
 type AgeIdentity = Awaited<ReturnType<typeof generateX25519Identity>>;
 type Bins = { claude: string; cursor: string; codex?: string | null; vibe?: string | null };
@@ -493,10 +496,10 @@ export class SignInRunner {
     const argv = recipe.argv(this.#bins);
     const cmd = sessionCommand(this.#homes.home, argv[0]!, ["status"], recipe.extraEnv(this.#homes.home, null));
     try {
-      const { stdout } = await run(cmd[0]!, cmd.slice(1), { encoding: "utf8", timeout: ACCOUNT_CHECK_MS, env: PATH_ENV });
-      const m = /Logged in as\s+(\S+)/.exec(stdout);
-      if (!m) return null;
-      return { email: m[1]!, plan: null };
+      const { stdout, stderr } = await run(cmd[0]!, cmd.slice(1), { encoding: "utf8", timeout: ACCOUNT_CHECK_MS, env: PATH_ENV });
+      if (CURSOR_API_KEY.test(`${stdout}\n${stderr}`)) return null;
+      const email = CURSOR_SIGNED_IN.exec(stdout)?.[1];
+      return email ? { email, plan: null } : null;
     } catch { return null; }
   }
 
@@ -558,9 +561,9 @@ export class SignInRunner {
     const cmd = sessionCommand(this.#homes.home, argv[0]!, ["status"], recipe.extraEnv(this.#homes.home, null));
     for (let i = 0; i < STATUS_RETRIES; i++) {
       try {
-        const { stdout } = await run(cmd[0]!, cmd.slice(1), { encoding: "utf8", timeout: ACCOUNT_CHECK_MS, env: PATH_ENV });
-        if (/Logged in as/i.test(stdout)) return "ok";
-        if (/Not logged in/i.test(stdout)) return "missing";
+        const { stdout, stderr } = await run(cmd[0]!, cmd.slice(1), { encoding: "utf8", timeout: ACCOUNT_CHECK_MS, env: PATH_ENV });
+        if (CURSOR_SIGNED_IN.test(stdout) && !CURSOR_API_KEY.test(`${stdout}\n${stderr}`)) return "ok";
+        if (CURSOR_SIGNED_OUT.test(stdout)) return "missing";
       } catch {
         if (i < STATUS_RETRIES - 1) await sleep(STATUS_RETRY_MS);
       }

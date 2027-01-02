@@ -118,7 +118,10 @@ export function turnCheckTimeoutMs(env: NodeJS.ProcessEnv = process.env): number
   return Number.isInteger(ms) && ms >= 1 && ms <= TURN_CHECK_MAX_MS ? ms : TURN_CHECK_TIMEOUT_MS;
 }
 
-export function readAuth(bin: string, args: readonly string[], env: NodeJS.ProcessEnv, timeoutMs = TURN_CHECK_TIMEOUT_MS): Promise<AuthReading> {
+export function readAuth(
+  bin: string, args: readonly string[], env: NodeJS.ProcessEnv, timeoutMs = TURN_CHECK_TIMEOUT_MS,
+  runtime?: "claude" | "codex" | "cursor",
+): Promise<AuthReading> {
   const { command, argv } = binCommand(bin, args);
   const options: SpawnOptions = { env, stdio: ["ignore", "pipe", "pipe"], detached: true };
   return new Promise(resolve => {
@@ -153,13 +156,17 @@ export function readAuth(bin: string, args: readonly string[], env: NodeJS.Proce
       else {
         const stdout = Buffer.concat(out).toString("utf8");
         const stderr = Buffer.concat(err).toString("utf8");
-        const method = authMethod(stdout, stderr);
-        if (signedOutLine(`${stdout}\n${stderr}`)) finish({ signedIn: false, method });
+        const output = `${stdout}\n${stderr}`;
+        const method = runtime === "cursor" && CURSOR_API_KEY.test(output) ? "api_key" : authMethod(stdout, stderr);
+        if (signedOutLine(output)) finish({ signedIn: false, method });
         else finish({ signedIn: true, method });
       }
     });
   });
 }
+
+const CURSOR_SIGNED_IN = /^[ \t]*(?:✓[ \t]*)?Logged in (?:as[ \t]+[^\s@()]+@[^\s@()]+|\(unable to fetch user details\)[ \t]*\r?$)/i;
+const CURSOR_API_KEY = /api[ \t_-]*key/i;
 
 export function authMethod(stdout: string, stderr = ""): string | null {
   for (const text of [stdout, stderr]) {
@@ -171,8 +178,11 @@ export function authMethod(stdout: string, stderr = ""): string | null {
       if (typeof body.authMethod === "string" && body.authMethod !== "") return body.authMethod;
     } catch { /* a status line, not JSON */ }
   }
-  const line = `${stdout}\n${stderr}`.split("\n").map(row => row.trim()).find(row => row !== "" && !row.startsWith("WARNING:"));
-  return line ?? null;
+  const [first, second] = `${stdout}\n${stderr}`.split("\n").map(row => row.trimStart())
+    .filter(row => row.trim() !== "" && !row.startsWith("WARNING:"));
+  if (first && /^(?:✓[ \t]*)?Login successful!\s*$/i.test(first) && second && CURSOR_SIGNED_IN.test(second)) return second;
+  if (first && CURSOR_SIGNED_IN.test(first)) return first;
+  return first?.trimEnd() ?? null;
 }
 
 // claude.ai is the subscription. api_key and api_key_helper are keys (cli-reference, read 2026-10-10).
@@ -183,9 +193,8 @@ export function acceptsSubscription(runtime: "claude" | "codex" | "cursor", meth
   if (signedOutLine(method)) return false;
   if (runtime === "claude") return method === "claude.ai";
   if (runtime === "codex") return /chatgpt/i.test(method);
-  if (method === "api_key" || method === "api_key_helper" || /api[_ -]?key/i.test(method)) return false;
-  const line = method.replace(/^✓\s*/, "").trim();
-  return line === "cursor.com" || /^logged in as\b/i.test(line);
+  if (CURSOR_API_KEY.test(method)) return false;
+  return method.replace(/^✓\s*/, "").trim() === "cursor.com" || CURSOR_SIGNED_IN.test(method);
 }
 
 function signedOutLine(method: string | null): boolean {
@@ -197,8 +206,8 @@ export async function assertSubscription(
   bin: string, args: readonly string[], env: NodeJS.ProcessEnv, runtime: "claude" | "codex" | "cursor", timeoutMs = turnCheckTimeoutMs(),
 ): Promise<void> {
   const half = Math.max(1, Math.floor(timeoutMs / 2));
-  let reading = await readAuth(bin, args, env, half);
-  if (reading === "timeout") reading = await readAuth(bin, args, env, Math.max(1, timeoutMs - half));
+  let reading = await readAuth(bin, args, env, half, runtime);
+  if (reading === "timeout") reading = await readAuth(bin, args, env, Math.max(1, timeoutMs - half), runtime);
   if (reading === "unknown") throw new Error(`${bin} is not on PATH`);
   if (reading === "denied") throw new StatusRefused(`${bin} is denied`);
   if (reading === "timeout") throw new StatusRefused(`${bin} timed out`);
