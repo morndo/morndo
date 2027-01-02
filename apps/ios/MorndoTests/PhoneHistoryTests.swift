@@ -12,7 +12,7 @@ fileprivate actor HistoryHub: Hub {
     }
 
 
-    enum Mode { case pages, cycle, retry, send, reset, large }
+    enum Mode { case pages, cycle, retry, send, reset, overlap, exhausted, large }
     let mode: Mode
     private(set) var reads = 0
     private var gate: CheckedContinuation<Void, Never>?
@@ -26,7 +26,14 @@ fileprivate actor HistoryHub: Hub {
     }
 
     func act(_ data: Data, key: String) async throws -> Data {
-        throw HubFailure.unreachable("offline")
+        guard mode == .large else { throw HubFailure.unreachable("offline") }
+        let page = try await get("/threads/manager")
+        let thread = try JSONSerialization.jsonObject(with: page) as? [String: Any]
+        let messages = thread?["messages"] as? [[String: Any]]
+        guard let last = messages?.last else { throw HubFailure.unreachable("missing row") }
+        return try JSONSerialization.data(withJSONObject: [
+            "ok": true, "message": last, "events": [], "receipt": NSNull(), "laneId": NSNull()
+        ])
     }
 
     func get(_ path: String) async throws -> Data {
@@ -34,16 +41,16 @@ fileprivate actor HistoryHub: Hub {
         if earlier {
             reads += 1
             if mode == .retry && reads == 1 { throw HubFailure.unreachable("offline") }
-            if mode == .reset || mode == .send {
+            if mode == .reset || mode == .send || mode == .overlap {
                 await withCheckedContinuation { gate = $0 }
             }
         } else if mode == .reset && reads > 0 {
             replacement = true
         }
         let count = mode == .large ? 2000 : (replacement ? 2 : 1)
-        let question = earlier && (mode == .retry || mode == .send) || replacement || mode == .large
+        let question = earlier && (mode == .retry || mode == .send || mode == .overlap) || replacement || mode == .large
         let next: String
-        if mode == .large || replacement || question || reads > 14 {
+        if (mode == .exhausted && earlier) || mode == .large || replacement || question || reads > 14 {
             next = "null"
         } else {
             let cursor = mode == .cycle ? reads % 2 : reads
@@ -51,15 +58,16 @@ fileprivate actor HistoryHub: Hub {
         }
         let messages = (0..<count).map { index in
             let mine = question && index == (replacement ? 0 : count / 2)
+            let words = mode == .overlap && !earlier && reads > 0 ? "Updated sample" : "Sample"
             let sender = mine ? "person" : "agent"
             // The replacement shares the old last ID, so membership alone
             // cannot prove that the original search still owns the history.
-            let page = replacement ? 0 : reads
+            let page = replacement || (mode == .overlap && !earlier) ? 0 : reads
             let id = mine ? "target" : "sample-\(page)-\(replacement ? 0 : index)"
             return """
             {"id":"\(id)","at":"2026-03-04T\(earlier ? "09" : "10"):00:00Z",
              "actions":[],"addressee":null,"attachment":null,"decisionId":null,"model":null,"label":null,
-             "threadCard":null,"readBack":null,"page":null,"text":"Sample","notes":null,
+             "threadCard":null,"readBack":null,"page":null,"text":"\(words)","notes":null,
              "audience":{"kind":"owner"},"author":{"kind":"\(sender)","id":"paper","name":"Paper","shortName":"Paper",
              "avatar":null,"engine":null,"record":null,"role":null,"skill":null,"state":null,"text":null,"word":null}}
             """
@@ -79,15 +87,27 @@ fileprivate actor HistoryHub: Hub {
         return manager
     }
 
-    private func mount(_ manager: PhoneChat) throws -> UIWindow {
+    private final class Probe {
+        var rendered = Set<Cockpit.MessageId>()
+        var origins: [Cockpit.MessageId: CGFloat] = [:]
+        var viewport = CGRect.zero
+        var distance: CGFloat? { origins["target"].map { $0 - viewport.minY } }
+    }
+
+    private func mount(_ manager: PhoneChat, probe: Probe? = nil) throws -> UIWindow {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
-        let view = PhoneChatView(conversation: manager, zone: .gmt, me: "paper", office: "press", refresh: {}) {
+        var view = PhoneChatView(conversation: manager, zone: .gmt, me: "paper", office: "press", refresh: {}) {
             EmptyView()
         } footer: {
             EmptyView()
-        }.environment(\.scenePhase, .active)
-        window.rootViewController = UIHostingController(rootView: view)
+        }
+        if let probe {
+            view.createdRow = { probe.rendered.insert($0) }
+            view.measuredRows = { probe.origins = $0 }
+            view.visibleArea = { probe.viewport = $0 }
+        }
+        window.rootViewController = UIHostingController(rootView: view.environment(\.scenePhase, .active).ignoresSafeArea())
         window.makeKeyAndVisible()
         window.layoutIfNeeded()
         return window
@@ -115,18 +135,63 @@ fileprivate actor HistoryHub: Hub {
     @Test func openingAndOneJumpWithTwoThousandRows() async throws {
         let manager = await manager(HistoryHub(.large))
         #expect(manager.messages.count == 2000)
+        let probe = Probe()
         let start = ContinuousClock.now
-        let window = try mount(manager)
+        let window = try mount(manager, probe: probe)
         defer { window.isHidden = true }
         try await settle()
         let opened = ContinuousClock.now
-        manager.atBottom = false
-        manager.bookmark = "target"
+        print("CREATED opening=\(probe.rendered.count) viewport=\(probe.viewport)")
+        #expect(probe.rendered.count < 150)
+        #expect(probe.origins["target"] == nil)
+        manager.navigationRequest = .init(direction: .earlier)
         try await settle()
         print("TRANSCRIPT open=\(start.duration(to: opened)) jump=\(opened.duration(to: .now))")
+        #expect(manager.bookmark == "target")
+        print("CREATED cumulative=\(probe.rendered.count) viewport=\(probe.viewport) target=\(String(describing: probe.origins["target"]))")
+        #expect(probe.rendered.count < 300)
+        let distance = try #require(probe.distance)
+        #expect(abs(distance) <= 2)
     }
 
-    @Test(arguments: [HistoryHub.Mode.pages, .cycle, .retry, .send])
+    @Test func scrollingReusesTheReaderIndexAndAnswerMark() async throws {
+        let manager = await manager(HistoryHub(.large))
+        let window = try mount(manager)
+        defer { window.isHidden = true }
+        try await settle()
+        let before = PhoneJumps.work.withLock { $0 }
+        manager.navigationRequest = .init(direction: .earlier)
+        try await settle()
+        manager.navigationRequest = .init(direction: .newest)
+        try await settle()
+        let after = PhoneJumps.work.withLock { $0 }
+        #expect(after.scans == before.scans)
+        #expect(after.hashes == before.hashes)
+    }
+
+    @Test func sendingFromAnEarlierQuestionReturnsToNewestAfterFocusEnds() async throws {
+        let manager = await manager(HistoryHub(.large))
+        let probe = Probe()
+        let window = try mount(manager, probe: probe)
+        defer { window.isHidden = true }
+        try await settle()
+        manager.inputFocused = true
+        manager.navigationRequest = .init(direction: .earlier)
+        try await settle()
+        try #require(manager.bookmark == "target")
+        manager.draft = "Send the proof"
+        #expect(await manager.send())
+        #expect(manager.bookmark == nil)
+        try await settle()
+        manager.inputFocused = false
+        try await settle()
+        #expect(manager.atBottom)
+        let last = try #require(manager.messages.last)
+        let y = try #require(probe.origins[last.id])
+        #expect(probe.viewport.minY <= y && y < probe.viewport.maxY)
+    }
+
+    @Test(arguments: [HistoryHub.Mode.pages, .cycle, .retry, .send, .overlap, .exhausted])
     fileprivate func searchLifecycle(_ mode: HistoryHub.Mode) async throws {
         let hub = HistoryHub(mode)
         let file = PhoneDraftFile(origin: UUID().uuidString, root: .temporaryDirectory)
@@ -146,6 +211,15 @@ fileprivate actor HistoryHub: Hub {
             await manager.chat.load()
             try await settle()
             #expect(manager.bookmark == "target")
+        case .overlap:
+            await manager.chat.load()
+            await hub.resume()
+            try await settle()
+            #expect(manager.bookmark == "target")
+        case .exhausted:
+            #expect(manager.chat.nextCursor == nil)
+            let answer = PhoneJumps(manager.messages, me: "paper")
+            #expect(UserDefaults.standard.string(forKey: key) == answer.mark)
         case .send, .reset:
             if mode == .send {
                 manager.draft = "Send the proof"

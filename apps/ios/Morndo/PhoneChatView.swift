@@ -15,6 +15,11 @@ struct PhoneChatView<Header: View, Footer: View>: View {
     let refresh: () async -> Void
     @ViewBuilder let header: () -> Header
     @ViewBuilder let footer: () -> Footer
+    #if DEBUG
+    var createdRow: ((Cockpit.MessageId) -> Void)?
+    var measuredRows: (([Cockpit.MessageId: CGFloat]) -> Void)?
+    var visibleArea: ((CGRect) -> Void)?
+    #endif
     @State private var position = ScrollPosition()
     @State private var preview = PhoneChatPreview()
     @State private var showsRecords = true
@@ -113,6 +118,9 @@ struct PhoneChatView<Header: View, Footer: View>: View {
                 .coordinateSpace(name: "transcript")
                 .onPreferenceChange(RowOrigins.self) { values in
                     origins = values
+                    #if DEBUG
+                    measuredRows?(values)
+                    #endif
                 }
             }
             .scrollPosition($position)
@@ -123,6 +131,9 @@ struct PhoneChatView<Header: View, Footer: View>: View {
                 Layout(viewport: $0.visibleRect, height: $0.contentSize.height)
             } action: { _, layout in
                 viewport = layout.viewport
+                #if DEBUG
+                visibleArea?(layout.viewport)
+                #endif
                 scrollHeight = layout.height
                 updateBottom()
             }
@@ -442,6 +453,9 @@ struct PhoneChatView<Header: View, Footer: View>: View {
         let version = latest.mark
         let newest = conversation.messages.last { $0.author.kind == .person }?.id
         return ForEach(messages, id: \.id) { message in
+            #if DEBUG
+            let _ = createdRow?(message.id)
+            #endif
             let isAnswer = message.id == reply
             PhoneChatRow(conversation: conversation, message: message, newestOwn: newest, zone: zone,
                          preview: preview, source: source, refresh: refresh, focus: $focus)

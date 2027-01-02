@@ -1,13 +1,22 @@
 import CryptoKit
+#if DEBUG
+import Synchronization
+#endif
 import Foundation
 
 /// Order comes from the merged transcript, including rows with the same timestamp.
 struct PhoneJumps: Equatable {
+    #if DEBUG
+    static let work = Mutex((scans: 0, hashes: 0))
+    #endif
     typealias ID = Cockpit.MessageId
     let own: [ID]
     let answer: Cockpit.Message?
 
     init(_ messages: [Cockpit.Message], me: Cockpit.PersonId?) {
+        #if DEBUG
+        Self.work.withLock { $0.scans += 1 }
+        #endif
         var questions: [ID] = []
         var reply: Cockpit.Message?
         for row in messages where row.notes?.isEmpty != false && row.decisionId == nil {
@@ -33,6 +42,9 @@ struct PhoneJumps: Equatable {
     // Only opaque fingerprints leave memory. The same row can grow after the app closes.
     var mark: String {
         guard let answer else { return "waiting" }
+        #if DEBUG
+        Self.work.withLock { $0.hashes += 1 }
+        #endif
         let parts = [answer.id.rawValue, answer.text, answer.attachment?.name ?? ""]
         return Data(SHA256.hash(data: Data(parts.joined(separator: "\0").utf8))).base64EncodedString()
     }
