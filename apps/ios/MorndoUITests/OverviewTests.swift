@@ -23,6 +23,28 @@ import XCTest
         XCTAssertTrue(app.buttons["choose-answer"].waitForExistence(timeout: 10))
     }
 
+    func testPictureZoomAndClose() {
+        let app = start()
+        app.buttons["preview-d1"].tap()
+        let picture = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'picture-'")).firstMatch
+        for _ in 0..<4 where !picture.isHittable { app.swipeUp() }
+        XCTAssertTrue(picture.isHittable)
+        let alt = picture.label
+        picture.tap()
+        let close = app.buttons["close-picture"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        let image = app.images["full-picture"]
+        XCTAssertEqual(image.label, alt)
+        image.doubleTap()
+        image.pinch(withScale: 0.5, velocity: -1)
+        close.tap()
+        XCTAssertTrue(picture.waitForExistence(timeout: 5))
+        picture.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        app.swipeDown()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+    }
+
     func testTaskOpensDirectly() {
         let app = start()
         app.buttons["task-sample-owner-task--v1"].tap()
@@ -37,7 +59,7 @@ import XCTest
         let fold = app.buttons["fold-Projects"]
         XCTAssertTrue(fold.waitForExistence(timeout: 5))
         if fold.value as? String == "Collapsed" { fold.tap() }
-        let project = app.buttons["project-kite"]
+        let project = app.buttons["project-folding-kites"]
         XCTAssertTrue(project.waitForExistence(timeout: 5))
         let y = project.frame.minY
         project.tap()

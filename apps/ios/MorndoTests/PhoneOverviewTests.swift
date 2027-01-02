@@ -6,13 +6,13 @@ import Testing
 
 @MainActor struct PhoneOverviewTests {
     private let sample = """
-    {"sheet":{"at":"2026-12-30T00:00:00Z","lede":"**Literal**","extra":true,
+    {"version":1,"sheet":{"at":"2026-12-30T00:00:00Z","lede":"**Literal**","extra":true,
     "projects":[{"id":"kite","name":"Kite","topicId":null,"at":"2026-12-30T00:00:00Z",
     "health":{"state":"future","word":"Checking"},"line":"Folding","next":{"day":null,"word":"Soon"},
     "counts":{"live":2,"dated":1,"undated":0},"strip":[{"state":"future","share":0.2}],
-    "steps":["Fold"],"parts":[{"name":"Wing","line":"Paper","step":0,"word":"Ready","state":"new"}],
+    "steps":["Fold"],"parts":[{"name":"Wing","line":"Paper","step":1,"day":null,"word":"Ready","state":"new"}],
     "holds":[],"done":[],"numbers":[]}],"burns":[{"project":"kite","title":"Wind","detail":"Wait","at":"2026-12-30T00:00:00Z"}],
-    "shipped":[],"work":{"zone":"UTC","providers":[{"name":"Wren","days":[{"date":"2026-12-29","hours":[null,0,45]}]}]}}}
+    "shippedSince":"2026-12-29T18:00:00Z","shipped":[],"work":{"zone":"UTC","providers":[{"provider":"Wren","days":[{"date":"2026-12-29","hours":[null,0,45.5,100,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null]}]}]}}}
     """
 
     @Test func overviewAndReturnKeepThePath() {
@@ -73,15 +73,15 @@ import Testing
         let sheet = try #require(try PhoneOverviewSheet.decode(Data(sample.utf8)))
         #expect(sheet.lede == "**Literal**")
         let project = try #require(sheet.project(for: sheet.burns[0].project))
-        #expect(project.parts.first?.state == "new")
+        #expect(project.parts.first?.state == .unknown("new"))
         #expect(project.strip.first?.share == 0.2)
         #expect(project.counts.live == 2)
         #expect(project.holds.isEmpty)
-        #expect(sheet.shippedSince == nil)
-        let day = try #require(sheet.work?.providers.first?.days.first)
-        #expect(day.spoken.contains("00:00 not known"))
-        #expect(day.spoken.contains("01:00 0 minutes"))
-        #expect(day.spoken.contains("02:00 45 minutes"))
+        #expect(sheet.shippedSince.date != nil)
+        let day = try #require(sheet.work.providers.first?.days.first)
+        #expect(day.spoken(year: 2026).contains("00:00 not known"))
+        #expect(day.spoken(year: 2026).contains("01:00 0%"))
+        #expect(day.spoken(year: 2026).contains("02:00 45.5%"))
     }
 
     @Test func noSheetFailureRecoveryAndAge() throws {
@@ -112,7 +112,13 @@ import Testing
         await office.sceneChanged(.background)
         await office.sceneChanged(.active)
         #expect(await hub.reads == 3)
-        hub.send(.unreadable)
+        let data = Data(#"{"type":"overview.changed","seq":4,"at":"2026-12-30T00:00:00Z"}"#.utf8)
+        let frame = try JSONDecoder().decode(Cockpit.FeedFrame.self, from: data)
+        guard case .event(let event) = frame, case .overviewChanged = event.body else {
+            Issue.record("Expected an overview change")
+            return
+        }
+        hub.send(.frame(frame))
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(3)
         while await hub.reads < 4, clock.now < deadline {
@@ -131,6 +137,10 @@ import Testing
         await hub.serve(Data(sample.utf8))
         await office.refresh()
         #expect(office.sheetRead.sheet?.projects.count == 1)
+        await hub.serve(Data())
+        await office.refresh()
+        #expect(!office.sheetRead.saved)
+        #expect(office.sheetRead.sheet?.projects.count == 1)
         await hub.serve(nil)
         await office.refresh()
         #expect(office.sheetRead.saved)
@@ -148,10 +158,33 @@ import Testing
         #expect(sheet.projects.first?.parts.first?.day == nil)
         #expect(sheet.projects.first?.steps == ["Fold"])
         #expect(sheet.projects.first?.numbers.isEmpty == true)
-        let day = PhoneOverviewSheet.Day(date: "2026-12-29", hours: nil)
-        #expect(day.minutes(0) == nil)
-        #expect(day.spoken == "2026-12-29, not known")
-        #expect(PhoneWeek.summary([nil]).contains("not known"))
+        let day = Cockpit.OverviewWorkDay(date: "2026-12-29", hours: nil)
+        #expect(day.percent(0) == nil)
+        #expect(day.spoken(year: 2026) == "29 Dec, not known")
+        #expect(PhoneWeek.summary([nil]) == nil)
+    }
+
+    @Test func officeDatesAndTallPicture() throws {
+        let zone = try #require(TimeZone(identifier: "UTC"))
+        let now = try #require(Cockpit.Timestamp("2027-01-02T18:01:00Z").date)
+        #expect(PhoneDates.stamp("2027-01-01T07:15:00Z", now: now, zone: zone) == "yesterday 07:15")
+        #expect(PhoneDates.day("2027-01-02", year: 2027) == "2 Jan")
+        #expect(PhoneDates.day("2026-12-31", year: 2027) == "31 Dec 2026")
+        #expect(PhoneZoom.initialScale(CGSize(width: 900, height: 2394), in: CGSize(width: 390, height: 844)) == 390.0 / 900)
+        #expect(PhoneZoom.pixels(width: 900, height: 2394) == 2394)
+        #expect(PhoneZoom.pixels(width: 4000, height: 4000) <= 3072)
+    }
+
+    @Test func everyAccountFullestFirst() {
+        func account(_ name: String, _ reading: Double?) -> Cockpit.UsageAccount {
+            let meters: [Cockpit.Meter] = reading.map {
+                [.init(cap: nil, count: nil, note: nil, resetsAt: nil, spend: nil, used: $0, what: "Day")]
+            } ?? []
+            return .init(failsOverTo: nil, lanes: 1, meters: meters, name: name, note: nil, state: .ok)
+        }
+        let rows = [account("Wren", nil), account("Owl", 0), account("Finch", 0.9)]
+        #expect(PhoneUsage.ordered(rows).map(\.name) == ["Finch", "Owl", "Wren"])
+        #expect(PhoneUsage.reading(rows[0]) == "No reading yet")
     }
 
     @Test func weekThresholdCountsEachAccountOnce() {
@@ -162,7 +195,7 @@ import Testing
         #expect(PhoneWeek.used([meter("Day", 1)]) == nil)
         #expect(PhoneWeek.used([meter("Week", 0.79)]) == 0.79)
         #expect(PhoneWeek.used([meter("Week", 0.8), meter("Week", 0.7)]) == 0.8)
-        #expect(PhoneWeek.summary([nil, 0.79, 0.8, 1]) == "2 of 3 accounts at 80% or more this week · 1 unknown")
+        #expect(PhoneWeek.summary([nil, 0.79, 0.8, 1]) == "2 of 4 accounts are nearly empty this week")
     }
 }
 
