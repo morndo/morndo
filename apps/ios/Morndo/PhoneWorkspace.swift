@@ -4,10 +4,12 @@ import SwiftUI
 final class PhoneWorkspace {
     @ObservationIgnored var announce: (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
     let hub: any Hub
+    let foldScope: String
     let brief: BriefModel
     let sidebar: SidebarModel
     let manager: PhoneManager
     let usage: UsageModel
+    private(set) var sheetRead = PhoneSheetRead()
     private var draftFile: PhoneDraftFile?
     @ObservationIgnored private var agents: [Cockpit.LaneId: PhoneAgent] = [:]
     private(set) var currentAgent: PhoneAgent?
@@ -176,8 +178,9 @@ final class PhoneWorkspace {
         return rows
     }
 
-    init(hub: any Hub, draftFile: PhoneDraftFile? = nil) {
+    init(hub: any Hub, origin: String = "", draftFile: PhoneDraftFile? = nil) {
         self.hub = hub
+        foldScope = origin
         self.draftFile = draftFile
         brief = BriefModel(hub: hub)
         sidebar = SidebarModel(hub: hub)
@@ -245,7 +248,7 @@ final class PhoneWorkspace {
             } else {
                 currentAgent?.requestRefresh()
             }
-            await refresh(views)
+            await refresh(views.union(.brief))
         case .unreadable:
             await refresh()
         case .state(let state):
@@ -312,6 +315,7 @@ final class PhoneWorkspace {
                 if !batch.intersection([.sidebar, .manager, .thread]).isEmpty {
                     group.addTask { await self.refreshManager(batch) }
                 }
+                if batch.contains(.brief) { group.addTask { await self.readSheet() } }
                 if batch.contains(.usage) { group.addTask { await self.usage.load() } }
                 if batch.contains(.workspace) { group.addTask { await self.readOffice() } }
                 if !batch.intersection([.brief, .decision]).isEmpty {
@@ -319,6 +323,16 @@ final class PhoneWorkspace {
                 }
             }
         } while !pending.isEmpty && !needsForegroundRead
+    }
+
+    private func readSheet() async {
+        guard let source = hub as? any PhoneSheetSource else { return }
+        do {
+            let data = try await source.get("/overview")
+            sheetRead.sheet = try PhoneOverviewSheet.decode(data)
+        } catch {
+            sheetRead.failed()
+        }
     }
 
     private func refreshManager(_ batch: FeedRouter.Views) async {

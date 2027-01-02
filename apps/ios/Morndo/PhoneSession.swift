@@ -158,7 +158,7 @@ final class PhoneSession {
             }
         ))
         let file = captureScreen == nil ? prepareDraft(for: origin) : nil
-        let workspace = PhoneWorkspace(hub: hub, draftFile: file)
+        let workspace = PhoneWorkspace(hub: hub, origin: origin.value, draftFile: file)
         let duration = Self.greetingDuration(presentSignIn: needsSignIn)
         showGreeting = duration > .zero
         self.workspace = workspace

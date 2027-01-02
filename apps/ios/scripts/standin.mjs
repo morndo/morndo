@@ -381,16 +381,16 @@ const mode = modeIndex < 0 ? undefined : process.argv[modeIndex + 1];
 
 function overview() {
   if (mode === "none") return null;
-  // The design brief runs on a fixed clock. Age its sheet relative to that same edition.
-  const time = new Date(mode === "old" ? Date.parse(at) - 48 * 3600000 : Date.now() - 3600000).toISOString();
+  // The interactive office and the design edition have separate fixture clocks.
+  const time = mode === "old" ? "2026-10-12T08:30:00Z" : new Date(Date.now() - 3600000).toISOString();
   const day = time.slice(0, 10);
   const names = ["Kite Works", "Copper Meadow", "Willow Press"];
   const longest = {
-    40: "Waiting for a fresh roll of flying paper",
-    80: "Willow Press and the paper workshop for the first flight on the western hillside",
+    40: "Waiting for a fresh roll of flying\u00a0paper",
+    80: "Willow Press and the paper workshop for the first flight on the western\u00a0hillside",
     240: "The first paper wings are ready for a flight. The paper came from the old print shop by the hill. "
       + "The first pair folded cleanly. The team is testing the next pattern in the wind today. "
-      + "The last roll has paper left for two more test flights.",
+      + "The last roll has paper left for two more test\u00a0flights.",
   };
   const fill = (text, size) => mode === "long" ? longest[size] : text.trim();
   const projects = Array.from({ length: mode === "twenty" ? 20 : 3 }, (_, i) => ({

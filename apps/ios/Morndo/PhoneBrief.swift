@@ -60,7 +60,7 @@ struct PhoneBriefMasthead {
     }
 }
 
-/// The Brief tab: one question as a cover, the list, or the done page.
+/// The overview is the entrance to the existing question path.
 struct PhoneBrief: View {
     let workspace: PhoneWorkspace
     let session: PhoneSession
@@ -84,6 +84,9 @@ struct PhoneBrief: View {
             }
         }
         .background(PhoneColor.background.ignoresSafeArea())
+        .onChange(of: workspace.questions.page) {
+            if workspace.questions.page == .list { tabs.inBrief = true }
+        }
         .onChange(of: workspace.brief.view?.at, initial: true) { _, at in
             guard at != nil, !capturePositioned else { return }
             capturePositioned = true
@@ -92,6 +95,14 @@ struct PhoneBrief: View {
     }
 
     @ViewBuilder private func page(_ brief: Cockpit.BriefView) -> some View {
+        if tabs.inBrief || (session.captureScreen ?? 60) < 60 {
+            path(brief)
+        } else {
+            PhoneOverview(workspace: workspace, brief: brief, tabs: $tabs)
+        }
+    }
+
+    @ViewBuilder private func path(_ brief: Cockpit.BriefView) -> some View {
         switch workspace.questions.page {
         case .question(let id):
             PhoneCover(workspace: workspace, brief: brief, id: id, tabs: $tabs,
@@ -310,7 +321,7 @@ private struct PhoneCover: View {
 }
 
 /// The seaport head of the list and the done page.
-private struct PhoneDayHead: View {
+struct PhoneDayHead: View {
     let workspace: PhoneWorkspace
     let brief: Cockpit.BriefView
     let title: AnyView
@@ -368,7 +379,7 @@ private struct PhoneDayHead: View {
 }
 
 /// The italic sun word of a large title, scaled with the title.
-private struct PhoneSunTitle: View {
+struct PhoneSunTitle: View {
     let plain: String
     let sun: String
     @ScaledMetric(relativeTo: .largeTitle) private var size: CGFloat = 45.5
@@ -379,12 +390,12 @@ private struct PhoneSunTitle: View {
     }
 }
 
-@MainActor private func phoneSection(_ title: String) -> some View {
+@MainActor func phoneSection(_ title: String) -> some View {
     Text(title).phoneSerif(26.5, italic: true).foregroundStyle(PhoneColor.white)
         .phoneWrap().accessibilityAddTraits(.isHeader)
 }
 
-@MainActor private var phoneRule: some View {
+@MainActor var phoneRule: some View {
     Rectangle().fill(PhoneColor.line2).frame(height: 1).accessibilityHidden(true)
 }
 

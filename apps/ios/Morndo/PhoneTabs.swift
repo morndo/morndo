@@ -30,6 +30,8 @@ struct PhoneTabs {
         path.append(.agent(row.lane.id))
     }
 
+    var inBrief = false
+    var projectID: String?
     var selected: Tab = .brief
     var path: [Route] = []
     private var returnToAgent: Route?
@@ -40,14 +42,23 @@ struct PhoneTabs {
         }
         path.removeAll()
         select(.brief)
+        inBrief = true
+        projectID = nil
     }
 
     private(set) var topRequest = 0
     var barVisible: Bool { path.isEmpty }
     var showsManager: Bool { selected == .manager && path.isEmpty }
 
-    mutating func select(_ tab: Tab) {
-        if selected == tab { topRequest += 1 }
+    mutating func select(_ tab: Tab, readingList: Bool = false) {
+        if selected == tab {
+            if tab == .brief && !readingList && (inBrief || projectID != nil) {
+                inBrief = false
+                projectID = nil
+            } else {
+                topRequest += 1
+            }
+        }
         selected = tab
         if tab == .agents, let returnToAgent {
             path = [returnToAgent]
@@ -192,7 +203,7 @@ struct PhoneHome: View {
     private func button(_ tab: PhoneTabs.Tab) -> some View {
         let selected = tabs.selected == tab
         return Button {
-            tabs.select(tab)
+            tabs.select(tab, readingList: workspace.questions.page == .list)
         } label: {
             VStack(spacing: 4) {
                 IconView(name: tab.icon, size: 24)
