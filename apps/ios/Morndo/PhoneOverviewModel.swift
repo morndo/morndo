@@ -5,29 +5,11 @@ protocol PhoneSheetSource: Hub {}
 extension SignedInHub: PhoneSheetSource {}
 extension CoreHub: PhoneSheetSource {}
 
-extension PhoneOverviewSheet {
-    func project(for id: String) -> Project? { projects.first { $0.id == id } }
-}
-
-extension PhoneOverviewSheet.Day {
-    func minutes(_ hour: Int) -> Int? {
-        guard let hours, hours.indices.contains(hour) else { return nil }
-        return hours[hour]
-    }
-
-    var spoken: String {
-        guard hours?.contains(where: { $0 != nil }) == true else { return "\(date), not known" }
-        let words = (0..<24).map { hour in
-            let value = minutes(hour).map { "\($0) minutes" } ?? "not known"
-            return String(format: "%02d:00 ", hour) + value
-        }
-        return "\(date), " + words.joined(separator: ", ")
-    }
-}
-
 struct PhoneSheetRead {
     var sheet: PhoneOverviewSheet? { didSet { saved = false } }
     private(set) var saved = false
+
+    mutating func unchanged() { saved = false }
 
     mutating func failed() { saved = sheet != nil }
 
@@ -72,13 +54,10 @@ enum PhoneWeek {
             .map(\.used).max()
     }
 
-    static func summary(_ readings: [Double?]) -> String {
-        let known = readings.compactMap { $0 }
-        let missing = readings.count - known.count
-        guard !known.isEmpty else { return "Weekly usage not known" }
-        let high = known.filter { $0 >= 0.8 }.count
-        let noun = known.count == 1 ? "account" : "accounts"
-        let line = "\(high) of \(known.count) \(noun) at 80% or more this week"
-        return missing == 0 ? line : "\(line) · \(missing) unknown"
+    static func summary(_ readings: [Double?]) -> String? {
+        guard readings.contains(where: { $0 != nil }) else { return nil }
+        let high = readings.compactMap { $0 }.filter { $0 >= 0.8 }.count
+        let noun = readings.count == 1 ? "account" : "accounts"
+        return "\(high) of \(readings.count) \(noun) \(high == 1 ? "is" : "are") nearly empty this week"
     }
 }

@@ -382,7 +382,7 @@ const mode = modeIndex < 0 ? undefined : process.argv[modeIndex + 1];
 
 function overview() {
   if (mode === "none") return { sheet: null };
-  const time = new Date(Date.now() - (mode === "old" ? 27 : 1) * 3600000).toISOString();
+  const time = new Date(Date.parse(at) - (mode === "old" ? 27 : 1) * 3600000).toISOString();
   const result = sampleOverview(time);
   const sheet = result.sheet;
   if (!mode) return result;
@@ -418,6 +418,8 @@ if (!plain && !process.argv.includes("--closed") && mode !== "404") {
   const page = overview();
   fixture.overview = () => page;
   if (mode === "usage") {
+    page.sheet.work.providers = [];
+    page.sheet.shipped = [];
     fixture.projectUsage = view => ({
       ...view, missing: [], keys: [],
       subscriptions: ["Wren", "Owl", "Finch", "Heron", "Robin", "Lark", "Swan", "Tern"].map((name, i) => ({
@@ -440,7 +442,7 @@ if (!plain && !process.argv.includes("--closed") && mode !== "404") {
     };
   }
 }
-const clock = design ? () => "2026-12-30T09:41:00+01:00" : plain ? () => at : undefined;
+const clock = mode ? () => at : design ? () => "2026-12-30T09:41:00+01:00" : plain ? () => at : undefined;
 const { port, close } = await start("gtm", requestedPort, clock, undefined, { ...fixture, projectManager, seedManager });
 process.stdout.write(`http://127.0.0.1:${port}\n`);
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {

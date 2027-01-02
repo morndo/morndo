@@ -108,7 +108,7 @@ struct PhonePath: Equatable {
 
     /// The brief's own painting for the first question, the next ones after it.
     /// A brief without artwork starts on the seaport.
-    func painting(_ id: Cockpit.DecisionId, briefIndex: Int) -> Int {
+    @MainActor func painting(_ id: Cockpit.DecisionId, briefIndex: Int) -> Int {
         let first = briefIndex > 0 ? briefIndex : PhonePainting.seaport
         return (first - 1 + (slots[id] ?? 0)) % PhonePainting.count + 1
     }

@@ -329,7 +329,13 @@ final class PhoneWorkspace {
         guard let source = hub as? any PhoneSheetSource else { return }
         do {
             let data = try await source.get("/overview")
+            guard !data.isEmpty else {
+                sheetRead.unchanged()
+                return
+            }
             sheetRead.sheet = try PhoneOverviewSheet.decode(data)
+        } catch HubFailure.http(status: 304, problem: _) {
+            sheetRead.unchanged()
         } catch {
             sheetRead.failed()
         }

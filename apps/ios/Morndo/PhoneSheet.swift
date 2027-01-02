@@ -1,87 +1,50 @@
 import Foundation
 
-/// Local wire types until the overview is included in CockpitAPI.
-struct PhoneOverviewSheet: Decodable, Sendable {
-    typealias Time = Cockpit.Timestamp
-    let at: Time
-    let lede: String?
-    let projects: [Project]
-    let burns: [Burn]
-    let shippedSince: Time?
-    let shipped: [Shipment]
-    let work: Work?
+typealias PhoneOverviewSheet = Cockpit.OverviewSheet
 
-    struct Project: Decodable, Sendable, Identifiable {
-        let id, name: String
-        let topicId: String?
-        let at: Time
-        let health: Health
-        let line: String
-        let next: Next
-        let counts: Counts
-        let strip: [Segment]
-        let steps: [String]
-        let parts: [Part]
-        let holds: [Hold]
-        let done: [Done]
-        let numbers: [Number]
+extension Cockpit.OverviewSheet {
+    static func decode(_ data: Data) throws -> Self? {
+        try JSONDecoder().decode(Cockpit.OverviewView.self, from: data).sheet
     }
 
-    struct Health: Decodable, Sendable { let state, word: String }
-    struct Next: Decodable, Sendable {
-        let day: String?
-        let word: String
+    func project(for id: String) -> Cockpit.OverviewProject? {
+        projects.first { $0.id == id }
     }
-    struct Counts: Decodable, Sendable { let live, dated, undated: Int }
-    struct Segment: Decodable, Sendable {
-        let state: String
-        let share: Double
-    }
-    struct Part: Decodable, Sendable {
-        let name, line: String
-        let step: Int
-        let day: String?
-        let word, state: String
-    }
-    struct Hold: Decodable, Sendable { let who, what: String }
-    struct Done: Decodable, Sendable {
-        let what, line: String
-        let at: Time
-    }
-    struct Number: Decodable, Sendable { let label, value, sub: String }
-    struct Burn: Decodable, Sendable {
-        let project, title, detail: String
-        let at: Time
-    }
-    struct Shipment: Decodable, Sendable {
-        let project, text: String
-        let at: Time
-    }
-    struct Work: Decodable, Sendable {
-        let zone: String
-        let providers: [Provider]
-    }
-    struct Provider: Decodable, Sendable {
-        let name: String
-        let days: [Day]
-    }
-    struct Day: Decodable, Sendable {
-        let date: String
-        let hours: [Int?]?
+}
+
+extension Cockpit.OverviewWorkDay {
+    func percent(_ hour: Int) -> Double? {
+        guard let hours, hours.indices.contains(hour) else { return nil }
+        return hours[hour]
     }
 
-    private struct Response: Decodable {
-        let sheet: PhoneOverviewSheet?
-
-        enum CodingKeys: CodingKey { case sheet }
-
-        init(from decoder: Decoder) throws {
-            let fields = try decoder.container(keyedBy: CodingKeys.self)
-            sheet = try fields.decode(PhoneOverviewSheet?.self, forKey: .sheet)
+    func spoken(year: Int) -> String {
+        let label = PhoneDates.day(date, year: year)
+        guard hours?.contains(where: { $0 != nil }) == true else { return "\(label), not known" }
+        let words = (0..<24).map { hour in
+            let value = percent(hour).map { "\($0.formatted())%" } ?? "not known"
+            return String(format: "%02d:00 ", hour) + value
         }
+        return "\(label), " + words.joined(separator: ", ")
+    }
+}
+
+enum PhoneDates {
+    static func day(_ date: String, year: Int) -> String {
+        guard let label = Clock.dayMonthYear(Cockpit.Timestamp(date + "T12:00:00Z"), zone: .gmt) else { return "" }
+        return label.hasSuffix(" \(year)") ? String(label.dropLast(5)) : label
     }
 
-    static func decode(_ data: Data) throws -> PhoneOverviewSheet? {
-        try JSONDecoder().decode(Response.self, from: data).sheet
+    static func stamp(_ at: Cockpit.Timestamp, now: Date, zone: TimeZone) -> String {
+        guard let date = at.date, let time = Clock.hourMinute(at, zone: zone) else { return "" }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let today = calendar.startOfDay(for: now)
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: today).day
+        if days == 0 { return "today \(time)" }
+        if days == 1 { return "yesterday \(time)" }
+        guard let label = Clock.dayMonthYear(at, zone: zone) else { return time }
+        let year = calendar.component(.year, from: now)
+        return (label.hasSuffix(" \(year)") ? String(label.dropLast(5)) : label) + " " + time
     }
 }

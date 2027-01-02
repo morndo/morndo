@@ -81,7 +81,9 @@ import Testing
         let day = try #require(sheet.work.providers.first?.days.first)
         #expect(day.spoken(year: 2026).contains("00:00 not known"))
         #expect(day.spoken(year: 2026).contains("01:00 0%"))
-        #expect(day.spoken(year: 2026).contains("02:00 45.5%"))
+        #expect(day.percent(2) == 45.5)
+        #expect(day.spoken(year: 2026).contains("02:00 \(45.5.formatted())%"))
+        #expect(day.spoken(year: 2026).contains("03:00 100%"))
     }
 
     @Test func noSheetFailureRecoveryAndAge() throws {
@@ -137,6 +139,9 @@ import Testing
         await hub.serve(Data(sample.utf8))
         await office.refresh()
         #expect(office.sheetRead.sheet?.projects.count == 1)
+        await hub.serve(nil)
+        await office.refresh()
+        #expect(office.sheetRead.saved)
         await hub.serve(Data())
         await office.refresh()
         #expect(!office.sheetRead.saved)

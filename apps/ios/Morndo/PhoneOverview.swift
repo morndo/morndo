@@ -7,8 +7,12 @@ struct PhoneOverview: View {
     @State private var position = ScrollPosition()
     @State private var moreBurns = false
 
+    #if DEBUG
+    @State private var projectOffset: CGFloat = 0
+    #endif
+
     private var sheet: PhoneOverviewSheet? { workspace.sheetRead.sheet }
-    private var project: PhoneOverviewSheet.Project? { tabs.projectID.flatMap { sheet?.project(for: $0) } }
+    private var project: Cockpit.OverviewProject? { tabs.projectID.flatMap { sheet?.project(for: $0) } }
 
     var body: some View {
         ZStack {
@@ -22,12 +26,13 @@ struct PhoneOverview: View {
                             introduction(now)
                             if let sheet { burns(sheet) }
                             questions(queue)
-                            folds(queue.quiet)
+                            folds(queue.quiet, now: now)
                         }
                         .padding(.horizontal, 22)
                         .padding(.bottom, 24)
                     }
                 }
+                .coordinateSpace(name: "brief-content")
             }
             .scrollPosition($position)
             .clipped()
@@ -40,7 +45,7 @@ struct PhoneOverview: View {
             .allowsHitTesting(project == nil)
 
             if let project {
-                PhoneProjectPage(project: project, zone: workspace.officeZone) {
+                PhoneProjectPage(project: project, zone: workspace.officeZone, now: workspace.hub.hubNow ?? .now) {
                     tabs.projectID = nil
                 }
                 .refreshable { await workspace.refresh() }
@@ -49,10 +54,15 @@ struct PhoneOverview: View {
         #if DEBUG
         .task(id: sheet?.at) {
             let args = ProcessInfo.processInfo.arguments
+            if args.contains("--overview-question"), sheet != nil, tabs.path.isEmpty,
+               let row = workspace.decisionRows.first(where: { $0.id.rawValue == "d1" }) {
+                workspace.questions.show(row.id)
+                tabs.path.append(.decision(row.id))
+            }
             if args.contains("--overview-project") { tabs.projectID = sheet?.projects.first?.id }
             if args.contains("--overview-projects") {
                 try? await Task.sleep(for: .milliseconds(500))
-                position.scrollTo(id: sheet?.projects.first?.id ?? "", anchor: .top)
+                position.scrollTo(y: projectOffset)
             }
             if args.contains("--overview-bottom") {
                 try? await Task.sleep(for: .milliseconds(500))
@@ -79,14 +89,12 @@ struct PhoneOverview: View {
         let sentence = [sheet?.lede, written, brief.lede].compactMap { $0 }
             .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
         if !sentence.isEmpty {
-            Text(verbatim: sentence).phoneSerif(21, relativeTo: .body).phoneWrap()
+            Text(verbatim: together(sentence)).phoneSerif(21, relativeTo: .body).phoneWrap()
                 .foregroundStyle(PhoneColor.secondary).padding(.top, 10)
         }
         if let sheet, read.saved || read.old(now) {
-            let time = Clock.dayMonthYear(sheet.at, zone: workspace.officeZone) ?? sheet.at.rawValue
-            let hour = Clock.hourMinute(sheet.at, zone: workspace.officeZone) ?? ""
-            let age = read.old(now) ? " · Over 24 hours old" : ""
-            Text("Last update from \(time) \(hour)\(age)").phoneSans(15).phoneWrap().padding(.top, 8)
+            let when = PhoneDates.stamp(sheet.at, now: now, zone: workspace.officeZone)
+            Text("From \(when)").phoneSans(15).phoneWrap().padding(.top, 8)
         }
     }
 
@@ -97,7 +105,8 @@ struct PhoneOverview: View {
                 Spacer(minLength: 0)
                 Text("\(queue.decisions.count)").phoneSans(15).foregroundStyle(PhoneColor.secondary)
             }
-            .padding(.top, 18)
+            .padding(.top, sheet?.burns.isEmpty == false ? 30 : 20)
+            .padding(.bottom, 3)
             rows(queue.preview)
             if queue.more > 0 {
                 Text("and \(queue.more) more").phoneSans(15).foregroundStyle(PhoneColor.secondary)
@@ -111,9 +120,9 @@ struct PhoneOverview: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("open-brief")
-        .padding(.vertical, 14)
+        .padding(.top, queue.decisions.isEmpty ? 20 : 16)
         if !queue.tasks.isEmpty {
-            phoneSection("Only you can do")
+            phoneSection("Only you can do").padding(.top, 30).padding(.bottom, 3)
             rows(queue.tasks)
         }
     }
@@ -149,15 +158,20 @@ struct PhoneOverview: View {
         let rows = sheet.burns.filter { sheet.project(for: $0.project) != nil }
         ForEach(Array(rows.prefix(moreBurns ? rows.count : 1).enumerated()), id: \.offset) { _, burn in
             Button { tabs.projectID = burn.project } label: {
-                VStack(alignment: .leading, spacing: 5) {
-                    if let name = sheet.project(for: burn.project)?.name {
-                        Text(verbatim: name).phoneSerif(18, italic: true).foregroundStyle(PhoneColor.secondary)
+                HStack {
+                    VStack(alignment: .leading, spacing: 5) {
+                        if let name = sheet.project(for: burn.project)?.name {
+                            Text(verbatim: name).phoneSerif(18, italic: true).foregroundStyle(PhoneColor.secondary)
+                        }
+                        Text(verbatim: together(burn.detail)).phoneSans(16).foregroundStyle(PhoneColor.warn)
                     }
-                    Text(verbatim: burn.title).phoneSans(17, weight: 600).foregroundStyle(PhoneColor.warn)
-                    Text(verbatim: burn.detail).phoneSans(16)
+                    .phoneWrap().frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    IconView(name: "right", size: 18).accessibilityHidden(true)
                 }
-                .phoneWrap().frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .padding(.vertical, 8).contentShape(Rectangle())
+                .padding(16)
+                .background(PhoneColor.field, in: RoundedRectangle(cornerRadius: PhoneRadius.primary))
+                .padding(.top, 20)
+                .accessibilityLabel([sheet.project(for: burn.project)?.name, burn.title, burn.detail].compactMap { $0 }.joined(separator: ", "))
             }
             .buttonStyle(.plain)
         }
@@ -167,49 +181,62 @@ struct PhoneOverview: View {
         }
     }
 
-    @ViewBuilder private func folds(_ quiet: Bool) -> some View {
+    @ViewBuilder private func folds(_ quiet: Bool, now: Date) -> some View {
+        let year = Clock.wall(now, in: workspace.officeZone)?.year ?? 0
         if let sheet, !sheet.projects.isEmpty {
-            fold("Projects", detail: "\(sheet.projects.count)", quiet: quiet) {
-                ForEach(sheet.projects) { project in
+            fold("Projects", count: "\(sheet.projects.count)", quiet: quiet) {
+                ForEach(sheet.projects, id: \.id) { project in
                     Button { tabs.projectID = project.id } label: {
-                        PhoneProjectRow(project: project)
+                        PhoneProjectRow(project: project, year: year)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("project-\(project.id)")
-                    .id(project.id)
+                    #if DEBUG
+                    .onGeometryChange(for: CGFloat.self) { area in
+                        area.frame(in: .named("brief-content")).minY
+                    } action: { offset in
+                        if project.id == sheet.projects.first?.id { projectOffset = max(0, offset - 52) }
+                    }
+                    #endif
                     phoneRule
                 }
             }
         }
         if let usage = workspace.usage.view {
-            let accounts = usage.subscriptions + usage.keys
+            let accounts = PhoneUsage.ordered(usage.subscriptions + usage.keys)
             let missing = PhoneUsage.missing(usage.missing)
-            fold("Usage", detail: PhoneWeek.summary(accounts.map { PhoneWeek.used($0.meters) } + missing.map { _ in nil })) {
-                ForEach(Array(accounts.enumerated()), id: \.offset) { _, account in
-                    let week = PhoneWeek.used(account.meters)
-                    overviewLine(account.name, week?.formatted(.percent) ?? "Week not known")
+            let total = accounts.count + missing.count
+            if total > 0 {
+                let readings = accounts.map { PhoneWeek.used($0.meters) } + missing.map { _ in nil }
+                fold("Usage", count: "\(total)", detail: PhoneWeek.summary(readings)) {
+                    ForEach(Array(accounts.enumerated()), id: \.offset) { _, account in
+                        let meter = account.meters.max { $0.used < $1.used }
+                        let reading = meter.map { "\($0.what) · \(PhoneUsage.value($0))" } ?? "No reading yet"
+                        usageRow(PhoneUsage.name(account), reading)
+                    }
+                    ForEach(missing, id: \.self) { name in
+                        usageRow(name, "No reading yet")
+                    }
+                    Button { tabs.select(.usage) } label: {
+                        PhoneActionButton(title: "Open Usage", tone: .quiet, wide: false)
+                    }
+                    .buttonStyle(.plain).padding(.vertical, 8)
                 }
-                ForEach(missing, id: \.self) { name in
-                    overviewLine(name, "No reading")
-                }
-                Button { tabs.select(.usage) } label: {
-                    PhoneActionButton(title: "Open Usage", tone: .quiet, wide: false)
-                }
-                .buttonStyle(.plain).padding(.vertical, 8)
             }
         }
-        if let work = sheet?.work, work.providers.contains(where: { !$0.days.isEmpty }) {
-            fold("When your agents work", detail: "Hour by hour · \(work.zone)") {
-                PhoneWork(work: work)
+        if let work = sheet?.work {
+            let providers = work.providers.filter { !$0.days.isEmpty }
+            if !providers.isEmpty {
+                fold("When your agents work", count: "\(providers.count)", detail: "Hour by hour · \(work.zone)") {
+                    ForEach(Array(providers.enumerated()), id: \.offset) { _, provider in
+                        PhoneWork(provider: provider, year: year)
+                    }
+                }
             }
         }
         if let sheet, !sheet.shipped.isEmpty {
-            let since = sheet.shippedSince.flatMap { time -> String? in
-                guard let date = Clock.dayMonthYear(time, zone: workspace.officeZone) else { return nil }
-                let hour = Clock.hourMinute(time, zone: workspace.officeZone) ?? ""
-                return "Since \(date) \(hour) · \(sheet.shipped.count)"
-            }
-            fold("Shipped since yesterday", detail: since ?? "\(sheet.shipped.count)") {
+            let since = PhoneDates.stamp(sheet.shippedSince, now: now, zone: workspace.officeZone)
+            fold("Shipped since " + since, count: "\(sheet.shipped.count)") {
                 ForEach(Array(sheet.shipped.enumerated()), id: \.offset) { _, item in
                     overviewLine(sheet.project(for: item.project)?.name ?? "", item.text)
                 }
@@ -217,17 +244,33 @@ struct PhoneOverview: View {
         }
     }
 
-    private func fold<Content: View>(_ name: String, detail: String, quiet: Bool = false,
+    private func usageRow(_ name: String, _ reading: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                Text(name).phoneSans(16, weight: 600).fixedSize()
+                Spacer()
+                Text(reading).phoneSans(15).foregroundStyle(PhoneColor.secondary).fixedSize()
+            }
+            overviewLine(name, reading)
+        }
+        .frame(minHeight: 44)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func fold<Content: View>(_ name: String, count: String, detail: String? = nil, quiet: Bool = false,
                                      @ViewBuilder content: () -> Content) -> some View {
+        let key = name.hasPrefix("Shipped since") ? "Shipped since yesterday" : name
         let office = workspace.foldScope + "/" + (workspace.office?.workspace.id ?? "")
-        return PhoneFold(name: name, detail: detail, quiet: quiet, folds: PhoneFolds(office: office), content: content())
-            .id(office + name)
+        return PhoneFold(name: key, title: name, count: count, detail: detail, quiet: quiet, folds: PhoneFolds(office: office), content: content())
+            .id(office + key)
     }
 }
 
 private struct PhoneFold<Content: View>: View {
     let name: String
-    let detail: String
+    let title: String
+    let count: String
+    let detail: String?
     let quiet: Bool
     let folds: PhoneFolds
     let content: Content
@@ -240,20 +283,25 @@ private struct PhoneFold<Content: View>: View {
         let expand = false
         #endif
         let open = choice ?? (expand || folds.open(name, quiet: quiet))
-        phoneRule
+        phoneRule.padding(.top, 16)
         Button {
             choice = !open
             folds.save(name, open: !open)
         } label: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
-                    phoneSection(name)
-                    Text(verbatim: detail).phoneSans(15).phoneWrap().foregroundStyle(PhoneColor.secondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        phoneSection(together(title))
+                        Text(count).phoneSans(16).foregroundStyle(PhoneColor.secondary).fixedSize()
+                    }
+                    if let detail {
+                        Text(verbatim: together(detail)).phoneSans(15).phoneWrap().foregroundStyle(PhoneColor.secondary)
+                    }
                 }
                 Spacer(minLength: 0)
                 IconView(name: "right", size: 18).rotationEffect(.degrees(open ? -90 : 90)).accessibilityHidden(true)
             }
-            .padding(.vertical, 13).frame(minHeight: 44).contentShape(Rectangle())
+            .padding(.top, 12).padding(.bottom, open ? 12 : 0).frame(minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("fold-\(name)")
@@ -261,6 +309,11 @@ private struct PhoneFold<Content: View>: View {
         .onChange(of: quiet) { choice = nil }
         if open { content }
     }
+}
+
+private func together(_ sentence: String) -> String {
+    guard sentence.count < 150, let space = sentence.lastIndex(of: " ") else { return sentence }
+    return sentence.replacingCharacters(in: space...space, with: "\u{00a0}")
 }
 
 @MainActor func overviewLine(_ title: String, _ detail: String) -> some View {
@@ -274,34 +327,43 @@ private struct PhoneFold<Content: View>: View {
 }
 
 private struct PhoneWork: View {
-    let work: PhoneOverviewSheet.Work
+    let provider: Cockpit.OverviewWorkProvider
+    let year: Int
 
     var body: some View {
-        ForEach(Array(work.providers.enumerated()), id: \.offset) { _, provider in
-            if !provider.days.isEmpty {
-                Text(verbatim: provider.name).phoneSans(17, weight: 600).phoneWrap().padding(.vertical, 8)
+        VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: provider.provider).phoneSans(17, weight: 600).phoneWrap()
+            Grid(horizontalSpacing: 7, verticalSpacing: 3) {
+                GridRow {
+                    Color.clear.frame(width: 1, height: 1)
+                    HStack(spacing: 2) {
+                        ForEach([0, 6, 12, 18], id: \.self) { mark in
+                            Text("\(mark)").phoneSans(12).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
                 ForEach(Array(provider.days.enumerated()), id: \.offset) { _, day in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: day.date).phoneSans(14).phoneWrap()
-                        HStack(spacing: 1) {
+                    GridRow {
+                        let stamp = Cockpit.Timestamp(day.date + "T12:00:00Z")
+                        let weekday = Clock.wall(stamp, here: .gmt).map { String(Clock.weekday($0).prefix(3)) } ?? ""
+                        Text(weekday).phoneSans(13)
+                        HStack(spacing: 2) {
                             ForEach(0..<24, id: \.self) { hour in
-                                if let minutes = day.minutes(hour) {
-                                    Rectangle().fill(PhoneColor.ok.opacity(Double(min(60, max(0, minutes))) / 60))
-                                        .background(PhoneColor.fill)
-                                } else {
-                                    Rectangle().strokeBorder(PhoneColor.secondary, lineWidth: 1)
-                                }
+                                let level = day.percent(hour)
+                                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                    .fill(level.map { PhoneColor.ok.opacity($0 / 100) } ?? .clear)
+                                    .background(PhoneColor.fill.opacity(level == nil ? 0.4 : 1),
+                                                in: RoundedRectangle(cornerRadius: 2, style: .continuous))
                             }
                         }
-                        .frame(height: 12)
+                        .frame(height: 15)
                     }
-                    .padding(.bottom, 6)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(day.spoken)
+                    .accessibilityLabel(day.spoken(year: year))
                 }
             }
+            .foregroundStyle(PhoneColor.secondary)
         }
-        Text("Midnight to midnight · Outlined hours are not known").phoneSans(14).phoneWrap()
-            .foregroundStyle(PhoneColor.secondary).padding(.vertical, 10)
+        .padding(.bottom, 12)
     }
 }

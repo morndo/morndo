@@ -371,7 +371,11 @@ struct PhoneDayHead: View {
     }
 
     private var date: some View {
-        let day = Clock.dayMonthYear(brief.at, zone: workspace.officeZone) ?? brief.at.rawValue
+        let zone = workspace.officeZone
+        let now = workspace.hub.hubNow ?? .now
+        let year = Clock.wall(now, in: zone)?.year ?? 0
+        let label = Clock.dayMonthYear(brief.at, zone: zone) ?? ""
+        let day = label.hasSuffix(" \(year)") ? String(label.dropLast(5)) : label
         let hour = Clock.hourMinute(brief.at, zone: workspace.officeZone) ?? ""
         return Text("\(day) \u{B7} \(hour)").phoneSans(15).monospacedDigit()
             .foregroundStyle(PhoneColor.text)
