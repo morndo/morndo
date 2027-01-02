@@ -5,6 +5,27 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>Morndo</title>
     <sparkle:bundleIdentifier>com.morndo.Morndo</sparkle:bundleIdentifier>
     <item>
+      <title>0.12.0</title>
+      <description sparkle:format="markdown">### Features
+
+* **hub:** take messages from outside for the Manager ([#357](https://github.com/morndo/morndo/issues/357)) ([9388b71](https://github.com/morndo/morndo/commit/9388b719ba319bfaca7a6ae1bf1da128e7bf05aa))
+* **ios:** build and run Morndo on a paired iPhone ([#362](https://github.com/morndo/morndo/issues/362)) ([0d4682e](https://github.com/morndo/morndo/commit/0d4682e657ceeadd841b70e417a4d5d88a617950))
+* open pages the agents write in the app ([#360](https://github.com/morndo/morndo/issues/360)) ([d373fbe](https://github.com/morndo/morndo/commit/d373fbeae34e57dbfc21f0c93778453d9daa91cd))
+* sign in on a sunrise, on the web and the iPhone ([#364](https://github.com/morndo/morndo/issues/364)) ([201ace0](https://github.com/morndo/morndo/commit/201ace03bfb6cb3c6ca983ffa662258a451224a8))
+
+
+### Bug Fixes
+
+* **hub:** use the machine's time zone when none is set ([#358](https://github.com/morndo/morndo/issues/358)) ([41c4902](https://github.com/morndo/morndo/commit/41c4902ea12b4dd7c401a1035a7493b2f7964cae))
+* **protocol:** hide a key that stands behind an underscore ([#363](https://github.com/morndo/morndo/issues/363)) ([e878df7](https://github.com/morndo/morndo/commit/e878df7826fd177ebfef2b92387c57dc359f7fb1))
+* **protocol:** redact keys in time proportional to the text ([#361](https://github.com/morndo/morndo/issues/361)) ([88fd7de](https://github.com/morndo/morndo/commit/88fd7dee42a9faada844a2269d377da618a082a8))
+</description>
+      <sparkle:version>12000</sparkle:version>
+      <sparkle:shortVersionString>0.12.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <enclosure sparkle:edSignature="Ot++jsbuG4YlSxGRMIubudbm+N4o6u7OVdl8Y31RSZAFGgunzC1UNdZZzVlrbGasfujmOroP7zh1FGhJ5UwJCQ==" url="https://github.com/morndo/morndo/releases/download/mac-build-12000/Morndo.zip" type="application/octet-stream" length="16231537"></enclosure>
+    </item>
+    <item>
       <title>0.11.0</title>
       <description sparkle:format="markdown">### Features
 
@@ -57,6 +78,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: NRnTjHnQBktiiX2y4m4GFra3egw3hGwys3glsN6BbPFpaSK03sOjZEsHs/15nc6FCs9Ac5FtR5ZRfWl3CR+DBg==
-length: 8629
+edSignature: AoMiImZfy+7Iwq3EYWqod/IRg/E+4zNFPZL/QaGzbbxKurOAkpBr9YPg+wihhq9ofA2YINVfq8DKEET69kuMBg==
+length: 10644
 -->
