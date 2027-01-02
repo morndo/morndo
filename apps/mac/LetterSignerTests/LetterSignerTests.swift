@@ -17,7 +17,16 @@ private final class TestDevice: OwnerKeyDevice {
 
     func read() throws -> OwnerRecord? { record }
 
-    func delete() throws { record = nil }
+    func reference() throws -> Data? { record?.wrapped }
+    func delete(_ reference: Data) throws -> Bool {
+        guard record?.wrapped == reference else { return false }
+        record = nil
+        return true
+    }
+
+    func read(_ slot: LetterVaultSlot) throws -> Data? { nil }
+    func write(_ data: Data?, to slot: LetterVaultSlot) throws {}
+    nonisolated(nonsending) func authorizePartnerChange() async throws {}
 
     nonisolated(nonsending) func authorizeSetup() async throws {}
 
@@ -62,7 +71,9 @@ final class LetterSignerTests: XCTestCase {
     }
 
     private func snapshot(_ changes: [String: Any] = [:]) throws -> LetterSnapshot {
-        try LetterSnapshot(letterJSON: draft(changes))
+        var current: [String: Any] = ["thread": "0123456789abcdef"]
+        current.merge(changes) { _, value in value }
+        return try LetterSnapshot(letterJSON: draft(current))
     }
 
     private func refused<T>(_ reason: SignerError, _ operation: @autoclosure () throws -> T,
@@ -75,7 +86,7 @@ final class LetterSignerTests: XCTestCase {
     func testProgramVectorAndWireFormat() throws {
         let vector = try JSONDecoder().decode(Vector.self, from: fixture())
         let approval = vector.approval
-        let snapshot = try snapshot()
+        let snapshot = try LetterSnapshot(letterJSON: draft())
         let bytes = snapshot.bytes(nonce: Data(0..<32), expiresAt: 1_900_000_900)
         XCTAssertEqual(bytes.map { String(format: "%02x", $0) }.joined(), vector.bytes_hex)
         let key = try P256.Signing.PublicKey(x963Representation: XCTUnwrap(Data(base64Encoded: vector.public_sec1)))
@@ -145,7 +156,7 @@ final class LetterSignerTests: XCTestCase {
         XCTAssertNotEqual(first.nonce, second.nonce)
         for approval in [first, second] {
             XCTAssertEqual(approval.nonce.count, 32)
-            XCTAssertTrue((start...UInt64(Date().timeIntervalSince1970)).contains(approval.expiresAt - 86400))
+            XCTAssertTrue((start...UInt64(Date().timeIntervalSince1970)).contains(approval.expiresAt - 3_600))
             XCTAssertEqual(approval.letter.body, frozen.letter.body)
             let signature = try P256.Signing.ECDSASignature(derRepresentation: approval.signature)
             let bytes = frozen.bytes(nonce: approval.nonce, expiresAt: approval.expiresAt)
@@ -183,6 +194,29 @@ final class LetterSignerTests: XCTestCase {
         for invisible in ["\u{200D}", "\u{00AD}", "\u{FE0F}", "\u{2800}", "\u{1D159}", "\u{0600}"] {
             XCTAssertThrowsError(try snapshot(["body": "before\(invisible)after\n"]))
         }
+    }
+
+    func testProgramRefusedCharacterRanges() throws {
+        let bundle = Bundle(for: Self.self)
+        let directory = ProcessInfo.processInfo.environment["MORNDO_POST_VECTOR_DIRECTORY"]
+        let shared = directory.map { URL(fileURLWithPath: $0).appending(path: "refused-characters.json") }
+        guard let url = shared ?? bundle.url(forResource: "refused-characters", withExtension: "json") else {
+            throw XCTSkip("The program fixture is available when the branches are joined.")
+        }
+        let ranges = try JSONDecoder().decode([[UInt32]].self, from: Data(contentsOf: url))
+        guard !ranges.isEmpty else { throw XCTSkip("The program has not generated its character ranges yet.") }
+        var range = 0
+        for value in 0...UInt32(0x10FFFF) {
+            guard let scalar = UnicodeScalar(value) else { continue }
+            while range < ranges.count && ranges[range][1] < value { range += 1 }
+            let expected = range < ranges.count && ranges[range][0] <= value
+            if LetterText.refuses(scalar, multiline: false) != expected {
+                XCTFail(String(format: "Program and Swift disagree at U+%04X", value))
+                return
+            }
+        }
+        XCTAssertFalse(LetterText.refuses("\n", multiline: true))
+        XCTAssertFalse(LetterText.refuses("\t", multiline: true))
     }
 
     func testBuildNeedsThePrivateAppID() throws {

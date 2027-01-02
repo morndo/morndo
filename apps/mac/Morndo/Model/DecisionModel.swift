@@ -103,9 +103,18 @@ final class DecisionModel {
     private let outbox: LetterOutbox
     private(set) var letterReview: LetterReview?
     private var supersededLetter: LetterReview?
+    private var supersededApproval = false
     private var letterRemoved = false
     private var coverage: [ClosedRange<CGFloat>] = []
     private var readingSize: CGSize = .zero
+    private var readingViewport: CGSize = .zero
+    private(set) var letterMetadata = LetterReview.Metadata(json: [:])
+    private(set) var approvalWarning: Date?
+    var inspectsLetter = false {
+        didSet { if inspectsLetter != oldValue { showLetterVisibility(nil) } }
+    }
+    private var letterStoreError: String?
+    var previousDeliveryWindow: Date? { outbox.deliveryWindow }
     private(set) var didReadLetter = false
     private(set) var letterMessage: String?
     private(set) var waitingForFingerprint = false
@@ -113,14 +122,12 @@ final class DecisionModel {
 
     var canRetryLetter: Bool {
         guard let entry = outbox[id] else { return false }
-        return !entry.acknowledged && Double(entry.expiresAt) > Date.now.timeIntervalSince1970
+        guard let snapshot = letterReview?.snapshot, snapshot.fields == entry.snapshot else { return false }
+        return !entry.acknowledged && !letterRemoved && supersededLetter == nil
+            && view?.state == .open && canDecide && !letterExpired && entry.expiry > .now
     }
 
     var hasLetterSubmission: Bool { outbox[id] != nil }
-    var letterSubmissionExpired: Bool {
-        guard let entry = outbox[id] else { return false }
-        return Double(entry.expiresAt) <= Date.now.timeIntervalSince1970
-    }
     var canReviewReplacement: Bool { supersededLetter != nil && !hasLetterSubmission }
 
     var letterBlock: String? {
@@ -128,15 +135,19 @@ final class DecisionModel {
         if letterRemoved {
             return hasLetterSubmission ? "This question is no longer available." : "This question is no longer available. Nothing was signed."
         }
-        if supersededLetter != nil { return "The letter changed. Nothing was signed. Review the new draft." }
+        if supersededLetter != nil {
+            return supersededApproval ? "Review the new draft." : "The letter changed. Nothing was signed. Review the new draft."
+        }
         if view?.state == .expired || (view?.state == .open && letterExpired) {
             return "This question expired. Nothing was signed."
         }
         if let problem = review.problem { return problem.localizedDescription }
+        if let letterStoreError { return letterStoreError }
         if view?.state == .open, view?.letterDelivery?.state != "open", view?.letterDelivery != nil {
             return "This version of Morndo cannot confirm that this letter is open for signing."
         }
         if view?.letterDelivery == nil { return "Morndo's server needs an update before you can sign here." }
+        if !outbox.hasScope { return SignerError.letterSession.localizedDescription }
         if letterSigningUnavailable { return "Check the owner key in Settings → Letters before signing again." }
         if readError != nil { return "The current letter could not be checked. Try again when the server answers." }
         return nil
@@ -153,11 +164,22 @@ final class DecisionModel {
     }
 
     var letterCanSign: Bool {
-        letterCanAnswer && letterBlock == nil && view?.letterDelivery?.state == "open" && didReadLetter
+        letterCanAnswer && letterReview?.snapshot != nil && letterBlock == nil
+            && view?.letterDelivery?.state == "open" && didReadLetter && !inspectsLetter
     }
 
-    var letterExpiry: Date? { letterReview == nil || view?.state != .open ? nil : view?.dueAt.date }
+    var letterExpiry: Date? {
+        guard view?.state == .open else { return letterMetadata.deliverableUntil }
+        guard letterReview != nil else { return nil }
+        return [view?.dueAt.date, outbox[id]?.expiry].compactMap { $0 }.min()
+    }
     private(set) var letterClockTick = 0
+
+    var letterDeliverableUntil: Date? {
+        _ = letterClockTick
+        guard let date = letterMetadata.deliverableUntil, date > hubNow(at: .now) else { return nil }
+        return date
+    }
 
     func refreshLetterAtDeadline() async {
         guard let expiry = letterExpiry else { return }
@@ -170,10 +192,28 @@ final class DecisionModel {
         await load()
     }
 
-    func showLetterRange(_ range: ClosedRange<CGFloat>, height: CGFloat, width: CGFloat) {
-        guard !didReadLetter, height > 0, width > 0 else { return }
+    func showLetterVisibility(_ sample: LetterVisibility?) {
+        guard let sample else {
+            coverage = []
+            didReadLetter = false
+            readingSize = .zero
+            readingViewport = .zero
+            return
+        }
+        showLetterRange(sample.range, height: sample.size.height, width: sample.size.width, viewport: sample.viewport)
+    }
+
+    func showLetterRange(_ range: ClosedRange<CGFloat>?, height: CGFloat, width: CGFloat, viewport: CGSize? = nil) {
+        guard height > 0, width > 0 else { return }
         let size = CGSize(width: width, height: height)
-        if readingSize != size { coverage = []; readingSize = size }
+        let bounds = viewport ?? size
+        if readingSize != size || readingViewport != bounds {
+            coverage = []
+            didReadLetter = false
+            readingSize = size
+            readingViewport = bounds
+        }
+        guard !didReadLetter, let range, !inspectsLetter else { return }
         // Merge only touching ranges. Jumping straight to the end leaves a gap.
         var span = range
         coverage.removeAll { seen in
@@ -189,8 +229,9 @@ final class DecisionModel {
         guard canReviewReplacement, let next = supersededLetter else { return }
         letterReview = next
         supersededLetter = nil
-        coverage = []
-        didReadLetter = false
+        supersededApproval = false
+        inspectsLetter = false
+        showLetterVisibility(nil)
         letterMessage = nil
         letterSigningUnavailable = false
         letterEpoch += 1
@@ -250,9 +291,9 @@ final class DecisionModel {
     }
     #endif
 
-    private var isLetter: Bool {
+    var isLetter: Bool {
         #if os(macOS)
-        letterReview != nil
+        letterReview != nil || letterMetadata.summary != nil || view?.letterDelivery != nil
         #else
         false
         #endif
@@ -264,8 +305,8 @@ final class DecisionModel {
         let requestedAt = Date.now
         do {
             #if os(macOS)
-            let (loaded, review) = try await LetterReview.read(hub: hub, id: id)
-            accept(loaded, review: review)
+            let (loaded, review, metadata) = try await LetterReview.read(hub: hub, id: id)
+            accept(loaded, review: review, metadata: metadata)
             #else
             let loaded = try await hub.read(Cockpit.DecisionView.self, "/decisions/\(id)")
             view = loaded
@@ -278,8 +319,8 @@ final class DecisionModel {
             readError = (error as? HubFailure) ?? .unreachable("decision read failed")
             if readError?.isNotFound == true {
                 #if os(macOS)
-                if isLetter { letterRemoved = true }
-                else { view = nil }
+                if isLetter { letterRemoved = true } else { view = nil }
+                discardPending()
                 #else
                 view = nil
                 #endif
@@ -484,14 +525,42 @@ final class DecisionModel {
     func undo() async { await run(.decisionUndo(.init(decisionId: id))) }
 
     #if os(macOS)
-    private func accept(_ loaded: Cockpit.DecisionView, review: LetterReview?) {
+    private func accept(_ loaded: Cockpit.DecisionView, review: LetterReview?, metadata: LetterReview.Metadata) {
         let wasOpen = view?.state == .open
         view = loaded
-        letterRemoved = letterReview != nil && review == nil
+        letterMetadata = metadata
+        letterRemoved = letterReview != nil && review == nil && metadata.summary == nil
+        if review != nil || metadata.summary != nil || loaded.letterDelivery != nil {
+            if outbox.hasScope {
+                do {
+                    try outbox.prepare()
+                    if loaded.letterDelivery?.state == "not_sent", let until = metadata.deliverableUntil {
+                        try outbox.noteDeliveryWindow(until)
+                    }
+                    letterStoreError = nil
+                } catch SignerError.unprovisioned {
+                    letterSigningUnavailable = true
+                    letterStoreError = SignerError.unprovisioned.localizedDescription
+                } catch {
+                    letterStoreError = "Morndo can’t open its saved approvals right now."
+                }
+            }
+        }
+        let pending = outbox[id]
+        if let pending {
+            if loaded.state != .open || loaded.letterDelivery?.state != "open" {
+                discardPending()
+            } else if review?.snapshot?.fields != pending.snapshot {
+                discardPending()
+                supersededApproval = true
+                letterMessage = "The letter changed. The previous approval can’t be retried."
+                showLetterVisibility(nil)
+            }
+        }
         if let review {
             if let frozen = letterReview {
                 if !frozen.matches(review) { supersededLetter = review }
-                if wasOpen && loaded.state != .open && !hasLetterSubmission && !acting {
+                if wasOpen && loaded.state != .open && pending == nil && !acting {
                     if loaded.letterDelivery?.reason == "unanswered" || loaded.state == .expired {
                         letterMessage = ReviewEnded.expired.rawValue
                     } else {
@@ -501,10 +570,17 @@ final class DecisionModel {
             } else {
                 letterReview = review
             }
+        } else if metadata.summary != nil {
+            letterReview = nil
+            supersededLetter = nil
+            supersededApproval = false
         }
-        if outbox[id] != nil, let state = loaded.letterDelivery?.state, state != "open" {
-            outbox[id] = nil
-        }
+    }
+
+    private func discardPending() {
+        guard outbox[id] != nil else { return }
+        do { try outbox.save(nil, id: id) }
+        catch { letterStoreError = "Morndo can’t clear the saved approval right now." }
     }
 
     private enum ReviewEnded: String, LocalizedError {
@@ -520,10 +596,12 @@ final class DecisionModel {
     private func currentLetter(matching frozen: LetterReview) async throws -> LetterSnapshot {
         let loaded: Cockpit.DecisionView
         let review: LetterReview?
+        let metadata: LetterReview.Metadata
         do {
-            (loaded, review) = try await LetterReview.read(hub: hub, id: id)
+            (loaded, review, metadata) = try await LetterReview.read(hub: hub, id: id)
         } catch let error as HubFailure where error.isNotFound {
             letterRemoved = true
+            discardPending()
             throw ReviewEnded.missing
         } catch {
             throw ReviewEnded.unreadable
@@ -532,7 +610,7 @@ final class DecisionModel {
         guard loaded.id == id, supersededLetter == nil else { throw ReviewEnded.changed }
         guard !letterRemoved else { throw ReviewEnded.missing }
         if view?.state != .open { throw ReviewEnded.answered }
-        accept(loaded, review: review)
+        accept(loaded, review: review, metadata: metadata)
         if loaded.letterDelivery?.reason == "unanswered" || loaded.state == .expired { throw ReviewEnded.expired }
         guard loaded.state == .open, loaded.canDecide else { throw ReviewEnded.answered }
         guard !letterExpired else { throw ReviewEnded.expired }
@@ -543,62 +621,107 @@ final class DecisionModel {
         return snapshot
     }
 
-    func signLetter(with owner: OwnerKey, isViewing: () -> Bool = { true }) async {
-        guard !acting, letterCanSign, let frozen = letterReview, let snapshot = frozen.snapshot else { return }
+    func signLetter(with owner: OwnerKey, acknowledging warning: Date? = nil, isViewing: () -> Bool = { true }) async {
+        guard !acting, letterCanSign, let frozen = letterReview, let snapshot = frozen.snapshot,
+              let scope = outbox.scope else { return }
         acting = true
-        waitingForFingerprint = true
+        approvalWarning = nil
         letterMessage = nil
         defer { acting = false; waitingForFingerprint = false }
         do {
+            try outbox.prepare()
+            let partner = try owner.partner(for: snapshot.letter)
+            let ownerPublicKey = try owner.publicKey()
+            let until = try await LetterReview.Metadata.recentDeliveryWindow(hub: hub)
+            guard outbox.scope == scope else { throw CancellationError() }
+            try outbox.replaceDeliveryWindow(until)
+            if let until = outbox.deliveryWindow, warning != until {
+                approvalWarning = until
+                return
+            }
+            guard isViewing(), letterCanSign, outbox.scope == scope else { return }
+            waitingForFingerprint = true
             let approval = try await snapshot.sign(with: owner) {
-                guard isViewing() else { throw CancellationError() }
+                guard isViewing(), self.outbox.scope == scope else { throw CancellationError() }
                 let current = try await self.currentLetter(matching: frozen)
-                guard isViewing() else { throw CancellationError() }
+                guard isViewing(), self.outbox.scope == scope else { throw CancellationError() }
+                guard try owner.publicKey() == ownerPublicKey, try owner.partner(for: current.letter) == partner else {
+                    throw SignerError.keyChanged
+                }
                 return current
             }
+            guard outbox.scope == scope else { throw CancellationError() }
             let proof = try JSONDecoder().decode(Cockpit.LetterApproval.self, from: JSONEncoder().encode(approval))
             let command = Cockpit.Command.decisionChoose(.init(decisionId: id, letterApproval: proof, option: "A"))
             waitingForFingerprint = false
-            let entry = LetterOutbox.Entry(command: command, key: hub.actionKeys.fresh(), expiresAt: approval.expiresAt)
-            outbox[id] = entry
-            if await sendLetter(entry) { await sendLetter(entry) }
+            let entry = LetterOutbox.Entry(command: command, key: hub.actionKeys.fresh(), expiresAt: approval.expiresAt,
+                                           snapshot: snapshot.fields, ownerPublicKey: ownerPublicKey, partner: partner)
+            try outbox.save(entry, id: id)
+            if await sendLetter(entry) { await retryValidated(entry, with: owner) }
         } catch is CancellationError {
             letterMessage = SignerError.cancelled.localizedDescription
         } catch let error as SignerError {
             letterMessage = error == .changed ? ReviewEnded.changed.rawValue : error.localizedDescription
             letterSigningUnavailable = [.noKey, .keyLost, .noTouchID, .noEnclave, .notEnrolled, .unprovisioned].contains(error)
+        } catch let failure as HubFailure {
+            letterMessage = failure.letterWords
         } catch {
             letterMessage = (error as? ReviewEnded)?.rawValue ?? "Morndo couldn't sign this letter."
         }
     }
 
-    func retryLetter() async {
+    func dismissApprovalWarning() { approvalWarning = nil }
+
+    func retryLetter(with owner: OwnerKey) async {
         guard !acting, canRetryLetter, let entry = outbox[id] else { return }
         acting = true
         defer { acting = false }
-        await sendLetter(entry)
+        await retryValidated(entry, with: owner)
+    }
+
+    private func retryValidated(_ entry: LetterOutbox.Entry, with owner: OwnerKey) async {
+        guard canRetryLetter, let frozen = letterReview, frozen.snapshot?.fields == entry.snapshot else { return }
+        do {
+            let current = try await currentLetter(matching: frozen)
+            guard outbox[id]?.key == entry.key, entry.expiry > .now, current.fields == entry.snapshot else { return }
+            guard try owner.publicKey() == entry.ownerPublicKey, try owner.partner(for: current.letter) == entry.partner else {
+                throw SignerError.keyChanged
+            }
+            await sendLetter(entry)
+        } catch ReviewEnded.unreadable {
+            letterMessage = "Morndo couldn’t check the current letter. Try the same approval again when the server answers."
+        } catch {
+            discardPending()
+            letterMessage = "The letter or its confirmed partner changed. The previous approval can’t be retried."
+        }
     }
 
     @discardableResult private func sendLetter(_ entry: LetterOutbox.Entry) async -> Bool {
         var replyLost = false
+        guard outbox[id]?.key == entry.key, entry.expiry > .now else { return false }
         do {
             try await hub.send(entry.command, key: entry.key)
-            if outbox[id]?.key == entry.key { outbox[id]?.acknowledged = true }
+            if outbox[id]?.key == entry.key {
+                var acknowledged = entry
+                acknowledged.acknowledged = true
+                try outbox.save(acknowledged, id: id)
+            }
             letterMessage = nil
-        } catch {
+        } catch let failure as HubFailure {
             guard outbox[id]?.key == entry.key else { return false }
-            let failure = (error as? HubFailure) ?? .unreachable("letter approval failed")
             switch failure {
-            case .unreachable, .http(500...599, _):
+            case .unreachable, .undecodable, .http(500...599, _):
                 replyLost = true
                 letterMessage = "The server's reply was lost. Try the same approval again."
             case .stepUp, .http(429, _):
                 // Wait for the owner's next press after a passkey refusal or a rate limit.
                 letterMessage = failure.letterWords
             default:
-                outbox[id]?.acknowledged = true
+                discardPending()
                 letterMessage = failure.letterWords
             }
+        } catch {
+            letterMessage = "Morndo couldn’t save the confirmation. It is checking the letter’s status."
         }
         await load()
         if outbox[id] == nil, view?.letterDelivery?.state != "open" { letterMessage = nil }

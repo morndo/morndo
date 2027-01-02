@@ -116,6 +116,10 @@ targets:
     sources:
       - path: Morndo/LetterSigner
       - path: LetterSignerTests
+      - path: ../../crates/post/tests
+        includes:
+          - refused-characters.json
+        buildPhase: resources
     settings:
       base:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) LETTER_SIGNER_TESTS

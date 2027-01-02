@@ -29,6 +29,13 @@ import Testing
         }
     }
 
+    private func confirmSamplePartner(_ owner: OwnerKey) async throws {
+        let local = try owner.publicKey()
+        let partner = try LetterPartner(ownLine: "reed@cove#" + String(repeating: "0", count: 26),
+                                        line: "larch@fern#" + String(repeating: "4", count: 26), publicKey: local)
+        try await owner.confirmPartner(partner, comparedCode: partner.code(ownerPublicKey: local))
+    }
+
     @Test func genericApprovalAndChoiceCannotSendALetter() async throws {
         let hub = MockHub.gtm()
         reply(hub, letter: letter())
@@ -77,8 +84,9 @@ import Testing
         let signer = SoftwareLetterDevice()
         let owner = OwnerKey(device: signer)
         _ = try await owner.setUp()
-        let store = MemoryStore()
-        let decision = DecisionModel(hub: hub, id: "d1", outbox: LetterOutbox(store: store))
+        try await confirmSamplePartner(owner)
+        let storage = LetterOutbox.Storage(vault: owner)
+        let decision = DecisionModel(hub: hub, id: "d1", outbox: LetterOutbox(storage: storage) { .software })
         await decision.load()
         decision.showLetterRange(0...400, height: 400, width: 500)
         hub.failCommands(HubFailure.unreachable("lost reply"))
@@ -88,11 +96,11 @@ import Testing
         await decision.signLetter(with: owner)
         #expect(hub.commands.count == 2)
 
-        let reopened = DecisionModel(hub: hub, id: "d1", outbox: LetterOutbox(store: store))
+        let reopened = DecisionModel(hub: hub, id: "d1", outbox: LetterOutbox(storage: LetterOutbox.Storage(vault: owner)) { .software })
         await reopened.load()
         #expect(reopened.canRetryLetter)
         hub.replyToCommands("result-approve-d2")
-        await reopened.retryLetter()
+        await reopened.retryLetter(with: owner)
         #expect(hub.commands.count == 3)
         #expect(Set(hub.commands).count == 1)
         #expect(Set(hub.sentKeys).count == 1)
@@ -113,6 +121,7 @@ import Testing
         let signer = SoftwareLetterDevice()
         let owner = OwnerKey(device: signer)
         _ = try await owner.setUp()
+        try await confirmSamplePartner(owner)
         let decision = DecisionModel(hub: hub, id: "d1")
         await decision.load()
         decision.showLetterRange(0...400, height: 400, width: 500)
@@ -151,6 +160,7 @@ import Testing
         let signer = SoftwareLetterDevice()
         let owner = OwnerKey(device: signer)
         _ = try await owner.setUp()
+        try await confirmSamplePartner(owner)
         let decision = DecisionModel(hub: hub, id: "d1")
         await decision.load()
         decision.showLetterRange(0...100, height: 400, width: 500)
@@ -161,8 +171,9 @@ import Testing
         #expect(hub.commands.isEmpty)
     }
 
-    @Test func pendingReceiptDoesNotSayTheLetterWasDelivered() {
-        let delivery = Cockpit.LetterDelivery(accepted_at: nil, reason: "mailbox_receipt_pending", state: "on_its_way")
+    @Test func pendingReceiptDoesNotSayTheLetterWasDelivered() throws {
+        let json = #"{"accepted_at":null,"deliverable_until":null,"reason":"mailbox_receipt_pending","state":"on_its_way"}"#
+        let delivery = try JSONDecoder().decode(Cockpit.LetterDelivery.self, from: Data(json.utf8))
         let title = LetterDeliveryWords.title(delivery, state: .answered)
         let detail = LetterDeliveryWords.detail(delivery.reason)
         #expect([title, detail].compactMap { $0 }.joined(separator: ". ") == "On its way. The mailbox hasn't confirmed it yet.")
@@ -182,11 +193,33 @@ import Testing
         #expect(hub.commands.isEmpty)
     }
 
+    @Test(arguments: ["sender_line", "receiver_line"])
+    func bothFullLinesMustMatchTheConfirmedPair(field: String) async throws {
+        let hub = MockHub.gtm()
+        var changed = letter()
+        let original = try #require(changed[field] as? String)
+        changed[field] = String(original.dropLast()) + "8"
+        reply(hub, letter: changed)
+        let signer = SoftwareLetterDevice()
+        let owner = OwnerKey(device: signer)
+        _ = try await owner.setUp()
+        try await confirmSamplePartner(owner)
+        let decision = DecisionModel(hub: hub, id: "d1")
+        await decision.load()
+        decision.showLetterRange(0...400, height: 400, width: 500)
+        #expect(decision.letterCanSign)
+        await decision.signLetter(with: owner)
+        #expect(decision.letterMessage == SignerError.unconfirmedPartner.localizedDescription)
+        #expect(signer.prompts == 0)
+        #expect(hub.commands.isEmpty)
+    }
+
     @Test func expiredOrRefusedApprovalDoesNotBlockAnOpenLetter() async throws {
         let hub = MockHub.gtm()
         reply(hub, letter: letter())
         let owner = OwnerKey(device: SoftwareLetterDevice())
         _ = try await owner.setUp()
+        try await confirmSamplePartner(owner)
         let decision = DecisionModel(hub: hub, id: "d1")
         await decision.load()
         decision.showLetterRange(0...400, height: 400, width: 500)
@@ -201,8 +234,9 @@ import Testing
         reply(hub, letter: letter())
         let owner = OwnerKey(device: SoftwareLetterDevice())
         _ = try await owner.setUp()
-        let store = MemoryStore()
-        let decision = DecisionModel(hub: hub, id: "d1", outbox: LetterOutbox(store: store))
+        try await confirmSamplePartner(owner)
+        let storage = LetterOutbox.Storage(vault: owner)
+        let decision = DecisionModel(hub: hub, id: "d1", outbox: LetterOutbox(storage: storage) { .software })
         await decision.load()
         decision.showLetterRange(0...400, height: 400, width: 500)
         hub.failCommands(HubFailure.unreachable("lost reply"))
@@ -210,12 +244,11 @@ import Testing
         let attempts = hub.commands.count
         #expect(attempts == 2)
         reply(hub, letter: letter(body: "A replacement draft.\n"))
-        let reopened = DecisionModel(hub: hub, id: "d1", outbox: LetterOutbox(store: store))
+        let reopened = DecisionModel(hub: hub, id: "d1", outbox: LetterOutbox(storage: LetterOutbox.Storage(vault: owner)) { .software })
         await reopened.load()
         #expect(reopened.canRetryLetter == false)
-        await reopened.retryLetter()
+        await reopened.retryLetter(with: owner)
         #expect(hub.commands.count == attempts)
-        #expect(store.string(for: .letterOutbox) == nil)
     }
 
     @Test func largestTextUsesTheFullReadingScale() {
@@ -230,6 +263,7 @@ import Testing
         let signer = SoftwareLetterDevice()
         let owner = OwnerKey(device: signer)
         _ = try await owner.setUp()
+        try await confirmSamplePartner(owner)
         let decision = DecisionModel(hub: hub, id: "d1")
         await decision.load()
         decision.showLetterRange(0...400, height: 400, width: 500)
@@ -239,17 +273,40 @@ import Testing
         #expect(signer.prompts == 1)
     }
 
+    @Test func earlierDeliveryWindowIsShownBeforeTheSignerIsPrompted() async throws {
+        let hub = MockHub.gtm()
+        reply(hub, letter: letter())
+        let until = UInt64(Date.now.timeIntervalSince1970) + 600
+        hub.reply("/decisions", fixture: "decisions") {
+            $0["items"] = [["letterDelivery": ["state": "not_sent", "deliverable_until": until]]]
+        }
+        let signer = SoftwareLetterDevice()
+        let owner = OwnerKey(device: signer)
+        _ = try await owner.setUp()
+        try await confirmSamplePartner(owner)
+        let decision = DecisionModel(hub: hub, id: "d1")
+        await decision.load()
+        decision.showLetterRange(0...400, height: 400, width: 500)
+        await decision.signLetter(with: owner)
+        #expect(decision.approvalWarning == Date(timeIntervalSince1970: TimeInterval(until)))
+        #expect(signer.prompts == 0)
+        #expect(hub.commands.isEmpty)
+        await decision.signLetter(with: owner, acknowledging: decision.approvalWarning)
+        #expect(signer.prompts == 1)
+        #expect(hub.commands.count == 1)
+    }
+
     @Test func startingOverForgetsOnlyTheOldKey() async throws {
         let device = SoftwareLetterDevice()
         let owner = OwnerKey(device: device)
         let old = try await owner.setUp()
         device.enrollment = Data([2])
         #expect(throws: SignerError.keyLost) { try owner.publicKey() }
-        try owner.forget()
+        try owner.forget(owner.resetReference())
         #expect(throws: SignerError.noKey) { try owner.publicKey() }
         let new = try await owner.setUp()
         #expect(new != old)
         #expect(device.setups == 2)
-        #expect(OwnerKey.comparisonCode(for: new).split(separator: "-").map(\.count) == [4, 4, 4, 4])
+        #expect(try owner.partners().isEmpty)
     }
 }

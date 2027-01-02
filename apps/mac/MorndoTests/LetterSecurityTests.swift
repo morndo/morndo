@@ -56,13 +56,14 @@ import Testing
         #expect(try owner.publicKey() == replacement)
     }
 
-    @Test func pendingApprovalIsProtectedScopedAndPurged() throws {
+    @Test func pendingApprovalIsProtectedScopedAndPurged() async throws {
         let device = SoftwareLetterDevice()
         let owner = OwnerKey(device: device)
         let storage = LetterOutbox.Storage(vault: owner)
         let scope = LetterOutbox.Scope(origin: "https://fern.example", person: "reed", pin: "sample-pin", session: "sample-session")
         let foreign = LetterOutbox.Scope(origin: scope.origin, person: "larch", pin: scope.pin, session: scope.session)
         let otherPin = LetterOutbox.Scope(origin: scope.origin, person: scope.person, pin: "other-pin", session: scope.session)
+        let nextSession = LetterOutbox.Scope(origin: scope.origin, person: scope.person, pin: scope.pin, session: "new-session")
         let outbox = LetterOutbox(storage: storage) { scope }
         let expires = UInt64(Date.now.timeIntervalSince1970) + 60
         let entry = LetterOutbox.Entry(command: .decisionChoose(.init(decisionId: "draft", option: "A")), key: "sample-attempt",
@@ -70,14 +71,31 @@ import Testing
                                        partner: try LetterPartner(ownLine: ownLine, line: partnerLine, publicKey: partnerKey))
         try outbox.save(entry, id: "draft")
         let reopened = LetterOutbox.Storage(vault: owner)
+        try reopened.prepare()
         #expect(LetterOutbox(storage: reopened) { scope }["draft"]?.key == entry.key)
         #expect(LetterOutbox(storage: reopened) { foreign }["draft"] == nil)
         #expect(LetterOutbox(storage: reopened) { otherPin }["draft"] == nil)
+        #expect(LetterOutbox(storage: reopened) { nextSession }["draft"] == nil)
         try storage.sweep(at: Date(timeIntervalSince1970: TimeInterval(expires)))
-        #expect(LetterOutbox(storage: LetterOutbox.Storage(vault: owner)) { scope }["draft"] == nil)
+        let purged = LetterOutbox.Storage(vault: owner)
+        try purged.prepare()
+        #expect(LetterOutbox(storage: purged) { scope }["draft"] == nil)
+        let hub = MockHub.gtm()
+        hub.reply(Path.decisions, fixture: "decisions") { json in
+            var items = json["items"] as? [[String: Any]] ?? []
+            items[0]["id"] = "draft"
+            items[0]["state"] = "answered"
+            items[0]["letterDelivery"] = ["state": "not_sent", "accepted_at": NSNull(), "reason": "declined"]
+            json["items"] = items
+        }
+        try outbox.save(entry, id: "draft")
+        try await outbox.reconcileTerminalApprovals(hub: hub)
+        #expect(outbox["draft"] == nil)
         try outbox.save(entry, id: "draft")
         try storage.purge(origin: scope.origin)
-        #expect(LetterOutbox(storage: LetterOutbox.Storage(vault: owner)) { scope }["draft"] == nil)
+        let signedOut = LetterOutbox.Storage(vault: owner)
+        try signedOut.prepare()
+        #expect(LetterOutbox(storage: signedOut) { scope }["draft"] == nil)
     }
 
     @Test func unsignedReplyAndPossibleDeliveryRemainReadable() throws {
@@ -88,6 +106,8 @@ import Testing
         #expect(detail.answers?.subject == "Earlier trays")
         #expect(detail.answers?.opening == "A made-up opening.")
         #expect(detail.deliverableUntil == Date(timeIntervalSince1970: 1_900_000_000))
+        #expect(LetterReview.Metadata.deadline(["deliverable_until": true]) == nil)
+        #expect(LetterReview.Metadata.deadline(["deliverable_until": 2.5]) == nil)
     }
 
     @Test func hiddenWhitespaceCanBeInspectedWithoutChangingTheText() {

@@ -45,9 +45,11 @@ struct MorndoApp: App {
         // The tokens live in the Keychain only; the sheet is Apple's web authentication session.
         let signIn: SignInModel
         let ownerKey: OwnerKey
+        let sampleLetters: Bool
         #if DEBUG
         let letterTest = ProcessInfo.processInfo.environment["MORNDO_DEBUG_LETTERS"]
-        if hosting || letterTest != nil {
+        sampleLetters = letterTest != nil
+        if hosting || sampleLetters {
             signIn = SignInModel(store: MemoryTokenStore(), sheet: UnavailableSheet(), device: "Sample Mac", install: "")
             let device = SoftwareLetterDevice()
             switch letterTest {
@@ -55,7 +57,7 @@ struct MorndoApp: App {
                 device.refusal = .cancelled
                 device.pause = .seconds(4)
                 _ = try? OwnerKey(device: device).enroll()
-            case "enrolled", "lost", "reset":
+            case "enrolled", "lost", "reset", "partner", "unconfirmed", "partner-change", "partner-removal":
                 _ = try? OwnerKey(device: device).enroll()
                 if letterTest == "lost" { device.enrollment = Data([2]) }
             case "unavailable":
@@ -63,6 +65,9 @@ struct MorndoApp: App {
             default: break
             }
             ownerKey = OwnerKey(device: device)
+            if let mode = letterTest, ["cancel", "enrolled", "reset", "partner-change", "partner-removal"].contains(mode) {
+                try? ownerKey.addSamplePartner()
+            }
         } else {
             signIn = Self.liveSignIn(options, store: store)
             ownerKey = OwnerKey()
@@ -75,11 +80,13 @@ struct MorndoApp: App {
             return CoreHub.make(endpoint)
         }
         #else
+        sampleLetters = false
         signIn = Self.liveSignIn(options, store: store)
         ownerKey = OwnerKey()
         let makeHub = CoreHub.make
         #endif
-        let model = AppModel(options: options, store: store, makeHub: makeHub, signIn: signIn, ownerKey: ownerKey)
+        let model = AppModel(options: options, store: store, makeHub: makeHub, signIn: signIn, ownerKey: ownerKey, sampleLetters: sampleLetters)
+        if !hosting { model.startLetterMaintenance() }
         let attention = LaneAttention(store: store)
         attention.prepare(model)
         let downloads: HubChatFiles? = hosting ? nil : .shared

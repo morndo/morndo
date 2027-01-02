@@ -3,7 +3,7 @@ import SwiftUI
 struct LetterPage: View {
     let model: AppModel
     let decision: DecisionModel
-    let review: LetterReview
+    let review: LetterReview?
 
     var body: some View {
         #if DEBUG
@@ -45,9 +45,9 @@ struct LetterPage: View {
 private struct LetterDocument: View {
     let model: AppModel
     let decision: DecisionModel
-    let review: LetterReview
+    let review: LetterReview?
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.letterBarTop) private var barTop
+    @Environment(\.letterBar) private var bar
     @Environment(\.letterBarClearance) private var barClearance
 
     private var scale: CGFloat { LetterPage.readingScale(typeSize) }
@@ -55,27 +55,21 @@ private struct LetterDocument: View {
     private var addressSize: CGFloat { Tokens.FontSize.fsUi * scale }
     private var metaSize: CGFloat { Tokens.FontSize.fsXs * scale }
 
-    private struct VisibleLines: Equatable {
-        let range: ClosedRange<CGFloat>
-        let size: CGSize
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.sp8) {
-            letter
-            .onGeometryChange(for: VisibleLines?.self) { [barTop] proxy in
-                let frame = proxy.frame(in: .scrollView(axis: .vertical))
-                guard let bounds = proxy.bounds(of: .scrollView(axis: .vertical)) else { return nil }
-                let coveredFrom = barTop.map { $0 - proxy.frame(in: .global).minY + frame.minY } ?? bounds.height
-                let viewport = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, min(bounds.height, coveredFrom)))
-                let visible = viewport.intersection(frame)
-                guard !visible.isNull, visible.height > 0, visible.width >= frame.width - 0.5 else { return nil }
-                return VisibleLines(range: (visible.minY - frame.minY)...(visible.maxY - frame.minY), size: frame.size)
-            } action: { visible in
-                guard let visible, !model.chatOpen || model.chatDocked else { return }
-                decision.showLetterRange(visible.range, height: visible.size.height, width: visible.size.width)
+            if let words = review?.words ?? decision.letterMetadata.summary {
+                let obscured = decision.inspectsLetter || model.chatOpen && !model.chatDocked
+                letter(words)
+                    .onGeometryChange(for: LetterVisibility?.self) { [bar, id = ObjectIdentifier(decision)] proxy in
+                        guard !obscured, bar?.decision == id,
+                              let bounds = proxy.bounds(of: .scrollView(axis: .vertical)) else { return nil }
+                        let frame = proxy.frame(in: .scrollView(axis: .vertical))
+                        let coveredFrom = bar.map { $0.frame.minY - proxy.frame(in: .global).minY + frame.minY }
+                        return LetterVisibility.sample(frame: frame, viewport: bounds.size, barTop: coveredFrom)
+                    } action: { decision.showLetterVisibility($0) }
+                    .id(decision.letterEpoch)
             }
-            .id(decision.letterEpoch)
+            if review?.words.reply != nil, let answers = decision.letterMetadata.answers { answeredLetter(answers) }
             if let view = decision.view, view.context?.isEmpty == false || view.sections?.isEmpty == false {
                 remarks(view)
             }
@@ -88,25 +82,40 @@ private struct LetterDocument: View {
         .task(id: decision.letterExpiry) { await decision.refreshLetterAtDeadline() }
     }
 
-    private var letter: some View {
+    private func letter(_ words: LetterReview.Words) -> some View {
         VStack(alignment: .leading, spacing: Tokens.Space.sp5) {
             Grid(alignment: .leading, horizontalSpacing: Tokens.Space.sp4, verticalSpacing: Tokens.Space.sp3) {
-                address("To", line: review.words.recipient, id: "letter.recipient")
-                address("From", line: review.words.sender, id: "letter.sender")
+                address("To", line: words.recipient, id: "letter.recipient")
+                address("From", line: words.sender, id: "letter.sender")
             }
             Rectangle().fill(Palette.lineSoft).frame(height: 1)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
-                literal(review.words.subject, font: Fonts.serif(readingSize * 1.65))
+                literal(decision.inspectsLetter ? LetterText.inspection(words.subject) : words.subject,
+                        font: Fonts.serif(readingSize * 1.65))
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("letter.subject")
-                literal(review.words.reply.map { "In reply to " + $0 } ?? "New letter", font: Fonts.sans(metaSize))
-                    .foregroundStyle(Palette.muted)
-                    .accessibilityIdentifier("letter.reply")
+                if let id = words.id { reference("Letter ID " + id, id: "letter.id") }
+                if let thread = words.thread { reference("Thread " + thread, id: "letter.thread") }
+                if review != nil {
+                    reference(words.reply.map { "In reply to " + $0 } ?? "New letter", id: "letter.reply")
+                }
             }
-            literal(review.words.body, font: Fonts.serif(readingSize))
-                .lineSpacing(Fonts.lineSpacing(size: readingSize, multiple: Tokens.LineHeight.lhRead, serif: true))
-                .accessibilityIdentifier("letter.body")
+            if review != nil {
+                @Bindable var decision = decision
+                if LetterText.hasHiddenCharacters(words.body) || LetterText.hasHiddenCharacters(words.subject) {
+                    Text("This text has hidden characters.").style(Styles.meta)
+                        .accessibilityIdentifier("letter.hidden.note")
+                }
+                Toggle("Show hidden characters", isOn: $decision.inspectsLetter)
+                    .toggleStyle(.switch).controlSize(.small)
+                    .font(Fonts.sans(metaSize)).foregroundStyle(Palette.muted)
+                    .accessibilityIdentifier("letter.hidden.switch")
+                literal(decision.inspectsLetter ? LetterText.inspection(words.body) : words.body,
+                        font: decision.inspectsLetter ? Fonts.mono(readingSize) : Fonts.serif(readingSize))
+                    .lineSpacing(Fonts.lineSpacing(size: readingSize, multiple: Tokens.LineHeight.lhRead, serif: true))
+                    .accessibilityIdentifier("letter.body")
+            }
         }
         .foregroundStyle(Palette.text)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -134,6 +143,26 @@ private struct LetterDocument: View {
             .accessibilityLabel(Text(verbatim: [label, address.name, address.code].compactMap { $0 }.joined(separator: " ")))
             .accessibilityIdentifier(id)
         }
+    }
+
+    private func reference(_ text: String, id: String) -> some View {
+        literal(text, font: Fonts.sans(metaSize))
+            .foregroundStyle(Palette.muted)
+            .accessibilityIdentifier(id)
+    }
+
+    private func answeredLetter(_ answers: LetterReview.Metadata.Answers) -> some View {
+        VStack(alignment: .leading, spacing: Tokens.Space.sp2) {
+            Text(verbatim: "Answers: " + answers.subject).style(Styles.itemTitle)
+                .accessibilityAddTraits(.isHeader)
+            Text("Not part of what you sign").style(Styles.meta)
+            Text(verbatim: answers.opening).style(Styles.prose)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(Tokens.Space.sp4)
+        .background(BoxGround())
+        .accessibilityIdentifier("letter.answers")
     }
 
     private func remarks(_ view: Cockpit.DecisionView) -> some View {
@@ -175,24 +204,25 @@ struct LetterActions: View {
             if let title = LetterDeliveryWords.title(view.letterDelivery, state: view.state) {
                 deliveryStatus(title)
             } else if decision.hasLetterSubmission {
-                if decision.letterSubmissionExpired {
-                    status("This approval expired before the server confirmed it. Ask the Manager to check before trying again.", id: "letter.delivery")
-                } else {
-                    status("Waiting for the server to confirm the approval.", id: "letter.delivery")
-                }
+                status("Waiting for the server to confirm the approval.", id: "letter.delivery")
             }
             if decision.waitingForFingerprint {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                HStack(spacing: Tokens.Space.sp2) {
+                    ProgressView().controlSize(.mini).accessibilityHidden(true)
                     status("Waiting for your fingerprint…", id: "letter.waiting")
                 }
             } else if let message = decision.letterMessage {
                 status(message, id: "letter.message")
+            } else if view.state == .open, decision.letterBlock == nil, !decision.hasLetterSubmission {
+                status("Read the whole letter to sign it.", id: "letter.read")
+                    .opacity(decision.didReadLetter ? 0 : 1)
+                    .accessibilityHidden(decision.didReadLetter)
             }
             if let block = decision.letterBlock, block != decision.letterMessage {
                 status(block, id: "letter.block")
-            } else if view.state == .open, !decision.didReadLetter, !decision.hasLetterSubmission, !decision.waitingForFingerprint {
-                status("Read the whole letter to sign it.", id: "letter.read")
+            }
+            if let warning = decision.approvalWarning ?? (view.state == .open ? decision.previousDeliveryWindow : nil) {
+                status("An earlier letter can still be delivered until \(hourMinute(warning)).", id: "letter.previousDelivery")
             }
             FlowLayout(spacing: 8, wrapLabels: true, alignTrailing: true) {
                 if decision.canReviewReplacement {
@@ -207,7 +237,7 @@ struct LetterActions: View {
                     .buttonStyle(PillButtonStyle(kind: .quiet))
                 }
                 if decision.canRetryLetter {
-                    Button("Retry approval") { Task { await decision.retryLetter() } }
+                    Button("Retry approval") { Task { await decision.retryLetter(with: model.ownerKey) } }
                         .buttonStyle(PillButtonStyle(kind: .ink))
                         .accessibilityIdentifier("letter.retry")
                 }
@@ -219,9 +249,16 @@ struct LetterActions: View {
                     Button("Answer in my own words") { model.changeSomething(on: decision) }
                         .buttonStyle(PillButtonStyle(kind: .quiet, height: Tokens.Size.hCtlL))
                         .accessibilityIdentifier("decision.change")
-                    Button("Sign and send") {
+                    if decision.approvalWarning != nil {
+                        Button("Cancel") { decision.dismissApprovalWarning() }
+                            .buttonStyle(PillButtonStyle(kind: .quiet, height: Tokens.Size.hCtlL))
+                    }
+                    Button(decision.approvalWarning == nil ? "Sign and send" : "Sign and send anyway") {
+                        let warning = decision.approvalWarning
                         Task {
-                            await decision.signLetter(with: model.ownerKey) { model.decision === decision && !model.needsSignIn }
+                            await decision.signLetter(with: model.ownerKey, acknowledging: warning) {
+                                model.decision === decision && !model.needsSignIn
+                            }
                         }
                     }
                     .buttonStyle(PillButtonStyle(kind: .ink, height: Tokens.Size.hCtlL))
@@ -259,6 +296,12 @@ struct LetterActions: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("letter.delivery.reason")
                 }
+                if delivery?.state == "not_sent", let until = decision.letterDeliverableUntil {
+                    Text(verbatim: "It can still be delivered until \(hourMinute(until)).")
+                        .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("letter.deliverableUntil")
+                }
             }
         }
         .padding(.horizontal, Tokens.Space.sp2)
@@ -273,6 +316,11 @@ struct LetterActions: View {
         }
     }
 
+    private func hourMinute(_ date: Date) -> String {
+        guard let wall = Clock.wall(date, in: model.workspaceZone) else { return "" }
+        return String(format: "%02d:%02d", wall.hour, wall.minute)
+    }
+
     private func status(_ words: String, id: String) -> some View {
         Text(verbatim: words)
             .style(Styles.meta)
@@ -281,7 +329,13 @@ struct LetterActions: View {
     }
 }
 
+struct LetterBarMeasurement: Equatable, Sendable {
+    let decision: ObjectIdentifier
+    let frame: CGRect
+    let paneSize: CGSize
+}
+
 extension EnvironmentValues {
-    @Entry var letterBarTop: CGFloat? = nil
+    @Entry var letterBar: LetterBarMeasurement? = nil
     @Entry var letterBarClearance: CGFloat = 0
 }

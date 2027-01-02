@@ -23,6 +23,24 @@ final class LetterDecisionUITests: XCTestCase {
         XCTAssertTrue(button.isEnabled)
     }
 
+    @MainActor func testLargePrintNeedsTheLineBehindTheBar() async throws {
+        continueAfterFailure = false
+        let hub = try await Pool.fresh(letters: true)
+        let app = launchApp(gtm: hub, open: "decision/sample-letter-open", windowSize: "960x700",
+                            environment: ["MORNDO_DEBUG_LETTERS": "enrolled", "MORNDO_DEBUG_LETTER_LARGE_TEXT": "1"])
+        let sign = app.el("letter.sign")
+        waitExists(sign)
+        XCTAssertFalse(sign.isEnabled)
+        let window = app.windows.firstMatch
+        let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.99))
+        edge.press(forDuration: 0.1, thenDragTo: edge.withOffset(CGVector(dx: -40, dy: -45)))
+        XCTAssertFalse(sign.isEnabled)
+        for _ in 0..<12 where !sign.isEnabled {
+            app.el("shell.content").scroll(byDeltaX: 0, deltaY: -70)
+        }
+        XCTAssertTrue(sign.isEnabled)
+    }
+
     @MainActor func testDeliveryAndSettings() async throws {
         continueAfterFailure = false
         let hub = try await Pool.fresh(letters: true)
@@ -34,7 +52,7 @@ final class LetterDecisionUITests: XCTestCase {
         app.el("settings.pane.letters").click()
         app.el("settings.letters.setup").click()
         waitExists(app.el("settings.letters.public.copy"))
-        waitExists(app.el("settings.letters.code.copy"))
+        waitExists(app.el("settings.letters.partners.add"))
         app.el("settings.letters.reset").click()
         waitText(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "partner must")).firstMatch,
                  contains: "partner must")

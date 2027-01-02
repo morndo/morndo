@@ -5,6 +5,8 @@ import Foundation
 /// In-memory key and prompt for tests and the local stand-in.
 final class SoftwareLetterDevice: OwnerKeyDevice {
     private var record: OwnerRecord?
+    private var itemReference: Data?
+    private var vault: [LetterVaultSlot: Data] = [:]
     var enrollment = Data([1])
     var availability: SignerError?
     var refusal: SignerError?
@@ -23,9 +25,23 @@ final class SoftwareLetterDevice: OwnerKeyDevice {
     func insert(_ record: OwnerRecord) throws {
         guard self.record == nil else { throw SignerError.alreadyEnrolled }
         self.record = record
+        itemReference = Data(UUID().uuidString.utf8)
     }
 
-    func delete() throws { record = nil }
+    func reference() throws -> Data? { itemReference }
+    func delete(_ reference: Data) throws -> Bool {
+        guard itemReference == reference else { return false }
+        record = nil
+        itemReference = nil
+        return true
+    }
+
+    func read(_ slot: LetterVaultSlot) throws -> Data? { vault[slot] }
+    func write(_ data: Data?, to slot: LetterVaultSlot) throws { vault[slot] = data }
+
+    nonisolated(nonsending) func authorizePartnerChange() async throws {
+        if let refusal { throw refusal }
+    }
     func publicPoint(_ wrapped: Data) throws -> Data {
         try P256.Signing.PrivateKey(rawRepresentation: wrapped).publicKey.x963Representation
     }

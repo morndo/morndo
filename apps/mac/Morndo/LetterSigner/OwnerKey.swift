@@ -13,6 +13,10 @@ enum SignerError: String, LocalizedError {
     case keyLost = "The owner key is no longer usable. The fingerprints may have changed."
     case lockedOut = "Touch ID is locked. Unlock it before signing."
     case cancelled = "Not signed. Nothing was sent."
+    case keyChanged = "The key or partner changed. Open the confirmation again."
+    case invalidPartner = "Check that both full lines and the partner’s public key are correct."
+    case unconfirmedPartner = "These lines don’t match a confirmed partner. Compare keys in Settings → Letters before signing."
+    case letterSession = "Sign in to this trusted server before signing letters."
     case unavailable = "This Mac can’t use the owner key right now."
     case unsafeText = "The letter contains hidden characters or changes text direction."
     case unsupportedLetter = "This Mac can’t sign this letter format."
@@ -27,18 +31,20 @@ struct OwnerRecord: Codable {
     let enrollment: Data
 }
 
-protocol OwnerKeyDevice {
+protocol OwnerKeyDevice: LetterVault {
     func currentEnrollment() throws -> Data
     func read() throws -> OwnerRecord?
     func create() throws -> Data
     func insert(_ record: OwnerRecord) throws
-    func delete() throws
+    func reference() throws -> Data?
+    func delete(_ reference: Data) throws -> Bool
     nonisolated(nonsending) func authorizeSetup() async throws
+    nonisolated(nonsending) func authorizePartnerChange() async throws
     func publicPoint(_ wrapped: Data) throws -> Data
     nonisolated(nonsending) func sign(_ bytes: Data, wrapped: Data, check: () async throws -> Void) async throws -> Data
 }
 
-struct OwnerKey {
+struct OwnerKey: LetterVault {
     private let device: any OwnerKeyDevice
 
     #if DEBUG || LETTER_SIGNER_TESTS
@@ -56,8 +62,21 @@ struct OwnerKey {
         return try enroll(expectedEnrollment: enrollment)
     }
 
-    /// Called only after the owner confirms the old key should be discarded.
-    func forget() throws { try device.delete() }
+    func resetReference() throws -> Data {
+        guard let reference = try device.reference() else { throw SignerError.noKey }
+        return reference
+    }
+
+    func forget(_ reference: Data) throws {
+        guard try device.delete(reference) else { throw SignerError.keyChanged }
+    }
+
+    func read(_ slot: LetterVaultSlot) throws -> Data? { try device.read(slot) }
+    func write(_ data: Data?, to slot: LetterVaultSlot) throws { try device.write(data, to: slot) }
+
+    nonisolated(nonsending) func authorizePartnerChange() async throws {
+        try await device.authorizePartnerChange()
+    }
 
     func status() -> Result<String, SignerError> {
         do { return .success(try publicKey()) }
@@ -67,13 +86,6 @@ struct OwnerKey {
                 return .failure(.noKey)
             } catch { return .failure((error as? SignerError) ?? .unavailable) }
         } catch { return .failure((error as? SignerError) ?? .unavailable) }
-    }
-
-    /// Short fingerprint of the public key's Base64 text, using the same
-    /// digest as post's owner fingerprint.
-    static func comparisonCode(for publicKey: String) -> String {
-        SHA256.hash(data: Data(publicKey.utf8)).prefix(8).map { String(format: "%02x", $0) }
-            .enumerated().map { index, byte in index > 0 && index.isMultiple(of: 2) ? "-" + byte : byte }.joined()
     }
 
     static func accessGroup(appID: String?) throws -> String {
@@ -132,7 +144,7 @@ extension LetterSnapshot {
         }
         try await check()
         let nonce = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-        let expiresAt = UInt64(Date().timeIntervalSince1970) + 86_400
+        let expiresAt = UInt64(Date().timeIntervalSince1970) + 3_600
         let signature = try await owner.sign(self, nonce: nonce, expiresAt: expiresAt, check: check)
         try await check()
         return LetterApproval(letter: letter, nonce: nonce, expiresAt: expiresAt, signature: signature)
@@ -156,7 +168,7 @@ private struct EnclaveDevice: OwnerKeyDevice {
     }
 
     // Specify the app ID, even if a future build puts a shared group first.
-    private func item() throws -> [String: Any] {
+    private func item(account: String = "v1") throws -> [String: Any] {
         guard let task = SecTaskCreateFromSelf(nil) else { throw SignerError.unprovisioned }
         let appID = SecTaskCopyValueForEntitlement(task, "com.apple.application-identifier" as CFString, nil)
         let group = try OwnerKey.accessGroup(appID: appID as? String)
@@ -165,7 +177,7 @@ private struct EnclaveDevice: OwnerKeyDevice {
         return [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "com.morndo.Morndo.letter-owner",
-            kSecAttrAccount as String: "v1",
+            kSecAttrAccount as String: account,
             kSecAttrAccessGroup as String: group,
             kSecUseDataProtectionKeychain as String: true,
             kSecAttrSynchronizable as String: false,
@@ -200,12 +212,70 @@ private struct EnclaveDevice: OwnerKeyDevice {
         }
     }
 
-    func delete() throws {
-        switch SecItemDelete(try item() as CFDictionary) {
-        case errSecSuccess, errSecItemNotFound: return
+    func reference() throws -> Data? {
+        var query = try item()
+        query[kSecReturnPersistentRef as String] = true
+        return try copy(query)
+    }
+
+    func delete(_ reference: Data) throws -> Bool {
+        var query = try item()
+        query[kSecMatchItemList as String] = [reference]
+        switch SecItemDelete(query as CFDictionary) {
+        case errSecSuccess: return true
+        case errSecItemNotFound: return false
         case errSecMissingEntitlement: throw SignerError.unprovisioned
         default: throw SignerError.unavailable
         }
+    }
+
+    func read(_ slot: LetterVaultSlot) throws -> Data? {
+        var query = try item(account: slot.rawValue)
+        query[kSecReturnData as String] = true
+        return try copy(query)
+    }
+
+    private func copy(_ query: [String: Any]) throws -> Data? {
+        var result: CFTypeRef?
+        switch SecItemCopyMatching(query as CFDictionary, &result) {
+        case errSecSuccess:
+            guard let data = result as? Data else { throw SignerError.unavailable }
+            return data
+        case errSecItemNotFound: return nil
+        case errSecMissingEntitlement: throw SignerError.unprovisioned
+        default: throw SignerError.unavailable
+        }
+    }
+
+    func write(_ data: Data?, to slot: LetterVaultSlot) throws {
+        let query = try item(account: slot.rawValue)
+        guard let data else {
+            let status = SecItemDelete(query as CFDictionary)
+            if status != errSecItemNotFound { try checkWrite(status) }
+            return
+        }
+        let change = [kSecValueData as String: data]
+        let updated = SecItemUpdate(query as CFDictionary, change as CFDictionary)
+        guard updated == errSecItemNotFound else { try checkWrite(updated); return }
+        var attributes = query
+        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        attributes[kSecValueData as String] = data
+        let added = SecItemAdd(attributes as CFDictionary, nil)
+        try checkWrite(added == errSecDuplicateItem ? SecItemUpdate(query as CFDictionary, change as CFDictionary) : added)
+    }
+
+    private func checkWrite(_ status: OSStatus) throws {
+        switch status {
+        case errSecSuccess: return
+        case errSecMissingEntitlement: throw SignerError.unprovisioned
+        default: throw SignerError.unavailable
+        }
+    }
+
+    nonisolated(nonsending) func authorizePartnerChange() async throws {
+        let context = LAContext()
+        defer { context.invalidate() }
+        try await authenticate(context, reason: "Change a confirmed letter partner")
     }
 
     nonisolated(nonsending) func authorizeSetup() async throws {

@@ -57,33 +57,18 @@ struct LetterSnapshot: Sendable {
         // Match wire.rs. Keep the byte encoder total over null and empty
         // reply for the protocol check, but only sign real references.
         func validateReferences() throws {
-            func address(_ value: Substring) -> Bool {
-                value.utf8.count <= 64 && value.wholeMatch(of: /[a-z0-9][a-z0-9._-]*@[a-z0-9][a-z0-9._-]*/) != nil
-            }
-            func line(_ value: String) -> Bool {
-                guard let separator = value.firstIndex(of: "#"), address(value[..<separator]) else { return false }
-                let code = value[value.index(after: separator)...]
-                return code.wholeMatch(of: /[0-9abcdefghjkmnpqrstvwxyz]{25}[048cgmrw]/) != nil
-            }
             func reference(_ value: String) -> Bool {
                 let pieces = value.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
-                return (pieces.count == 1 || address(pieces[0])) && pieces.last?.wholeMatch(of: /[a-fA-F0-9]{16}/) != nil
+                return (pieces.count == 1 || LetterPartner.validAddress(pieces[0])) && pieces.last?.wholeMatch(of: /[a-fA-F0-9]{16}/) != nil
             }
-            guard line(senderLine), line(receiverLine), id.wholeMatch(of: /[a-fA-F0-9]{16}/) != nil,
-                  reference(thread), reply.map(reference) ?? true else { throw SignerError.unsupportedLetter }
+            guard LetterPartner.validLine(senderLine), LetterPartner.validLine(receiverLine), id.wholeMatch(of: /[a-fA-F0-9]{16}/) != nil,
+                  reference(thread), reply.map(reference) ?? (thread == id) else { throw SignerError.unsupportedLetter }
         }
 
         // Match post/src/text.rs. Refuse anything it would strip or replace.
         private static func validate(_ text: String, multiline: Bool) throws {
             for scalar in text.unicodeScalars {
-                switch scalar.value {
-                case 9, 10:
-                    if !multiline { throw SignerError.unsafeText }
-                case 0...31, 127...159, 0x061C, 0x200B, 0x200E, 0x200F, 0x2028...0x202E,
-                     0x2060, 0x2066...0x2069, 0xFEFF:
-                    throw SignerError.unsafeText
-                default: continue
-                }
+                guard !LetterText.refuses(scalar, multiline: multiline) else { throw SignerError.unsafeText }
             }
         }
     }
@@ -138,7 +123,7 @@ struct LetterApproval: Codable, Sendable {
     }
 }
 
-private extension Data {
+extension Data {
     init<T: FixedWidthInteger>(bigEndian number: T) {
         self = Swift.withUnsafeBytes(of: number.bigEndian) { Data($0) }
     }

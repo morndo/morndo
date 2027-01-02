@@ -375,8 +375,8 @@ struct DecisionPage: View {
 
     var body: some View {
         Group {
-            if let review = decision.letterReview {
-                LetterPage(model: model, decision: decision, review: review)
+            if decision.isLetter {
+                LetterPage(model: model, decision: decision, review: decision.letterReview)
             } else if let view = decision.view {
                 content(view)
             } else if let failure = decision.failure {
@@ -1098,7 +1098,7 @@ struct DecisionBar: View {
     @ViewBuilder private func bar(_ view: Cockpit.DecisionView) -> some View {
         let words = note(view)
         Group {
-            if decision.letterReview != nil {
+            if decision.isLetter {
                 LetterActions(model: model, decision: decision, view: view)
             } else if let target = decision.openLaneTarget {
                 HStack(spacing: 16) {

@@ -31,7 +31,7 @@ final class TopicModel {
         do {
             let loaded = try await hub.read(Cockpit.TopicView.self, "/topics/\(id.rawValue)")
             if let decision = loaded.goal?.decision, case .approve(let id, _) = TopicWords.offer(decision),
-               let (detail, letter) = try? await LetterReview.read(hub: hub, id: id), letter == nil, detail.letterDelivery == nil {
+               let (detail, letter, _) = try? await LetterReview.read(hub: hub, id: id), letter == nil, detail.letterDelivery == nil {
                 inlineDecision = id
             } else {
                 inlineDecision = nil
@@ -46,7 +46,7 @@ final class TopicModel {
     /// The Needs you box's approve: the decision the topic's goal waits for.
     func approve(_ decision: Cockpit.DecisionId) async {
         guard inlineDecision == decision,
-              let (_, letter) = try? await LetterReview.read(hub: hub, id: decision), letter == nil else { return }
+              let (_, letter, _) = try? await LetterReview.read(hub: hub, id: decision), letter == nil else { return }
         await run(.decisionApprove(.init(decisionId: decision)))
     }
 

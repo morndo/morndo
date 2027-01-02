@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import MorndoCore
 import Observation
@@ -45,14 +46,27 @@ final class AppModel {
     let auth: SignInModel
     let ownerKey: OwnerKey
     var lettersSettingsOpen = false
-    private var letterOutboxes: [URL: LetterOutbox] = [:]
+    private let letterStorage: LetterOutbox.Storage
+    private let sampleLetters: Bool
 
-    private var letterOutbox: LetterOutbox {
-        guard let address = url(for: module) else { return LetterOutbox() }
-        if let existing = letterOutboxes[address] { return existing }
-        let outbox = LetterOutbox(store: store, scope: address.absoluteString + "\n" + (options.viewer ?? ""))
-        letterOutboxes[address] = outbox
-        return outbox
+    private func letterOutbox() -> LetterOutbox {
+        let session = self.session
+        return LetterOutbox(storage: letterStorage) { [weak self] in
+            guard let self, self.session == session else { return nil }
+            if self.sampleLetters { return .software }
+            guard self.hubHasToken, let origin = self.currentOrigin,
+                  let pin = self.auth.pin(origin), let token = self.auth.token(origin),
+                  let workspace = self.workspace else { return nil }
+            let address = self.url(for: self.module)?.absoluteString ?? origin.value
+            let sessionID = Data(SHA256.hash(data: Data((address + "\n" + token.secret).utf8))).base64EncodedString()
+            return LetterOutbox.Scope(origin: origin.value, person: workspace.me.id.rawValue,
+                                      pin: pin.fingerprint, session: sessionID)
+        }
+    }
+
+    /// The app's own startup, including launches that open on a page other than Letters.
+    func startLetterMaintenance() {
+        try? letterStorage.prepare()
     }
 
     private(set) var module: Module = .gtm
@@ -208,12 +222,21 @@ final class AppModel {
         linkNow: @escaping () -> Date = { Date() }, linkRetryDelays: [Duration] = [.seconds(2), .seconds(8), .seconds(24)],
         themeState: ThemeState = .shared,
         signIn: SignInModel? = nil, signOutRetryDelays: [Duration] = [.seconds(10), .seconds(60), .seconds(300)],
-        display: DisplayOptionsWatcher? = nil, ownerKey: OwnerKey = OwnerKey()
+        display: DisplayOptionsWatcher? = nil, ownerKey: OwnerKey? = nil, sampleLetters: Bool = false
     ) {
+        #if DEBUG
+        let ownerKey = ownerKey ?? OwnerKey(device: SoftwareLetterDevice())
+        #else
+        let ownerKey = ownerKey ?? OwnerKey()
+        #endif
         self.themeState = themeState
         self.signOutRetryDelays = signOutRetryDelays
         self.options = options
         self.ownerKey = ownerKey
+        letterStorage = LetterOutbox.Storage(vault: ownerKey)
+        self.sampleLetters = sampleLetters
+        // Discard the old plaintext cache. It has no authenticated scope and cannot be migrated.
+        store.set(nil, for: .letterOutbox)
         if let display {
             self.display = display
         } else {
@@ -676,6 +699,7 @@ final class AppModel {
         guard let origin = currentOrigin, auth.state(origin) == .signedIn else { return }
         let ending = hub
         let address = url(for: module)
+        try? letterStorage.purge(origin: origin.value)
         stopHub()
         await auth.signOut(hub: ending, origin: origin)
         onQuestionSessionEnded?(origin)
@@ -765,6 +789,7 @@ final class AppModel {
             }
             if auth.state(origin) == .signingIn { stopHub(); return }
         }
+        try? letterStorage.purge(origin: origin.value)
         auth.ended(origin)
         hub.clearToken()
         onQuestionSessionEnded?(origin)
@@ -969,6 +994,8 @@ final class AppModel {
         }
         for task in tasks { await task.value }
         if self.session == session {
+            if views.contains(.queue) { try? await letterOutbox().reconcileTerminalApprovals(hub: hub) }
+            guard self.session == session else { return }
             hubAnswered = hubAnswered || sidebar.view != nil || brief.view != nil || workspace != nil
                 || [sidebar.readFailure, brief.readFailure, workspaceReadFailure].contains {
                     if case .http = $0 { return true }
@@ -1277,7 +1304,7 @@ final class AppModel {
         }
         reconcileManagerLane()
         if case .decision(let id) = next {
-            if decision?.id != id { decision = DecisionModel(hub: hub, id: id, outbox: letterOutbox) }
+            if decision?.id != id { decision = DecisionModel(hub: hub, id: id, outbox: letterOutbox()) }
         } else {
             decision = nil
         }

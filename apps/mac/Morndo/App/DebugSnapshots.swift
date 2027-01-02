@@ -74,6 +74,8 @@ enum DebugSnapshots {
                     model.lettersSettingsOpen = true
                 case step == "letter-end" && env["MORNDO_DEBUG_LETTERS"] != nil:
                     NotificationCenter.default.post(name: scrollLetterToEnd, object: nil)
+                case step == "letter-hidden" && env["MORNDO_DEBUG_LETTERS"] != nil:
+                    model.decision?.inspectsLetter.toggle()
                 case step == "letter-sign" && env["MORNDO_DEBUG_LETTERS"] != nil:
                     if let decision = model.decision {
                         Task { await decision.signLetter(with: model.ownerKey) { model.decision === decision } }

@@ -136,7 +136,7 @@ final class BriefModel {
 
     func approve(_ id: Cockpit.DecisionId, detail: Cockpit.DecisionView? = nil) async {
         #if os(macOS)
-        guard let (fresh, letter) = try? await LetterReview.read(hub: hub, id: id), letter == nil else { return }
+        guard let (fresh, letter, _) = try? await LetterReview.read(hub: hub, id: id), letter == nil else { return }
         let current: Cockpit.DecisionView? = fresh
         #else
         let current = detail ?? details[id]
