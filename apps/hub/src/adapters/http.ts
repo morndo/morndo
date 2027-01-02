@@ -31,6 +31,9 @@ import { OUTSIDE_PASS_MS, outsideBody, type OutsideInbox } from "../application/
 import { OutsideStore } from "./outside-store.ts";
 import { pageInput } from "./page-input.ts";
 import { PageStore } from "./page-store.ts";
+import { OverviewStore } from "./overview-store.ts";
+import { overviewAudience } from "../application/overview-changes.ts";
+import { overviewInput } from "../application/overview-input.ts";
 import type { DeliverText } from "../application/board-inbox.ts";
 import { fleetDeliveries } from "./fleet-deliveries.ts";
 import { DecisionLater } from "../application/decision-later.ts";
@@ -55,8 +58,8 @@ import { SessionLanes } from "../application/session-lanes.ts";
 import { FleetClient } from "@morndo/fleet-client";
 import { apiKeyFleet } from "./api-key-fleet.ts";
 import { principalSigner } from "./principal-signer.ts";
-import { commentItemSource, validate, type AccountItem, type AppLinkCollect, type AppLinkRequest, type CommentPage, type CommentPageView, type ErrorCode, type Event } from "@morndo/cockpit-api";
-import { handleCockpit, writeCockpitError } from "./cockpit-routes.ts";
+import { commentItemSource, overviewForTopics, OVERVIEW_MAX_BYTES, validate, type AccountItem, type AppLinkCollect, type AppLinkRequest, type CommentPage, type CommentPageView, type ErrorCode, type Event } from "@morndo/cockpit-api";
+import { handleCockpit, readCockpitJson, sendOverview, writeCockpitError, writeCockpitJson } from "./cockpit-routes.ts";
 import { readSignIn } from "../application/cockpit-signin.ts";
 import { relayCockpitSessions } from "./session-relay.ts";
 import type { PresenceService } from "../application/presence-service.ts";
@@ -102,6 +105,8 @@ import { redactFeed, redactResponse } from "./view-redact.ts";
 import { RateLimiter, takeAll, type BucketConfig, type Taken } from "./rate-limit.ts";
 
 const COOKIE = "__Host-morndo";
+const COCKPIT_OVERVIEW = "/api/cockpit/overview";
+const AGENT_OVERVIEW = "/api/agent/overview";
 const DEVICE_REVOKE = /^\/api\/devices\/([\w-]{1,64})\/revoke$/;
 
 // A member answers a Mac's link request (S8b) with the same page as the owner; the handler refuses any other kind.
@@ -413,6 +418,7 @@ export function startHttp(p: {
     // the token exchange, the link routes) create a file or a device. They answer 503 `unavailable` as an ApiError (the
     // catch below), and are counted in flight while they run. A step-up and a sign-out are not held: a sign-out is a
     // revocation, and the Mac's step-up is the same ceremony as the web's, which a hold already lets through.
+    if (path === COCKPIT_OVERVIEW && method === "PUT") return true;
     if (path === "/api/cockpit/actions" || path === "/api/cockpit/uploads" || path === "/api/cockpit/auth/sheet"
       || path === "/api/cockpit/auth/token" || path.startsWith("/api/cockpit/auth/link")) return true;
     if (path.startsWith("/api/pair/app/step-up/")) return false;
@@ -821,7 +827,8 @@ export function startHttp(p: {
     return typeof auth === "string" && /^Bearer\s+/i.test(auth) ? auth.replace(/^Bearer\s+/i, "").trim() : null;
   }
 
-  function agentCaller(req: IncomingMessage, res: ServerResponse, agents: AgentAccess, managerOnly = false, tokenName = false) {
+  function agentCaller(req: IncomingMessage, res: ServerResponse, agents: AgentAccess, managerOnly = false, tokenName = false,
+    refuse: (status: number, error: string) => void = (status, error) => json(res, status, { error })) {
     const laneHeader = req.headers["x-morndo-lane"];
     // A caller that has spent its refusals is turned away before any token is looked up (guessing costs nothing).
     limited(buckets.agentRefusals.peek(callerOf(req)));
@@ -832,13 +839,13 @@ export function startHttp(p: {
       if (who.token) limited(buckets.agentCalls.take(who.token.id));
       else limited(buckets.agentRefusals.take(callerOf(req)));
       const badLane = who.refused === "lane_needed" || who.refused === "bad_name";
-      if (managerOnly && badLane) json(res, 403, { error: "manager only" });
-      else json(res, badLane ? 400 : 401, { error: who.refused });
+      if (managerOnly && badLane) refuse(403, "manager only");
+      else refuse(badLane ? 400 : 401, who.refused);
       return null;
     }
     limited(buckets.agentCalls.take(who.token.id));
     if (managerOnly && who.token.role !== "manager") {
-      json(res, 403, { error: "manager only" });
+      refuse(403, "manager only");
       return null;
     }
     return who;
@@ -867,6 +874,66 @@ export function startHttp(p: {
   const outside = new OutsideStore(p.store);
   const pages = new PageStore(p.store);
   const agentAccess = p.board?.agents ?? p.memory?.agents ?? p.relayAgents;
+
+  function overviewTopicReader(person: string): ((id: string) => boolean) | null {
+    const topics = rights.readable(person);
+    return topics === null ? null : id => topics.has(id) && work.topic(id) !== null;
+  }
+
+  async function managerOverview(req: IncomingMessage, res: ServerResponse, method: string) {
+    const headers = secureHeaders();
+    const refuse = (status: number) => writeCockpitError(res, headers, status, cockpitErrorCode(status),
+      status === 401 ? "Supply the Manager's agent token." : "Use the Manager's own agent token.");
+    if (!agentAccess) return refuse(401);
+    const who = agentCaller(req, res, agentAccess, true, false, refuse);
+    if (!who) return;
+    if (who.token.scopes.length) return refuse(403);
+    if (method !== "PUT") {
+      const latest = overview.latest();
+      if (latest && !("sheet" in latest)) {
+        return sendOverview(req, res, { ...headers, "Overview-Version": String(latest.version) }, null);
+      }
+      return sendOverview(req, res, headers, latest);
+    }
+
+    const params = new URL(req.url ?? "/", "http://hub").searchParams;
+    const dry = params.get("dry") === "1";
+    if (params.size && (!dry || params.size !== 1)) {
+      return writeCockpitError(res, headers, 400, "badRequest", "Use dry=1 to validate without saving.");
+    }
+    if (req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+      return writeCockpitError(res, headers, 415, "unsupportedMediaType", "Send the overview as JSON.");
+    }
+    // Allow room for the expectedVersion envelope, while enforcing the sheet's own UTF-8 limit below.
+    const read = await readCockpitJson(req, OVERVIEW_MAX_BYTES + 1024, "overview request", true);
+    if (!read.ok) {
+      return writeCockpitError(res, headers, read.status, read.code, read.detail, read.status === 413 ? { Connection: "close" } : {});
+    }
+    const token = p.store.agentToken(who.token.id);
+    if (!token || token.revokedAt !== null) return refuse(401);
+    const input = overviewInput(read.value);
+    if (input.status === 413) return writeCockpitError(res, headers, 413, "payloadTooLarge", "The sheet exceeds 256 KiB.");
+    if (input.status === 422) {
+      return writeCockpitJson(res, headers, 422, {
+        ...cockpitProblem(422, "badRequest", "An overview field is invalid."), errors: [input.error],
+      });
+    }
+    if (dry) return writeCockpitJson(res, headers, 200, { version: overview.version() + 1 });
+    const saved = overview.put(input.expectedVersion, input.json);
+    if (!saved) {
+      return writeCockpitJson(res, headers, 409, {
+        ...cockpitProblem(409, "conflict", "The overview changed. Read the current sheet before pushing again."),
+        errors: [{ path: "/expectedVersion", message: "The version is stale." }],
+      });
+    }
+    try {
+      const who = overviewAudience(saved.previous, input.sheet, p.store, rights, id => work.topic(id) !== null);
+      cockpitFeed.publish([{ type: "overview.changed" }], who);
+    } catch {
+      log.error("The overview was saved but its change could not be published.");
+    }
+    return writeCockpitJson(res, headers, 200, { version: saved.version });
+  }
   const agentIdentity = (res: ServerResponse, who: NonNullable<ReturnType<typeof agentCaller>>) =>
     json(res, 200, { actor: who.actor, token: { id: who.token.id, name: who.token.name, role: who.token.role, scopes: who.token.scopes } });
 
@@ -1117,6 +1184,8 @@ export function startHttp(p: {
 
   async function api(req: IncomingMessage, res: ServerResponse, path: string) {
     const method = req.method ?? "GET";
+    if (path === COCKPIT_OVERVIEW && method === "PUT") return managerOverview(req, res, method);
+    if (path === AGENT_OVERVIEW && (method === "GET" || method === "HEAD")) return managerOverview(req, res, method);
     if (path.startsWith("/api/agent/relay/")) {
 
       if (!relay || method !== "POST") return json(res, 404, { error: "not_found" });
@@ -1175,6 +1244,12 @@ export function startHttp(p: {
         members: () => membersView(principal.name, p.store.people(), p.store.pendingInvitations(clock()), rights.grants.held()),
         accounts: () => readAccountViews().accounts,
         usage: () => readAccountViews().usage,
+        overview: person => {
+          const view = overview.read();
+          if (!view) return null;
+          const canRead = overviewTopicReader(person);
+          return canRead === null ? view : overviewForTopics(view, canRead);
+        },
         pulls: readPulls,
         rights,
         access: topicId => topicAccess.view(topicId),
@@ -1760,9 +1835,11 @@ export function startHttp(p: {
     try {
       path = new URL(req.url ?? "/", "http://hub").pathname;
       const method = req.method ?? "GET";
+      const managerOverviewWrite = path === COCKPIT_OVERVIEW && method === "PUT";
+      const managerOverviewRead = path === AGENT_OVERVIEW && (method === "GET" || method === "HEAD");
       // Apply the outside allowlist before dispatch, including relay and routes whose services are off.
       const bearer = path.startsWith("/api/agent/") ? agentBearer(req) : null;
-      if (bearer && agentAccess) {
+      if (bearer && agentAccess && !managerOverviewRead) {
         limited(buckets.agentRefusals.peek(callerOf(req)));
         if (agentAccess.outsideOnly(bearer)) {
           if (path === "/api/agent/whoami" && method === "GET") {
@@ -1779,7 +1856,7 @@ export function startHttp(p: {
       if (path === "/api/health" && (req.method === "GET" || req.method === "HEAD")) return health(req, res);
       // The agents' routes carry their own identity (a bearer token), and a lane on another node reaches the hub through
       // the proxy as a tagged device, with no identity header (ADR-0012 decision 4).
-      if (!path.startsWith("/api/agent/") && !proxyOk(req)) throw new HttpError(403, "not from the principal's network identity");
+      if (!path.startsWith("/api/agent/") && !managerOverviewWrite && !proxyOk(req)) throw new HttpError(403, "not from the principal's network identity");
       if (path.startsWith("/api/")) {
         const heldWrite = refusesWhenHeld(method, path);
         if (heldWrite && heldNow()) {
@@ -1803,7 +1880,7 @@ export function startHttp(p: {
     } catch (e) {
       const status = e instanceof HttpError ? e.status : 500;
       if (status === 500) log.error(`${req.method ?? "?"} request failed`, e);            // no URL: it may be what failed to parse
-      if (!res.headersSent && (path === "/api/cockpit" || path.startsWith("/api/cockpit/"))) {
+      if (!res.headersSent && (path === "/api/cockpit" || path.startsWith("/api/cockpit/") || path === AGENT_OVERVIEW)) {
         const detail = status === 500 ? "The cockpit could not finish the request." : (e instanceof Error ? e.message : "The cockpit could not finish the request.");
         const extra = e instanceof HttpError ? e.headers : {};
         writeCockpitError(res, secureHeaders(), status, cockpitErrorCode(status), detail, extra);
@@ -1837,6 +1914,7 @@ export function startHttp(p: {
   const rights = new CockpitRights({ store: p.store, laneTopic: laneTopicOf });
   const forWhom = (event: Event) => rights.audience(event);
   const cockpitFeed = new CockpitFeed(clock, undefined, undefined, (person, frame) => rights.sees(person, frame));
+  const overview = new OverviewStore(p.store);
   const pageChanged = (slug: string) => {
     cockpitFeed.publish([{ type: "page.changed", slug }], { actor: OWNER_ID, audience: [OWNER_ID] });
   };

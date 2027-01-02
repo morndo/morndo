@@ -1014,6 +1014,9 @@ export type FeedEvent1 =
       type: "release.changed";
     }
   | {
+      type: "overview.changed";
+    }
+  | {
       pullId: PullId;
       type: "pull.changed";
     }
@@ -1559,6 +1562,9 @@ export type Event =
       type: "release.changed";
     }
   | {
+      type: "overview.changed";
+    }
+  | {
       pullId: PullId;
       type: "pull.changed";
     }
@@ -1810,6 +1816,9 @@ export type FeedEvent2 = {
   | {
       decisionId: DecisionId;
       type: "release.changed";
+    }
+  | {
+      type: "overview.changed";
     }
   | {
       pullId: PullId;
@@ -2180,6 +2189,27 @@ export type OutcomeKind =
   | "switchedOff"
   | "added"
   | "stopped";
+/**
+ * Project health state.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "OverviewHealthState".
+ */
+export type OverviewHealthState = "ok" | "warn" | "bad" | "idle";
+/**
+ * State of a piece of project work.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "OverviewPartState".
+ */
+export type OverviewPartState = "live" | "day" | "none" | "stuck" | "you" | "calm";
+/**
+ * Project strip segment state.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "OverviewStripState".
+ */
+export type OverviewStripState = "live" | "dated" | "open" | "stuck";
 /**
  * Pin kind for the cockpit.
  *
@@ -8668,6 +8698,246 @@ export interface NightStat {
          */
         text: string;
       };
+}
+/**
+ * A project issue on the overview.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "OverviewBurn".
+ */
+export interface OverviewBurn {
+  at: string;
+  detail: string;
+  project: string;
+  title: string;
+}
+/**
+ * Counts of work on a project.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "OverviewCounts".
+ */
+export interface OverviewCounts {
+  dated: number;
+  live: number;
+  undated: number;
+}
+/**
+ * Finished project work.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "OverviewDone".
+ */
+export interface OverviewDone {
+  at: string;
+  line: string;
+  what: string;
+}
+/**
+ * Project health and its short label.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "OverviewHealth".
+ */
+export interface OverviewHealth {
+  state: OverviewHealthState;
+  word: string;
+}
+/**
+ * A dependency holding up some work.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "OverviewHold".
+ */
+export interface OverviewHold {
+  what: string;
+  who: string;
+}
+/**
+ * The next dated or undated project milestone.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "OverviewNext".
+ */
+export interface OverviewNext {
+  day: string | null;
+  word: string;
+}
+/**
+ * A non-financial project metric.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "OverviewNumber".
+ */
+export interface OverviewNumber {
+  label: string;
+  sub: string;
+  value: string;
+}
+/**
+ * A piece of project work.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "OverviewPart".
+ */
+export interface OverviewPart {
+  day: string | null;
+  line: string;
+  name: string;
+  state: OverviewPartState;
+  step: number;
+  word: string;
+}
+/**
+ * Project status as of the last Manager review.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "OverviewProject".
+ */
+export interface OverviewProject {
+  at: string;
+  counts: OverviewCounts;
+  /**
+   * @maxItems 10
+   */
+  done: OverviewDone[];
+  health: OverviewHealth;
+  /**
+   * @maxItems 6
+   */
+  holds: OverviewHold[];
+  id: string;
+  line: string;
+  name: string;
+  next: OverviewNext;
+  /**
+   * @maxItems 6
+   */
+  numbers: OverviewNumber[];
+  /**
+   * @maxItems 30
+   */
+  parts: OverviewPart[];
+  /**
+   * @maxItems 6
+   */
+  steps: string[];
+  /**
+   * @maxItems 30
+   */
+  strip: OverviewStrip[];
+  topicId: TopicId | null;
+}
+/**
+ * A segment of the project strip, expressed as a fraction.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "OverviewStrip".
+ */
+export interface OverviewStrip {
+  share: number;
+  state: OverviewStripState;
+}
+/**
+ * The complete replacement sheet and the current version, or zero for the first sheet.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "OverviewPut".
+ */
+export interface OverviewPut {
+  expectedVersion: number;
+  sheet: OverviewSheet;
+}
+/**
+ * The Manager's overview sheet.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "OverviewSheet".
+ */
+export interface OverviewSheet {
+  at: string;
+  /**
+   * @maxItems 60
+   */
+  burns: OverviewBurn[];
+  lede: string | null;
+  /**
+   * @maxItems 20
+   */
+  projects: OverviewProject[];
+  /**
+   * @maxItems 60
+   */
+  shipped: OverviewShipped[];
+  shippedSince: string;
+  work: OverviewWork;
+}
+/**
+ * Something a project shipped.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "OverviewShipped".
+ */
+export interface OverviewShipped {
+  at: string;
+  project: string;
+  text: string;
+}
+/**
+ * Hourly agent activity in one time zone, grouped by provider.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "OverviewWork".
+ */
+export interface OverviewWork {
+  /**
+   * @maxItems 6
+   */
+  providers: OverviewWorkProvider[];
+  zone: string;
+}
+/**
+ * Up to fourteen days of activity for a provider.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "OverviewWorkProvider".
+ */
+export interface OverviewWorkProvider {
+  /**
+   * @maxItems 14
+   */
+  days: OverviewWorkDay[];
+  provider: string;
+}
+/**
+ * Hourly activity as a percentage of the provider's peak, in local clock order.
+ * An unknown hour or day is null.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "OverviewWorkDay".
+ */
+export interface OverviewWorkDay {
+  date: string;
+  hours: (number | null)[] | null;
+}
+/**
+ * The version of the saved sheet, or the version a successful dry run would save.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "OverviewVersion".
+ */
+export interface OverviewVersion {
+  version: number;
+}
+/**
+ * The current sheet as the caller may read it, with its version for whole-office readers.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "OverviewView".
+ */
+export interface OverviewView {
+  sheet: OverviewSheet | null;
+  version?: number;
 }
 /**
  * A page's entry in the owner's list.

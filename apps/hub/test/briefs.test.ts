@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { lintBrief } from "@morndo/domain";
-import type { DecisionView } from "@morndo/cockpit-api";
+import { contractVersion, type DecisionView } from "@morndo/cockpit-api";
 import { DecisionItemSchema } from "@morndo/protocol";
 import { parseBriefMarkdown } from "../src/adapters/brief-template.ts";
 import { ledgerReader } from "../src/adapters/ledger.ts";
@@ -130,7 +130,7 @@ it("restricts PNG GET and HEAD to the owner of the exact decision version", asyn
   const head = await get(path, "HEAD");
   expect(head.status).toBe(200);
   expect(head.headers.get("content-type")).toBe("image/png");
-  expect(head.headers.get("cockpit-contract")).toBe("1.24.0");
+  expect(head.headers.get("cockpit-contract")).toBe(contractVersion);
   expect(head.headers.get("cache-control")).toBe("private, no-store");
   expect(head.headers.get("x-content-type-options")).toBe("nosniff");
   expect(head.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
