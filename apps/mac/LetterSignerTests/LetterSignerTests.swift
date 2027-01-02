@@ -164,6 +164,27 @@ final class LetterSignerTests: XCTestCase {
         }
     }
 
+    func testOneHourApprovalLifetime() async throws {
+        let owner = OwnerKey(device: TestDevice())
+        _ = try owner.enroll()
+        let frozen = try snapshot()
+        let before = UInt64(Date.now.timeIntervalSince1970)
+        let approval = try await frozen.sign(with: owner) { frozen }
+        XCTAssertGreaterThanOrEqual(approval.expiresAt, before + 3_600)
+        XCTAssertLessThanOrEqual(approval.expiresAt, UInt64(Date.now.timeIntervalSince1970) + 3_600)
+    }
+
+    func testNewThreadMustEqualLetterID() throws {
+        let draft = try snapshot(["thread": "0000000000000000", "reply": NSNull()])
+        XCTAssertThrowsError(try draft.letter.validateReferences())
+    }
+
+    func testRefusesUnicodePropertiesAndBlankGlyphs() throws {
+        for invisible in ["\u{200D}", "\u{00AD}", "\u{FE0F}", "\u{2800}", "\u{1D159}", "\u{0600}"] {
+            XCTAssertThrowsError(try snapshot(["body": "before\(invisible)after\n"]))
+        }
+    }
+
     func testBuildNeedsThePrivateAppID() throws {
         refused(.unprovisioned, try OwnerKey.accessGroup(appID: nil))
         refused(.unprovisioned, try OwnerKey.accessGroup(appID: "com.morndo.Morndo"))

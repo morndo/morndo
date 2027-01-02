@@ -142,7 +142,7 @@ import Testing
         decision.showLetterRange(99...301, height: 400, width: 500)
         #expect(decision.didReadLetter)
         decision.showLetterRange(0...100, height: 500, width: 400)
-        #expect(decision.didReadLetter)
+        #expect(decision.didReadLetter == false)
     }
 
     @Test func signingWithUnreadTextDoesNotAskForAFingerprint() async throws {
@@ -166,6 +166,56 @@ import Testing
         let title = LetterDeliveryWords.title(delivery, state: .answered)
         let detail = LetterDeliveryWords.detail(delivery.reason)
         #expect([title, detail].compactMap { $0 }.joined(separator: ". ") == "On its way. The mailbox hasn't confirmed it yet.")
+    }
+
+    @Test func unconfirmedPartnerCannotReceiveAnApproval() async throws {
+        let hub = MockHub.gtm()
+        reply(hub, letter: letter())
+        let signer = SoftwareLetterDevice()
+        let owner = OwnerKey(device: signer)
+        _ = try await owner.setUp()
+        let decision = DecisionModel(hub: hub, id: "d1")
+        await decision.load()
+        decision.showLetterRange(0...400, height: 400, width: 500)
+        await decision.signLetter(with: owner)
+        #expect(signer.prompts == 0)
+        #expect(hub.commands.isEmpty)
+    }
+
+    @Test func expiredOrRefusedApprovalDoesNotBlockAnOpenLetter() async throws {
+        let hub = MockHub.gtm()
+        reply(hub, letter: letter())
+        let owner = OwnerKey(device: SoftwareLetterDevice())
+        _ = try await owner.setUp()
+        let decision = DecisionModel(hub: hub, id: "d1")
+        await decision.load()
+        decision.showLetterRange(0...400, height: 400, width: 500)
+        hub.failCommands(HubFailure.http(status: 403, problem: nil))
+        await decision.signLetter(with: owner)
+        #expect(hub.commands.count == 1)
+        #expect(decision.letterCanAnswer)
+    }
+
+    @Test func aReopenedChangedDraftNeverRetriesTheOldApproval() async throws {
+        let hub = MockHub.gtm()
+        reply(hub, letter: letter())
+        let owner = OwnerKey(device: SoftwareLetterDevice())
+        _ = try await owner.setUp()
+        let store = MemoryStore()
+        let decision = DecisionModel(hub: hub, id: "d1", outbox: LetterOutbox(store: store))
+        await decision.load()
+        decision.showLetterRange(0...400, height: 400, width: 500)
+        hub.failCommands(HubFailure.unreachable("lost reply"))
+        await decision.signLetter(with: owner)
+        let attempts = hub.commands.count
+        #expect(attempts == 2)
+        reply(hub, letter: letter(body: "A replacement draft.\n"))
+        let reopened = DecisionModel(hub: hub, id: "d1", outbox: LetterOutbox(store: store))
+        await reopened.load()
+        #expect(reopened.canRetryLetter == false)
+        await reopened.retryLetter()
+        #expect(hub.commands.count == attempts)
+        #expect(store.string(for: .letterOutbox) == nil)
     }
 
     @Test func largestTextUsesTheFullReadingScale() {
