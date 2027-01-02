@@ -46,4 +46,14 @@ struct PhoneJumpTests {
         let rows = try [own, activity, row("other", author: "guest")]
         #expect(PhoneJumps(rows, me: "reader").unread(since: seen) == nil)
     }
+
+    @Test(arguments: ["waiting", "failed", "uncertain"])
+    func incompleteDeliveryDoesNotReplaceTheQuestion(_ state: String) throws {
+        var send = try row("send")
+        send.delivery = .init(at: nil, echoId: nil, reason: nil, state: state)
+        let rows = try [row("question"), row("answer", "agent"), send]
+        let jumps = PhoneJumps(rows, me: "reader")
+        #expect(jumps.previous(nil) == "question")
+        #expect(jumps.answer?.id == "answer")
+    }
 }

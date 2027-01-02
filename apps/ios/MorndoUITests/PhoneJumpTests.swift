@@ -29,7 +29,8 @@ import XCTest
         let row = app.staticTexts[words]
         XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 5))
         let y = row.frame.minY
-        XCTAssertEqual(y, app.scrollViews.firstMatch.frame.minY + 12, accuracy: 2)
+        let transcript = app.scrollViews.containing(.staticText, identifier: words).firstMatch
+        XCTAssertEqual(y, transcript.frame.minY + 12, accuracy: 2)
         return y
     }
 
@@ -70,6 +71,19 @@ import XCTest
         previous.tap()
         let y = atTop("Which paper?")
         let words = "Check the trim"
+        try await post(words)
+        XCTAssertTrue(app.staticTexts[words].waitForExistence(timeout: 12))
+        XCTAssertEqual(app.staticTexts["Which paper?"].frame.minY, y, accuracy: 2)
+        app.terminate()
+        open()
+        picture("unread")
+        _ = atTop(words)
+        app.terminate()
+        open()
+        XCTAssertTrue(newest.waitForNonExistence(timeout: 5))
+    }
+
+    private func post(_ words: String) async throws {
         var request = URLRequest(url: URL(string: address + "/api/cockpit/actions")!)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -79,12 +93,39 @@ import XCTest
         """.utf8)
         let (_, response) = try await URLSession.shared.data(for: request)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-        XCTAssertTrue(app.staticTexts[words].waitForExistence(timeout: 12))
-        XCTAssertEqual(app.staticTexts["Which paper?"].frame.minY, y, accuracy: 2)
+    }
+
+    func testAnswerOnTabReturn() async throws {
+        open()
+        XCTAssertTrue(jump.waitForExistence(timeout: 8))
+        if newest.exists { newest.tap() }
+        app.buttons.matching(NSPredicate(format: "label == 'Brief'")).firstMatch.tap()
+        try await post("Check the blue stock")
+        manager.tap()
+        _ = atTop("Check the blue stock")
         app.terminate()
         open()
-        picture("unread")
-        _ = atTop(words)
+        XCTAssertTrue(newest.waitForNonExistence(timeout: 5))
+    }
+
+    func testInlinePrompts() {
+        open()
+        XCTAssertTrue(jump.waitForExistence(timeout: 8))
+        let suggestion = app.buttons["What waits for me?"]
+        XCTAssertEqual(jump.frame.midY, suggestion.frame.midY, accuracy: 2)
+        XCTAssertGreaterThanOrEqual(jump.frame.width, 44)
+    }
+
+    func testWritingHoldsTheRow() async throws {
+        open()
+        field.tap()
+        field.typeText("Still writing")
+        let row = app.staticTexts["The proof is ready."]
+        let y = row.frame.minY
+        try await post("Check the blue ink")
+        XCTAssertTrue(app.staticTexts["Check the blue ink"].waitForExistence(timeout: 12))
+        XCTAssertTrue(newest.waitForExistence(timeout: 5))
+        XCTAssertEqual(row.frame.minY, y, accuracy: 2)
     }
 
     func testAgentFindsAQuestionBeyondTwoPages() {
@@ -108,6 +149,7 @@ import XCTest
         XCTAssertTrue(app.keyboards.firstMatch.exists)
         XCTAssertTrue(newest.isHittable)
         XCTAssertLessThanOrEqual(newest.frame.maxY, field.frame.minY)
+        _ = atTop("Which cover?")
         picture("keyboard")
     }
 
@@ -115,6 +157,7 @@ import XCTest
         open(["--capture-width", "320"])
         jump.tap()
         XCTAssertTrue(newest.isHittable)
+        _ = atTop("Which cover?")
         picture("narrow")
     }
 
@@ -123,6 +166,7 @@ import XCTest
         jump.tap()
         XCTAssertTrue(newest.isHittable)
         XCTAssertLessThanOrEqual(newest.frame.maxY, field.frame.minY)
+        _ = atTop("Which cover?")
         picture("largest")
     }
 }
