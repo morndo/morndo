@@ -138,7 +138,7 @@
         {/if}
       {:else if done && view.identity}
         <p class="ok" role="status"><b>Works again</b></p>
-        <p class="ok" role="status">signed in as {view.identity.email}{view.identity.plan ? ` (${view.identity.plan})` : ""}</p>
+        <p class="ok" role="status">{view.identity.email ? `signed in as ${view.identity.email}` : "Signed in"}{view.identity.plan ? ` (${view.identity.plan})` : ""}</p>
         {#if duplicateEmailLine}<p class="note" role="status">{duplicateEmailLine}</p>{/if}
       {:else if failed}
         <p class="err" role="alert">{problemWords(view.problem, view.phase)}</p>

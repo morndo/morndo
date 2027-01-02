@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { cursorStatusCases } from "../../../test/fixtures/cursor-status.ts";
 import type { RunPlan } from "../src/application/ports.ts";
 import { acceptsSubscription, assertSubscription, isStatusRefusal, readAuth, statusOf, StatusRefused, ClaudeRuntime, turnCheckTimeoutMs } from "../src/adapters/runtime-claude.ts";
 import { CodexRuntime } from "../src/adapters/runtime-codex.ts";
@@ -131,37 +132,14 @@ describe("subscription login", () => {
     expect(await cursor.loginStatus(dir)).toBe("missing");
   });
 
-  it.each([
-    ["a tick", "  ✓  LOGGED IN (UNABLE TO FETCH USER DETAILS)\n"],
-    ["a login banner", "✓ Login successful!\nLogged in (unable to fetch user details)\n"],
-  ])("launches Cursor when status has %s and no user details", async (_name, stdout) => {
+  it.each(cursorStatusCases)("checks Cursor launch status for %s", async (_name, signedIn, stdout, stderr: string = "", _email: string | null = null, exitCode: number = 0) => {
     const dir = mkdtempSync(join(tmpdir(), "morndo-login-"));
     dirs.push(dir);
     const bin = join(dir, "agent.mjs");
-    writeFileSync(bin, `process.stdout.write(${JSON.stringify(stdout)});\n`);
-    const cursor = new CursorRuntime(bin, {});
-    const plan: RunPlan = {
-      lease: "l1", connection: "seat", ref: null, configDir: dir, model: "m", effort: "high",
-      workspace: dir, deny: [], reservation: 0, probe: false, subscription: true,
-    };
-    expect(await cursor.loginStatus(dir)).toBe("ok");
-    await expect(cursor.execute(plan, [])).resolves.toMatchObject({ status: 0 });
-  });
-
-  it.each([
-    ["an expired session", "Logged in (session expired; please log in again)\n"],
-    ["an API key in brackets", "Logged in (API key)\n"],
-    ["a suffix on the fallback status", "Logged in (unable to fetch user details) (expired)\n"],
-    ["an empty identity", "✓ Logged in as \n"],
-    ["an email and an API key on stdout", "Logged in as demo@example.com\nUsing an API key\n"],
-    ["fallback status and an API key on stderr", "Login successful!\nLogged in (unable to fetch user details)\n", "WARNING: API_KEY mode\n"],
-    ["a JSON method and an API key on stderr", '{"authMethod":"cursor.com"}\n', "Using an API key\n"],
-  ] as const)("refuses Cursor subscription status with %s", async (_name, stdout, stderr: string = "") => {
-    const dir = mkdtempSync(join(tmpdir(), "morndo-login-"));
-    dirs.push(dir);
-    const bin = join(dir, "agent.mjs");
-    writeFileSync(bin, `process.stdout.write(${JSON.stringify(stdout)});\nprocess.stderr.write(${JSON.stringify(stderr)});\n`);
-    await expect(assertSubscription(bin, ["status"], {}, "cursor")).rejects.toThrow("not the subscription");
+    writeFileSync(bin, `process.stdout.write(${JSON.stringify(stdout)});\nprocess.stderr.write(${JSON.stringify(stderr)});\nprocess.exitCode = ${exitCode};\n`);
+    const check = assertSubscription(bin, ["status"], {}, "cursor");
+    if (signedIn === "ok") await expect(check).resolves.toBeUndefined();
+    else await expect(check).rejects.toThrow("not the subscription");
   });
 
   it("names a denied or killed status check instead of a missing binary or a sign-out", async () => {
