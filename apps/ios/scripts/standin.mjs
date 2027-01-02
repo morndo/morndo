@@ -1,4 +1,4 @@
-import { sampleOverview } from "../../cockpit-standin/src/sample.ts";
+import { sampleOverview } from "../../cockpit-standin/src/overview.ts";
 import { cardOf } from "@morndo/domain";
 import { start } from "../../cockpit-standin/src/main.ts";
 import { artwork } from "../../cockpit-standin/src/artwork.ts";
