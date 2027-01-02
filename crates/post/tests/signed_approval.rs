@@ -709,7 +709,9 @@ fn review_expired_outbox_cannot_leave_via_inbox_or_another_release() {
         let f = Fixture::at(mail, &proxy.url);
         let draft = f.a.json(&["send", "reed@cove", BODY]);
         let id = draft["id"].as_str().unwrap();
-        let proof = f.signer.sign(f.a.json(&["approval", id]), &nonce(), NOW + 10);
+        let proof = f
+            .signer
+            .sign(f.a.json(&["approval", id]), &nonce(), NOW + 10);
         proxy.fail_requests(|path, _| (path == "/send").then_some(503));
         assert_eq!(f.a.release(id, &proof).code, Some(75));
         assert_eq!(f.a.state()["letters"][0]["state"], "held");
@@ -720,13 +722,21 @@ fn review_expired_outbox_cannot_leave_via_inbox_or_another_release() {
         } else {
             let other = f.a.json(&["send", "reed@cove", "The next seed tray."]);
             let other_id = other["id"].as_str().unwrap();
-            let proof = f.signer.sign(f.a.json(&["approval", other_id]), &nonce(), NOW + 100);
+            let proof = f
+                .signer
+                .sign(f.a.json(&["approval", other_id]), &nonce(), NOW + 100);
             f.a.release(other_id, &proof).ok();
         }
         let state = f.a.state();
         assert_eq!(state["outbox"], json!([]));
         assert_eq!(state["letters"][0]["state"], "discarded");
-        assert!(!f.b.json(&["list"])["letters"].as_array().unwrap().iter().any(|row| row["id"] == id));
+        assert!(
+            !f.b.json(&["list"])["letters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == id)
+        );
     }
 }
 
@@ -736,7 +746,9 @@ fn review_untimed_legacy_receipt_keeps_the_same_envelope_for_retry() {
     let f = Fixture::at(mail, &proxy.url);
     let draft = f.a.json(&["send", "reed@cove", BODY]);
     let id = draft["id"].as_str().unwrap();
-    let proof = f.signer.sign(f.a.json(&["approval", id]), &nonce(), NOW + 100);
+    let proof = f
+        .signer
+        .sign(f.a.json(&["approval", id]), &nonce(), NOW + 100);
     proxy.on_response(|path, value| {
         if path == "/send" {
             *value = json!({});
@@ -751,4 +763,33 @@ fn review_untimed_legacy_receipt_keeps_the_same_envelope_for_retry() {
     assert_eq!(f.a.state()["letters"][0]["accepted_at"], NOW);
     assert_eq!(f.a.state()["outbox"], json!([]), "{}", sent.all());
     assert_eq!(f.b.json(&["list"])["letters"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn an_expired_retry_can_recover_an_earlier_acceptance_without_sending() {
+    let (mail, proxy) = common::Proxy::start();
+    let f = Fixture::at(mail, &proxy.url);
+    let draft = f.a.json(&["send", "reed@cove", BODY]);
+    let id = draft["id"].as_str().unwrap();
+    let proof = f
+        .signer
+        .sign(f.a.json(&["approval", id]), &nonce(), NOW + 10);
+    proxy.on_response(|path, value| {
+        if path == "/send" {
+            *value = json!({});
+        }
+    });
+    assert_eq!(f.a.release(id, &proof).code, Some(76));
+    f.a.clock(NOW + 11);
+    proxy.honest();
+    proxy.fail_requests(|path, _| {
+        assert_ne!(
+            path, "/send",
+            "an expired approval must never submit ciphertext"
+        );
+        None
+    });
+    f.a.release(id, &proof).ok();
+    assert_eq!(f.a.state()["letters"][0]["accepted_at"], NOW);
+    assert_eq!(f.a.state()["outbox"], json!([]));
 }

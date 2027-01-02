@@ -146,6 +146,13 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
       if (!isLetter(snapshot)) throw new Failure("post letter approval snapshot invalid");
       return snapshot;
     };
+    const release = async (id: string, approval: LetterApproval): Promise<number> => {
+      const receipt = JSON.parse(await post(["release", "--json", "--", id], JSON.stringify(approval)));
+      if (receipt.id !== id || receipt.state !== "sent" || !Number.isSafeInteger(receipt.accepted_at) || receipt.accepted_at <= 0) {
+        throw new Failure("post did not give a timed mailbox receipt");
+      }
+      return receipt.accepted_at;
+    };
     const outgoing = async (letter: OpenLetter) => {
       const ref = reference(letter);
       const key = "letter:" + keyOf(ref);
@@ -176,7 +183,7 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
           put(ref, entry);
         }
       }
-      if (!entry.decision && !entry.reject) {
+      if (letter.state === "draft" && !entry.decision && !entry.reject) {
         if (status.stopped) return;
         const now = Date.now();
         entry.reject = filtering.rule(letter) ?? (letter.line === null ? "decision" : undefined);
@@ -186,8 +193,9 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
           // The structured snapshot replaces duplicate examples if the prose lint runs out of room.
           const { blocks: _blocks, ...structured } = draft;
           const filed = lintForFiling(draft, now).brief ? draft : structured;
-          if (!lintForFiling(filed, now).brief) {
-            entry.reject = "filing";
+          const lint = lintForFiling(filed, now);
+          if (!lint.brief) {
+            entry.reject = lint.problems.some(problem => problem.code === "letter_redacted") ? "redaction" : "filing";
           } else {
             try {
               const id = (await decide(["new", "-", "--json"], JSON.stringify(filed))).trim();
@@ -207,7 +215,7 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
         }
       }
       const discard = async () => {
-        if (letter.state === "draft" && !status.stopped) await post(["discard", "--", letter.id]);
+        if (letter.state === "draft" || letter.state === "held") await post(["discard", "--", letter.id]);
         if (entry.reject) await tell(key + ":discard", "Post bridge", notice[entry.reject]);
       };
       if (!entry.decision) {
@@ -225,20 +233,37 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
         return;
       }
       delivery.set(ref, request.letterDelivery);
-      if (request.letterDelivery.state === "not_sent") {
-        entry.reject ??= "decision";
-        await discard();
-        return;
-      }
       if (request.letterDelivery.state === "sent") return;
       if (letter.state === "sent" && Number.isSafeInteger(letter.accepted_at) && entry.releaseStarted) {
         await report(request, ref, { state: "sent", reason: null, accepted_at: letter.accepted_at! });
         return;
       }
+      const approval = request.answer?.letterApproval;
+      // Only a receipt can change the outcome after the ciphertext has been retired.
+      if (entry.releaseStarted && !status.stopped && isLetterApproval(approval) &&
+          (letter.state === "discarded" && letter.receipt_pending || letter.state === "sent" && letter.accepted_at === undefined)) {
+        try {
+          const accepted_at = await release(letter.id, approval);
+          await report(request, ref, { state: "sent", reason: null, accepted_at });
+          return;
+        } catch (error) {
+          if (!(error instanceof CommandFailure) || ![66, 70, 75, 76, 77].includes(error.code ?? 0)) throw error;
+        }
+      }
+      if (request.letterDelivery.state === "not_sent") {
+        entry.reject ??= "decision";
+        await discard();
+        return;
+      }
+      if (letter.state === "discarded") {
+        const reason = request.letterDelivery.state === "open" ? "draft_changed" : letter.send_failure ?? "draft_changed";
+        await report(request, ref, { state: "not_sent", reason, accepted_at: null });
+        return;
+      }
       if (letter.state !== "draft" && letter.state !== "held") return;
       const fail = async (reason: NonNullable<LetterDelivery["reason"]>) => {
-        await report(request, ref, { state: "not_sent", reason, accepted_at: null });
         await discard();
+        await report(request, ref, { state: "not_sent", reason, accepted_at: null });
       };
       const currentRule = guard(config.home, { ...keys, words: privateWords(config) }).rule(letter);
       if (letter.digest !== entry.digest || digestOf(letter) !== entry.digest ||
@@ -249,7 +274,6 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
         return;
       }
       const answer = request.answer;
-      const approval = answer?.letterApproval;
       if (request.letterDelivery.state !== "on_its_way") return;
       if (!approval) return;
       if (answer?.byOwner !== true ||
@@ -265,16 +289,13 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
       entry.releaseStarted = true;
       put(ref, entry);
       try {
-        const receipt = JSON.parse(await post(["release", "--json", "--", letter.id], JSON.stringify(approval)));
-        if (receipt.id !== letter.id || receipt.state !== "sent" || !Number.isSafeInteger(receipt.accepted_at)) {
-          throw new Failure("post did not give a timed mailbox receipt");
-        }
-        await report(request, ref, { state: "sent", reason: null, accepted_at: receipt.accepted_at });
+        const accepted_at = await release(letter.id, approval);
+        await report(request, ref, { state: "sent", reason: null, accepted_at });
       } catch (error) {
         if (!(error instanceof CommandFailure) || !error.message.startsWith("post release")) throw error;
         if (error.code === 70 || error.code === 76 || error.code === 75 || error.code === 77) {
           await report(request, ref, { state: "on_its_way",
-            reason: error.code === 70 ? "stopped" : error.code === 76 ? "mailbox_unreachable" : "mailbox_busy", accepted_at: null });
+            reason: error.code === 70 ? "stopped" : error.code === 76 ? error.letterReason ?? "mailbox_unreachable" : "mailbox_busy", accepted_at: null });
           return;
         }
         if (error.code === 68 || error.code === 66) { await fail("draft_changed"); return; }
@@ -377,13 +398,14 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
       AND CAST(value AS INTEGER) <= ?`).run(cutoff);
     state.prepare("DELETE FROM bridge WHERE id LIKE 'deferred/%' AND CAST(value AS INTEGER) <= ?").run(cutoff * 1000);
 
-    const renderWith = (words: string[]) => lettersPage(guard(config.home, { ...keys, words }).visible);
+    const renderWith = (words: string[]) => lettersPage(guard(config.home, { ...keys, words }));
     const pageWords = privateWords(config);
     let page = renderWith(pageWords);
     for await (const batch of history()) {
       for (const letter of batch.letters) {
         if (letter.direction === "outgoing" && letter.state === "held" && !external(letter)) conditions.add("held");
-        page.add(letter, external(letter), delivery.get(reference(letter)));
+        const ref = reference(letter);
+        page.add(letter, external(letter), delivery.get(ref), entryFor(ref)?.reject === "redaction");
       }
     }
     for (const condition of Object.keys(healthNotice) as Condition[]) {
@@ -405,7 +427,10 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
       // The list changed while reading history or telling the Manager. Rerender from history with the new list.
       page = renderWith(latestWords);
       for await (const batch of history()) {
-        for (const letter of batch.letters) page.add(letter, external(letter), delivery.get(reference(letter)));
+        for (const letter of batch.letters) {
+          const ref = reference(letter);
+          page.add(letter, external(letter), delivery.get(ref), entryFor(ref)?.reject === "redaction");
+        }
       }
       if (!isDeepStrictEqual(latestWords, privateWords(config))) throw new Failure("private word list changed during page rendering");
     }

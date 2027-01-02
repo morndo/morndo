@@ -147,9 +147,11 @@ fn oversized_envelopes_are_refused_at_the_mailbox_and_home() {
         }
     });
     assert_eq!(p.a.transmit(&["send", "bob@lab", "first"]).code, Some(65));
+    assert_eq!(p.a.state()["outbox"], json!([]));
+    assert_eq!(p.a.state()["letters"][0]["state"], "discarded");
     p.proxy.honest();
     // Use the ordinary delivery path to check the home-side length guard separately.
-    p.a.run(&["list"]).ok();
+    p.a.send("bob@lab", "Within the mailbox limit");
     p.proxy.on_response(move |path, v| {
         if path == "/fetch"
             && let Some(e) = v["messages"].as_array_mut().unwrap().first_mut()
@@ -761,7 +763,13 @@ fn a_full_pair_keeps_other_letters_moving() {
     p.a.clock(NOW + DAY);
     c.clock(NOW + DAY);
     p.a.send("sedge@lab", "another route");
-    assert_eq!(p.a.state()["outbox"].as_array().unwrap().len(), 1);
+    let state = p.a.state();
+    assert_eq!(state["outbox"], json!([]));
+    assert!(state["letters"].as_array().unwrap().iter().any(|letter| {
+        letter["text"] == "still waiting"
+            && letter["state"] == "discarded"
+            && letter["send_failure"] == "signature_expired"
+    }));
     assert_eq!(c.json(&["read"])["letter"]["text"], "another route");
 }
 

@@ -836,6 +836,14 @@ export const MIGRATIONS: readonly Migration[] = [
     compat: "additive",
     up: db => db.exec("ALTER TABLE decision_briefs ADD COLUMN letter_delivery TEXT"),
   },
+  {
+    version: 55,
+    name: "require a hub that protects owner-signed letter decisions",
+    compat: "breaking",
+    // The runner raises the floor in the same transaction. This also covers
+    // stores that already ran 54 and have filed or approved signed letters.
+    up: () => {},
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

@@ -41,7 +41,7 @@ export type BriefBlock<P = BriefPicture> =
   | { kind: "example" | "copy"; title?: string; text: string }
   | { kind: "comparison"; title?: string; today: BriefSide<P>; after: BriefSide<P> };
 
-import { isLetter, type Letter } from "./letter.ts";
+import { isLetter, letterHasRedactedField, type Letter } from "./letter.ts";
 
 export type DecisionBrief<P = BriefPicture> = {
   letter?: Letter;
@@ -380,6 +380,8 @@ export function lintBrief(input: unknown, now: number, redact?: (words: string) 
   const { letter, ...draft } = input;
   if (Object.hasOwn(input, "letter") && !isLetter(letter)) {
     lint.error("bad_letter", "letter", "give an exact v1 post approval snapshot within its field limits");
+  } else if (isLetter(letter) && redact && letterHasRedactedField(letter, redact)) {
+    lint.error("letter_redacted", "letter", "The letter contains something that looks like a key.");
   }
   unknownKeys(lint, draft);
 

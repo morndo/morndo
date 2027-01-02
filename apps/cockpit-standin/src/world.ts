@@ -1405,7 +1405,7 @@ export class World {
       { state: "on_its_way", reason: null, accepted_at: null },
       { state: "sent", reason: null, accepted_at: Math.floor(Date.parse(this.now) / 1000) },
       ...Object.keys(LETTER_REASONS).map(reason => ({
-        state: reason === "stopped" || reason === "mailbox_unreachable" || reason === "mailbox_busy"
+        state: reason === "stopped" || reason === "mailbox_unreachable" || reason === "mailbox_busy" || reason === "mailbox_receipt_pending"
           ? "on_its_way" as const : "not_sent" as const,
         reason: reason as keyof typeof LETTER_REASONS, accepted_at: null,
       })),

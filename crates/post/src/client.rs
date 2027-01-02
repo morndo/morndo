@@ -12,7 +12,7 @@ use vodozemac::olm::Account;
 
 use crate::approval::{self, Fields, Proof, Refusal, Signed};
 use crate::fail::{Fail, Result};
-use crate::home::{Content, Direction, Home, Letter, Peer, Shown, State};
+use crate::home::{Content, Direction, Home, Letter, Peer, SendFailure, Shown, State};
 use crate::net;
 use crate::seal::{self, Inner, Outcome};
 use crate::text::clean;
@@ -274,11 +274,99 @@ fn verified_peer(state: &State, name: &str, line: &str) -> Result<Option<Peer>> 
     })
 }
 
+fn retire(state: &mut State, at: usize, failure: SendFailure) {
+    let letter = &mut state.letters[at];
+    state
+        .outbox
+        .retain(|e| e.from != letter.from || e.id != letter.id);
+    letter.state = Shown::Discarded;
+    letter.send_failure = Some(failure);
+}
+
+fn confirm(state: &mut State, at: usize, accepted_at: u64) {
+    let letter = &mut state.letters[at];
+    state
+        .outbox
+        .retain(|e| e.from != letter.from || e.id != letter.id);
+    letter.state = Shown::Sent;
+    letter.accepted_at = Some(accepted_at);
+    letter.receipt_pending = false;
+    letter.send_failure = None;
+    if let Some(peer) = state.peers.get_mut(&letter.content.to) {
+        peer.unanswered.get_or_insert(state.now);
+    }
+}
+
+fn recover_receipt(home: &Home, state: &mut State, at: usize) -> Result<()> {
+    let reply: Value = call(
+        &state.url,
+        "/receipt",
+        &json!({
+            "name": state.name, "token": state.token, "id": state.letters[at].id,
+        }),
+    )
+    .map_err(|error| {
+        if error.code == 67 {
+            Fail::new(76, "the mailbox did not give a timed receipt")
+        } else {
+            error
+        }
+    })?;
+    if let Some(time) = reply["accepted_at"].as_u64().filter(|time| *time > 0) {
+        confirm(state, at, time);
+    } else if reply.get("accepted_at") == Some(&Value::Null) {
+        state.letters[at].receipt_pending = false;
+    } else {
+        return Err(Fail::new(76, "the mailbox did not give a timed receipt"));
+    }
+    home.save(state)
+}
+
+fn expired_approval() -> Fail {
+    Fail::refused("the owner approval expired")
+}
+
+fn expire_envelope(home: &Home, state: &mut State, at: usize) -> Result<()> {
+    retire(state, at, SendFailure::SignatureExpired);
+    home.save(state)?;
+    if state.letters[at].receipt_pending {
+        recover_receipt(home, state, at).or_else(deferred)?;
+    }
+    Ok(())
+}
+
 /// Hand saved envelopes to the mailbox in order, independently for each receiver.
 fn flush(home: &Home, state: &mut State) -> Result<BTreeMap<String, Fail>> {
     let mut kept = BTreeMap::new();
     let mut blocked: BTreeMap<String, u8> = BTreeMap::new();
     for envelope in state.outbox.clone() {
+        let Some(at) = state.letters.iter().position(|l| {
+            l.direction == Direction::Outgoing
+                && l.state == Shown::Held
+                && l.from == envelope.from
+                && l.id == envelope.id
+        }) else {
+            continue;
+        };
+        state.now = crate::clock::now().max(state.now);
+        let expiry = match state.letters[at].approval_expires_at {
+            Some(expiry) if expiry <= state.now => {
+                expire_envelope(home, state, at)?;
+                if state.letters[at].state != Shown::Sent {
+                    kept.insert(envelope.id, expired_approval());
+                }
+                continue;
+            }
+            // A pre-upgrade envelope can only be retried with its original proof.
+            None => {
+                kept.insert(
+                    envelope.id,
+                    Fail::refused("retry with the original sealed approval"),
+                );
+                continue;
+            }
+            Some(expiry) => expiry,
+        };
         if let Some(code) = blocked.get(&envelope.to) {
             kept.insert(
                 envelope.id,
@@ -287,49 +375,63 @@ fn flush(home: &Home, state: &mut State) -> Result<BTreeMap<String, Fail>> {
             continue;
         }
         // The saved outbox time is the earliest retry. The keeper assigns arrival time.
+        let was_pending = state.letters[at].receipt_pending;
         let result = if envelope.time > state.now {
             Err(Fail::limited(envelope.time))
         } else {
+            if !was_pending {
+                state.letters[at].receipt_pending = true;
+                home.save(state)?;
+            }
+            state.now = crate::clock::now().max(state.now);
+            if expiry <= state.now {
+                state.letters[at].receipt_pending = was_pending;
+                expire_envelope(home, state, at)?;
+                if state.letters[at].state != Shown::Sent {
+                    kept.insert(envelope.id, expired_approval());
+                }
+                continue;
+            }
             let mut request = Send {
                 token: state.token.clone(),
                 envelope: envelope.clone(),
             };
             request.envelope.time = 0;
-            call::<Value>(&state.url, "/send", &request)
+            call::<Value>(&state.url, "/send", &request).and_then(|reply| {
+                reply["accepted_at"]
+                    .as_u64()
+                    .filter(|time| *time > 0)
+                    .ok_or_else(|| Fail::new(76, "the mailbox did not give a timed receipt"))
+            })
         };
         match result {
-            Ok(reply) => {
+            Ok(accepted_at) => {
                 crash_point("sent");
-                state
-                    .outbox
-                    .retain(|e| e.from != envelope.from || e.id != envelope.id);
-                if let Some(letter) = state.letters.iter_mut().find(|l| {
-                    l.direction == Direction::Outgoing
-                        && l.from == envelope.from
-                        && l.id == envelope.id
-                }) {
-                    letter.state = Shown::Sent;
-                    letter.accepted_at = reply["accepted_at"].as_u64();
-                    if let Some(peer) = state.peers.get_mut(&envelope.to) {
-                        peer.unanswered.get_or_insert(state.now);
-                    }
-                }
+                confirm(state, at, accepted_at);
                 home.save(state)?;
             }
             Err(e) if e.code == 70 => return Err(e),
             Err(e) => {
-                if let Some(retry) = e.retry_at
-                    && retry > state.now
-                    && retry != envelope.time
-                    && let Some(saved) = state
-                        .outbox
-                        .iter_mut()
-                        .find(|saved| saved.id == envelope.id)
-                {
-                    saved.time = retry;
-                    home.save(state)?;
+                // Reachability failures can hide an acceptance. A definitive
+                // refusal only clears the uncertainty from this attempt.
+                if e.code != 76 {
+                    state.letters[at].receipt_pending = was_pending;
                 }
-                blocked.insert(envelope.to, e.code);
+                if matches!(e.code, 65 | 67) {
+                    retire(state, at, SendFailure::ApprovalRefused);
+                } else {
+                    if let Some(retry) = e.retry_at
+                        && retry > state.now
+                        && let Some(saved) = state
+                            .outbox
+                            .iter_mut()
+                            .find(|saved| saved.id == envelope.id)
+                    {
+                        saved.time = retry;
+                    }
+                    blocked.insert(envelope.to, e.code);
+                }
+                home.save(state)?;
                 kept.insert(envelope.id, e);
             }
         }
@@ -370,6 +472,7 @@ fn prepare(
     }
     peer.sent = peer.sent.saturating_add(1);
     letter.sealed_approval = Some(proof.fingerprint());
+    letter.approval_expires_at = Some(proof.expires_at);
     let inner = Inner {
         from: state.name.clone(),
         to: to.clone(),
@@ -434,10 +537,7 @@ fn sent(home: &Home, state: &mut State, id: &str, json: bool) -> Result<()> {
         return sent_receipt(id, letter.accepted_at, json);
     }
     if let Some(error) = result?.remove(id) {
-        return Err(Fail::new(
-            error.code,
-            format!("{}. The sealed letter is kept for retry", error.why),
-        ));
+        return Err(error);
     }
     receipt(id, None, json)
 }
@@ -518,6 +618,9 @@ pub fn send(
         sender_owner: None,
         sealed_approval: None,
         accepted_at: None,
+        approval_expires_at: None,
+        receipt_pending: false,
+        send_failure: None,
     };
     state.letters.push(letter);
     home.save(&state)?;
@@ -550,6 +653,14 @@ fn approval_fields(home: &Home, state: &State, letter: &Letter) -> Result<Fields
     if !state.owner_keys.contains_key(&letter.content.to) || state.owner_key.is_none() {
         return Err(Fail::refused(Refusal::UNPINNED.why));
     }
+    saved_approval_fields(home, state, letter)
+}
+
+fn saved_approval_fields(home: &Home, state: &State, letter: &Letter) -> Result<Fields> {
+    let receiver_line = letter
+        .line
+        .as_deref()
+        .ok_or_else(|| Fail::refused("the letter has no saved receiver line"))?;
     let thread = letter
         .thread
         .as_deref()
@@ -600,7 +711,15 @@ pub fn release(id: &str, json: bool) -> Result<()> {
     let mut state = home.state()?;
     let at = draft_at(&state, id)?;
     let letter = state.letters[at].clone();
-    let fields = approval_fields(&home, &state, &letter)?;
+    let expired = signed.expires_at <= state.now;
+    let receipt_only = letter.state == Shown::Sent
+        || letter.state == Shown::Discarded && letter.receipt_pending
+        || letter.state == Shown::Held && expired;
+    let fields = if receipt_only {
+        saved_approval_fields(&home, &state, &letter)?
+    } else {
+        approval_fields(&home, &state, &letter)?
+    };
     if signed.letter != fields {
         return Err(Fail::new(
             68,
@@ -608,12 +727,37 @@ pub fn release(id: &str, json: bool) -> Result<()> {
         ));
     }
     let proof = signed.into_proof();
-    if matches!(letter.state, Shown::Held | Shown::Sent)
+    if (matches!(letter.state, Shown::Held | Shown::Sent) || letter.receipt_pending)
         && letter.sealed_approval.as_deref() != Some(&proof.fingerprint())
     {
         return Err(Fail::refused(
             "a different or unrecorded approval was supplied; the original approval remains sealed",
         ));
+    }
+    if letter.state == Shown::Discarded && letter.receipt_pending {
+        recover_receipt(&home, &mut state, at)?;
+        if let Some(time) = state.letters[at].accepted_at {
+            return sent_receipt(id, Some(time), json);
+        }
+        return Err(Fail::missing("that draft was discarded"));
+    }
+    if letter.state == Shown::Sent {
+        if letter.accepted_at.is_none() {
+            recover_receipt(&home, &mut state, at)?;
+        }
+        return state.letters[at].accepted_at.map_or_else(
+            || Err(Fail::new(76, "the mailbox did not give a timed receipt")),
+            |time| sent_receipt(id, Some(time), json),
+        );
+    }
+    if letter.state == Shown::Held && expired {
+        // Expiry is independent of permission to seal. Retire the existing
+        // ciphertext even if the post command came from an expired owner tap.
+        expire_envelope(&home, &mut state, at)?;
+        return state.letters[at].accepted_at.map_or_else(
+            || Err(expired_approval()),
+            |time| sent_receipt(id, Some(time), json),
+        );
     }
     let owner = state
         .owner_key
@@ -625,8 +769,12 @@ pub fn release(id: &str, json: bool) -> Result<()> {
     state.joined()?;
     match letter.state {
         Shown::Draft => prepare(&home, &mut state, at, letter, proof)?,
-        Shown::Held => {}
-        Shown::Sent => return sent_receipt(id, letter.accepted_at, json),
+        Shown::Held => {
+            if letter.approval_expires_at.is_none() {
+                state.letters[at].approval_expires_at = Some(proof.expires_at);
+                home.save(&state)?;
+            }
+        }
         _ => return Err(Fail::missing("that draft was discarded")),
     }
     sent(&home, &mut state, id, json)
@@ -637,6 +785,12 @@ pub fn discard(id: &str) -> Result<()> {
     let mut state = home.state()?;
     let at = draft_at(&state, id)?;
     match state.letters[at].state {
+        Shown::Held => {
+            state
+                .outbox
+                .retain(|envelope| envelope.id != id || envelope.from != state.name);
+            state.letters[at].state = Shown::Discarded;
+        }
         Shown::Draft | Shown::Discarded => state.letters[at].state = Shown::Discarded,
         _ => return Err(Fail::refused("that draft has already been released")),
     }
@@ -988,7 +1142,12 @@ const LEGACY_VERIFICATION: &str = "from before signatures, not verified";
 fn show_letter(l: &Letter) -> Value {
     let mut value = serde_json::to_value(l).expect("a letter serializes to JSON");
     let fields = value.as_object_mut().expect("letter object");
-    for internal in ["owner_approved", "sender_owner", "sealed_approval"] {
+    for internal in [
+        "owner_approved",
+        "sender_owner",
+        "sealed_approval",
+        "approval_expires_at",
+    ] {
         fields.remove(internal);
     }
     value["bytes"] = json!(l.content.text.len());

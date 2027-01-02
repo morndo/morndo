@@ -1,3 +1,4 @@
+import Database from "better-sqlite3";
 import { afterEach, expect, it } from "vitest";
 import { brief } from "../../post-bridge/src/letters.ts";
 import { testOwner } from "../../post-bridge/test/post-home.ts";
@@ -67,7 +68,7 @@ it("stores the complete letter and refuses edits, malformed fields and unsigned 
   const { id, card } = await x.open(token);
   expect((await x.view(card)).body).toMatchObject({ letter, letterDelivery: { state: "open" } });
   expect((await x.agent(token, "/" + id, "PUT", drafted(Date.now()))).status).toBe(409);
-  expect((await x.action(card, {})).body).toMatchObject({ code: "letter_signature_required", detail: "Sign this letter in Morndo on your Mac" });
+  expect((await x.action(card, {})).body).toMatchObject({ code: "letter_signature_required", detail: "This letter needs the next version of Morndo for Mac. Nothing was sent." });
   const signed = testOwner().approve(letter);
   expect((await x.action(card, { letterApproval: signed }, false)).body).toMatchObject({ code: "letter_signature_required" });
   for (const [field, value] of Object.entries({
@@ -169,10 +170,25 @@ it.each([false, true])("review fences the previous hub with a real signed-letter
   if (answered) expect((await x.action(card, { letterApproval: testOwner().approve(letter) })).status).toBe(200);
   expect(hub.store.brief(id)?.brief).toMatchObject({ letter });
   if (answered) expect(hub.store.decision(id)?.letterApproval).toMatchObject({ letter });
-  const db = hub.store.db;
-  const before = db.serialize();
-  expect(() => migrate(db, MIGRATIONS.slice(0, 54))).toThrow(expect.objectContaining({ name: "DatabaseFromFuture" }));
-  expect(db.serialize()).toEqual(before);
+  const db = new Database(":memory:");
+  try {
+    const old = MIGRATIONS.slice(0, 54);
+    migrate(db, old);
+    const filed = hub.store.db.prepare("SELECT * FROM decision_briefs WHERE id = ?").get(id) as Record<string, unknown>;
+    const columns = Object.keys(filed); // the columns of the current file, unchanged by the floor migration
+    db.prepare(`INSERT INTO decision_briefs (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`)
+      .run(...Object.values(filed));
+    if (answered) {
+      const row = hub.store.db.prepare("SELECT body, at FROM decisions WHERE escalation_id = ?").get(id) as { body: string; at: number };
+      db.prepare("INSERT INTO decisions (escalation_id, at, body) VALUES (?, ?, ?)").run(id, row.at, row.body);
+    }
+    expect(migrate(db)).toEqual({ from: 54, to: 55 });
+    expect(migrate(db)).toEqual({ from: 55, to: 55 });
+    const before = db.serialize();
+    expect(() => migrate(db, old)).toThrow(expect.objectContaining({ name: "DatabaseFromFuture" }));
+    expect(db.serialize()).toEqual(before);
+    expect(db.prepare("SELECT * FROM decision_briefs WHERE id = ?").get(id)).toEqual(filed);
+  } finally { db.close(); }
 });
 
 it.each([{ release: "0.12.0", schema: 53 }, { release: "0.13.0", schema: 53 }, { release: "preview", schema: 54 }])(

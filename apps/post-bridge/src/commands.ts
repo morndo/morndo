@@ -140,6 +140,9 @@ export function commands(config: Settings) {
               : releaseError.includes("the owner's signature does not match") || releaseError.includes("an owner key is unpinned")
                 ? "wrong_owner" : "approval_refused";
           }
+          if (label === "post release" && code === 76 && releaseError.includes("the mailbox did not give a timed receipt")) {
+            error.letterReason = "mailbox_receipt_pending";
+          }
           reject(error);
         }
         else resolve(Buffer.concat(stdout).toString("utf8"));

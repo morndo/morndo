@@ -17,8 +17,8 @@ Use a hub that reports post bridge decision API version 4 from
 the board, decide, post and keeper programs from this checkout. The bridge
 and hub must agree on the capability version to start a pass. Older
 apps can decline or answer in words. Their Send it tap receives
-“Sign this letter in Morndo on your Mac”. The hub checks the answer's
-owner session, exact snapshot and approval shape. The sending and
+“This letter needs the next version of Morndo for Mac. Nothing was sent.”
+The hub checks the answer's owner session, exact snapshot and approval shape. The sending and
 receiving post programs check the signature against the pinned owner key.
 
 ## Set up
@@ -133,10 +133,12 @@ email addresses. A draft without a saved line has to be composed again.
 The bridge reads the stored approval from `morndo-decide show ID --json`
 and passes it on standard input to `morndo-post release`. The cockpit
 shows “On its way” after the signed answer. “Letter sent” includes the
-UTC time when the mailbox accepted the letter. A stopped home or
-unreachable mailbox appears as “Not sent” with the current reason.
-A later pass can continue while the original approval is valid. An
-expired or refused signature and a changed draft end that attempt.
+UTC time when the mailbox accepted the letter. A stopped home, an
+unreachable mailbox, or an untimed keeper reply appears as “Not sent”
+with the current reason. A later pass can continue while the original
+approval is valid. An expired or refused signature and a changed draft
+end that attempt and retire its envelope. A later confirmed receipt can
+still report an acceptance that took place before the attempt ended.
 
 | Post exit | Bridge outcome |
 | --- | --- |

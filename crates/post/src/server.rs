@@ -801,6 +801,13 @@ async fn handle(State(mailbox): State<Arc<Mailbox>>, request: Request) -> Respon
                 "/key" => parse(&body).map(|r| data.key(r)),
                 "/claim" => parse(&body).map(|r| data.claim(r)),
                 "/keys" => parse(&body).map(|r| data.keys(r)),
+                "/receipt" => parse::<ReceiptRequest>(&body).map(|r| {
+                    if let Err(error) = data.active(&r.name, &r.token) {
+                        return error;
+                    }
+                    let time = data.seen.get(&r.name).and_then(|ids| ids.get(&r.id));
+                    (StatusCode::OK, json!({ "accepted_at": time }))
+                }),
                 "/status" => parse::<Fetch>(&body).map(|r| {
                     data.active(&r.name, &r.token)
                         .map_or_else(|e| e, |_| accepted())
@@ -808,7 +815,8 @@ async fn handle(State(mailbox): State<Arc<Mailbox>>, request: Request) -> Respon
                 _ => Err(refuse(StatusCode::NOT_FOUND, "no such call")),
             }
             .unwrap_or_else(|e| e);
-            let write = reply.0.is_success() && path != "/key" && path != "/status";
+            let write =
+                reply.0.is_success() && !matches!(path.as_str(), "/key" | "/status" | "/receipt");
             (reply, write)
         })
     })

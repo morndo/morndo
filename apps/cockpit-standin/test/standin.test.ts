@@ -90,7 +90,7 @@ describe("cockpit stand-in", () => {
       }
       const decisionId = "sample-letter-open";
       const unsigned = await act(url, { type: "decision.choose", decisionId, option: "A" });
-      expect(unsigned.body).toMatchObject({ code: "letter_signature_required", detail: "Sign this letter in Morndo on your Mac" });
+      expect(unsigned.body).toMatchObject({ code: "letter_signature_required", detail: "This letter needs the next version of Morndo for Mac. Nothing was sent." });
       expect((await act(url, { type: "decision.choose", decisionId, option: "B" })).status).toBe(200);
       expect((await get(url, "/decisions/" + decisionId)).body).toMatchObject({ doneNote: "Not sent: owner chose not to send" });
     } finally { await stop(); }

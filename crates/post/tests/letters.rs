@@ -237,12 +237,15 @@ fn mailbox_enforces_a_sliding_day_and_counts_a_retried_send_once() {
     );
     fs::write(&clock, (NOW + DAY).to_string()).unwrap();
     p.a.clock(NOW + DAY);
+    p.b.clock(NOW + DAY);
     p.a.run(&["list"]).ok();
+    assert!(p.a.state()["outbox"].as_array().unwrap().is_empty());
+    p.a.send("bob@lab", "A fresh approval the next day");
     p.b.run(&["list"]).ok();
-    assert_eq!(
-        p.b.json(&["history"])["letters"].as_array().unwrap().len(),
-        22
-    );
+    let history = p.b.json(&["history"]);
+    let letters = history["letters"].as_array().unwrap();
+    assert_eq!(letters.len(), 21);
+    assert!(letters.iter().any(|letter| letter["time"] == NOW + DAY));
 }
 
 #[test]

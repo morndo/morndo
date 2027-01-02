@@ -15,7 +15,7 @@ export type Letter = {
 
 export type LetterApproval = { letter: Letter; nonce: string; expires_at: number; signature: string };
 export const LETTER_TOPIC = /^Letter 1-(?:[\da-f]{16}|[\da-f]{48})$/i;
-export const SIGN_LETTER = "Sign this letter in Morndo on your Mac";
+export const SIGN_LETTER = "This letter needs the next version of Morndo for Mac. Nothing was sent.";
 const keys = ["purpose", "version", "sender_line", "receiver_line", "id", "thread", "subject", "reply", "body"] as const;
 const object = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 const id = /^[a-f0-9]{16}$/i;
@@ -39,6 +39,11 @@ export function isLetter(v: unknown): v is Letter {
     size(v.subject, 0, 200) && size(v.body, 1, 8192);
 }
 export const sameLetter = (a: Letter, b: Letter) => keys.every(k => a[k] === b[k]);
+export const letterHasRedactedField = (letter: Letter, redact: (text: string) => string) =>
+  keys.some(key => {
+    const value = letter[key];
+    return typeof value === "string" && redact(value) !== value;
+  });
 
 // Shape only. morndo-post verifies the signature against the pinned owner key.
 export function isLetterApproval(v: unknown): v is LetterApproval {
@@ -53,6 +58,7 @@ export const LETTER_REASONS = {
   signature_expired: "signature expired",
   stopped: "letters stopped",
   mailbox_unreachable: "mailbox not reachable (still trying)",
+  mailbox_receipt_pending: "waiting for a timed mailbox receipt (still trying)",
   mailbox_busy: "mailbox has reached a limit (still trying)",
   unanswered: "nobody answered in time",
   declined: "owner chose not to send",

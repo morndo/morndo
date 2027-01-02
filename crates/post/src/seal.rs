@@ -351,6 +351,9 @@ pub fn take_in(
             sender_owner: Some(approval::owner_fingerprint(owner_key)),
             sealed_approval: None,
             accepted_at: None,
+            approval_expires_at: None,
+            receipt_pending: false,
+            send_failure: None,
         },
     })))
 }

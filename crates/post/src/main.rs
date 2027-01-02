@@ -123,7 +123,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Discard a draft.
+    /// Discard a draft or cancel a queued letter.
     Discard { id: String },
     /// Stop letter activity at this home.
     Stop,

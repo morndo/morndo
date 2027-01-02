@@ -14,7 +14,9 @@ const states = ["new", "read", "held", "draft", "sent", "discarded"] as const;
 
 type LetterFields = {
   id: string; from: string; to: string; reply_to: string | null; bytes: number; line: string | null;
-  time: number; accepted_at?: number; direction: "incoming" | "outgoing";
+  time: number; accepted_at?: number; receipt_pending?: boolean;
+  send_failure?: "signature_expired" | "approval_refused";
+  direction: "incoming" | "outgoing";
   state: typeof states[number]; digest: string | null;
 };
 export type Letter = LetterFields & ({ about: string; text: string } | { about: null; text: null });
@@ -46,6 +48,8 @@ function validLetter(l: Letter): boolean {
     (l.reply_to === null || validReference(l.reply_to)) &&
     (l.digest === null || validDigest(l.digest)) &&
     (l.accepted_at == null || Number.isSafeInteger(l.accepted_at) && l.accepted_at > 0) &&
+    (l.receipt_pending === undefined || typeof l.receipt_pending === "boolean") &&
+    (l.send_failure === undefined || l.send_failure === "signature_expired" || l.send_failure === "approval_refused") &&
     Number.isSafeInteger(l.time) && l.time >= 0 && l.time <= 8.64e12 &&
     ["incoming", "outgoing"].includes(l.direction) && states.includes(l.state);
 }
@@ -126,6 +130,7 @@ export function guard(home: string, credentials: { manager: string; outside: str
       if (fields.some(value => Array.from(value).some(hiddenCharacter))) return "display";
       return null;
     },
+    visibleLine: (value: string) => privateHit(value) || redact(value) !== value ? "[redacted]" : value,
     visible: (value: string) => privateHit(value) ? "[redacted]"
       : Array.from(redact(value, true), c => hiddenCharacter(c) ? "\\u{" + c.codePointAt(0)!.toString(16) + "}" : c).join(""),
   };
@@ -168,24 +173,25 @@ export function brief(l: Pick<OpenLetter, "id" | "from" | "to" | "line" | "reply
   };
 }
 
-export function lettersPage(visible: (value: string) => string) {
+export function lettersPage(visibility: ReturnType<typeof guard>) {
   const entities: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;" };
-  const escape = (value: string) => visible(value).replace(/[&<>]/g, c => entities[c]!);
+  const escape = (value: string) => visibility.visible(value).replace(/[&<>]/g, c => entities[c]!);
   const head = "<!doctype html><meta charset=utf-8><title>Letters</title><h1>Letters</h1>";
   const rows: { html: string; bytes: number }[] = [];
   const cutoff = Date.now() - 30 * DAY;
   let bytes = Buffer.byteLength(head);
   let count = 0;
   return {
-    add(l: Letter, external: boolean, delivery?: LetterDelivery) {
+    add(l: Letter, external: boolean, delivery?: LetterDelivery, keyShaped = false) {
       if (l.time * 1000 <= cutoff) return;
       if (count++ > rows.length) return;
-      const label = delivery && delivery.state !== "open" ? letterNote(delivery)
+      const label = keyShaped ? "Not sent: contains something that looks like a key"
+        : delivery && delivery.state !== "open" ? letterNote(delivery)
         : l.state === "draft" ? "waits for the signature on the Mac"
           : external ? (l.state === "held" ? "held without release" : "sent without release") : l.state;
       const words = l.text === null ? `[Unopened letter, ${l.bytes} bytes]` : escape(l.text);
       const subject = l.about === null ? "" : `Subject: ${escape(l.about)}\n`;
-      const correspondent = letterLine(l.line) ? l.line : null;
+      const correspondent = letterLine(l.line) ? visibility.visibleLine(l.line) : null;
       const from = l.direction === "incoming" && correspondent ? correspondent : escape(l.from);
       const to = l.direction === "outgoing" && correspondent ? correspondent : escape(l.to);
       const html = `<article><p>${new Date((l.accepted_at ?? l.time) * 1000).toISOString()} · ${l.direction} · ${label}</p>`

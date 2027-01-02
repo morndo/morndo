@@ -1,4 +1,4 @@
-import { isLetterApproval } from "@morndo/domain";
+import { isLetterApproval, SIGN_LETTER } from "@morndo/domain";
 import { isManagerThread, type ManagerChat } from "./manager-chat.ts";
 // The cockpit's one command pipeline (H2, ADR-0048). Every command goes through the same steps, in this order, so no command
 // built later can skip one: validate the body against the contract, the update hold, the passkey window, a command the
@@ -523,7 +523,7 @@ export class CockpitCommands {
       const result = await escalations.answer(caller, ask.id, choice, cockpitKey(key, caller.person), seen);
       if (!result.ok) {
         if (result.problem === "letter_signature_required" || result.problem === "letter_approval_mismatch") {
-          return problem(409, result.problem, result.message ?? "Sign this letter in Morndo on your Mac");
+          return problem(409, result.problem, result.message ?? SIGN_LETTER);
         }
         if (result.problem === "step_up") return problem(403, "step_up_required", "This command needs a fresh passkey.");
         if (result.problem === "changed" || (result.item && result.item.version !== seen)) return changed();

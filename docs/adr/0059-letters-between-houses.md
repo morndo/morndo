@@ -68,9 +68,8 @@ line with the correspondent's owner public key. Both owners compare a
 code that includes both lines and keys. The signing key belongs on the
 owner's Mac, outside the home. The program and its JSON contract are
 documented in [Letters between houses](../letters.md#owner-approval-protocol).
-The bridge, hub and Mac signer require follow-up changes to carry this
-approval through the decision flow. The older bridge release flow
-described above cannot release letters through the upgraded program.
+The hub and bridge carry the signed approval through the owner decision.
+Sending from that decision requires the next Mac app with letter signing.
 
 Someone with the sender's home can still read drafts, extract transport
 keys, consume quota and deliver an already approved letter once. Protect
@@ -86,6 +85,13 @@ owner who signed them.
 
 Unsigned letters already saved locally before the upgrade appear in
 history with a verification warning. The bridge reads verified-only
-history, and queued unsigned sends return to drafts. A bridge decision
-with owner intent to send leaves the draft waiting for a Mac signature
-until the decision flow can carry signed approvals.
+history, and queued unsigned sends return to drafts.
+
+The hub database floor is 55 so an older reader cannot reopen the signed
+decision flow or expose the stored approvals. The updater saves the
+pre-update database for a rollback below that floor.
+
+Every outbox attempt checks its saved approval expiry. Timed receipts
+record the mailbox's original acceptance second. After expiry the sender
+can reconcile an earlier acceptance by ID without resubmitting the
+sealed envelope.

@@ -96,8 +96,9 @@ The keeper sets `your_line` to the full line and runs
 `./morndo-post mailbox allow "$your_line" --store ./letterbox`. Get the
 other home's full line and owner public key through a trusted channel.
 Set `other_line`, `other_owner_key`, and `own_owner_key` to those
-values and your own owner public key. The Mac app will create the
-private key in a later update. The CLI uses public keys only.
+values and your own owner public key. The next version of Morndo for Mac
+will create the owner signing key for app-based approval. The CLI uses
+public keys only.
 
 ```sh
 export MORNDO_POST_HOME=./fern
@@ -180,18 +181,25 @@ with the same length prefix. Display the first eight SHA-256 bytes as
 
 `release` compares the signed fields to the saved draft and current
 lines. It verifies with the pinned local owner key. Expiry must be
-strictly after its current second and at most 24 hours ahead. As before,
-a mailbox receipt reports `sent`. It can arrive before receiver checks.
+strictly after its current second and at most 24 hours ahead. Every
+outbox attempt rechecks expiry. A permanent refusal retires the sealed
+envelope. A timed mailbox receipt reports `sent` before receiver checks.
+An untimed reply leaves the letter waiting for confirmation. A later
+retry uses the same ID. After expiry, the sending home can look up an
+earlier mailbox acceptance by ID without submitting the envelope again.
 
 The bridge files the snapshot as `letter` on an immutable hub decision.
-The cockpit detail returns that object verbatim. To choose A, the native
-owner app posts `decision.choose` with the versioned `decisionId`,
+The cockpit detail returns that object verbatim. Sending from the cockpit
+requires the next version of Morndo for Mac with letter signing. That
+app posts `decision.choose` with the versioned `decisionId`,
 `"option":"A"`, and the complete object above as `letterApproval`.
 The hub compares the snapshot field by field and stores the approval with
 that answer. Signature verification happens in the sending post program
 and in the receiving house. The bridge reads the saved proof with
 `morndo-decide show ID --json` and supplies it to post on standard input.
-An app can choose B or submit an answer in words without a proof.
+The current app can choose B or submit an answer in words without a
+proof. A Send it tap in the current app shows “This letter needs the
+next version of Morndo for Mac. Nothing was sent.”
 
 The cockpit detail and queue expose `letterDelivery`, with `state` set
 to `open`, `on_its_way`, `sent` or `not_sent`. `reason` and

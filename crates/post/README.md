@@ -137,6 +137,12 @@ saved owner fingerprint remain readable in history and cannot be reply
 targets. Older drafts without a saved line and thread need to be
 composed again.
 
+Every outbox attempt checks the saved approval expiry. Expired and
+permanently refused envelopes leave the outbox. A keeper must return a
+timed receipt before the home records a send. Upgrade an older keeper
+and retry the same ID to recover its original acceptance time. After
+expiry, a retry can recover a prior receipt without sending ciphertext.
+
 `history` shows local letters in both directions. The next home command
 removes records 30 days after their creation or first arrival at the
 home, including letters recovered after an uncertain receipt. Inbox commands

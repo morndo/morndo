@@ -66,6 +66,13 @@ impl Content {
     }
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendFailure {
+    SignatureExpired,
+    ApprovalRefused,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Letter {
     pub id: String,
@@ -89,6 +96,12 @@ pub struct Letter {
     pub sealed_approval: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_expires_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub receipt_pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_failure: Option<SendFailure>,
 }
 
 impl Letter {

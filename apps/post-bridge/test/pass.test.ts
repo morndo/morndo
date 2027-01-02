@@ -2,6 +2,8 @@ import type { Letter as Snapshot, LetterDelivery } from "@morndo/domain";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -166,7 +168,7 @@ async function action(id: string, type: string, given: { option?: string } & Rec
   });
   if (unsigned) {
     expect(r.status, JSON.stringify(r.body)).toBe(409);
-    expect(r.body).toMatchObject({ code: "letter_signature_required", detail: "Sign this letter in Morndo on your Mac" });
+    expect(r.body).toMatchObject({ code: "letter_signature_required", detail: "This letter needs the next version of Morndo for Mac. Nothing was sent." });
   } else expect(r.status, JSON.stringify(r.body)).toBe(200);
 }
 
@@ -965,3 +967,68 @@ it("review names key-shaped drafts on the owner page without filing them", async
   expect(page.body).toMatchObject({ html: expect.stringContaining("contains something that looks like a key") });
   expect((page.body as { html: string }).html).not.toContain(sample);
 });
+
+it.skipIf(!realBin).each(["expired", "untimed"])("keeps the card and real outbox consistent after an %s send", async fault => {
+  const { home, ours, theirs } = realPair!;
+  const stateFile = join(home, "state.json");
+  const homeState = () => JSON.parse(readFileSync(stateFile, "utf8"));
+  const state = homeState();
+  const upstream = String(state.url);
+  let interrupted = true;
+  let submissions = 0;
+  const proxy = createServer((request, response) => {
+    void (async () => {
+      const isSend = request.url === "/send";
+      if (isSend) submissions++;
+      if (isSend && interrupted && fault === "expired") {
+        request.resume();
+        response.writeHead(503).end("{}");
+        return;
+      }
+      request.setEncoding("utf8");
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      const reply = await fetch(upstream + request.url, {
+        method: "POST", body,
+        headers: { authorization: request.headers.authorization ?? "", "content-type": "application/json" },
+      });
+      const json = await reply.text();
+      response.writeHead(reply.status).end(isSend && interrupted ? "{}" : json);
+    })().catch(() => response.destroy());
+  });
+  proxy.listen(0, "127.0.0.1");
+  try {
+    await once(proxy, "listening");
+    const address = proxy.address();
+    if (!address || typeof address === "string") throw new Error("test proxy has no port");
+    writeFileSync(stateFile, JSON.stringify({ ...state, url: `http://127.0.0.1:${address.port}` }));
+    const draft = await ours(["send", "larch@fern", "The sample seed tray is ready.", "--json"]);
+    expect(draft.code).toBe(0);
+    const { id } = JSON.parse(draft.stdout);
+    await good();
+    const [request] = await requests();
+    const snapshot = (await show(request!.id)).letter!;
+    const proof = fixtureOwner.approve(snapshot);
+    await action(request!.id, "decision.choose", { option: "A", letterApproval: proof });
+    await good();
+    const held = homeState();
+    expect(held.outbox).toMatchObject([{ id }]);
+    expect(await show(request!.id)).toMatchObject({ letterDelivery: {
+      state: "on_its_way", reason: fault === "expired" ? "mailbox_busy" : "mailbox_receipt_pending",
+    } });
+    interrupted = false;
+    writeFileSync(stateFile, JSON.stringify({ ...held, now: proof.expires_at + 1 }));
+    await good();
+    expect(homeState().outbox).toEqual([]);
+    expect((await ours(["list", "--json"])).code).toBe(0);
+    expect(submissions).toBe(1);
+    expect(await show(request!.id)).toMatchObject({ letterDelivery: fault === "expired"
+      ? { state: "not_sent", reason: "signature_expired" }
+      : { state: "sent", accepted_at: expect.any(Number) } });
+    const got = await theirs(["list", "--json"]);
+    expect(got.code).toBe(0);
+    expect(JSON.parse(got.stdout).letters).toHaveLength(fault === "expired" ? 0 : 1);
+  } finally {
+    await new Promise<void>(resolve => proxy.close(() => resolve()));
+  }
+}, 30_000);

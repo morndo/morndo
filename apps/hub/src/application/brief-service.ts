@@ -3,11 +3,12 @@
 // service sights (`tracking: "hub"`, or the list item a `ref` names). The audit records the id, version, asker and
 // token, never the text. A refusal is a log line of its codes, not an audit row.
 import {
-  HUB_TTL_MS, KEEP_SETTLED_MS, OWNER_ID, LETTER_TOPIC, isLetter, sameLetter, LETTER_REASONS,
+  HUB_TTL_MS, KEEP_SETTLED_MS, OWNER_ID, LETTER_TOPIC, isLetter, sameLetter, letterHasRedactedField,
   type Letter, type LetterApproval, type LetterDelivery,
   BRIEF_REF, briefAcceptsChoice, briefPictures, briefQuestionScore, decidedChoice, isTaskBrief, zonedClock,
   type Asker, type BoardActor, type BriefProblem, type FiledBrief,
 } from "@morndo/domain";
+import { redactKeyMaterial } from "@morndo/protocol";
 import { lintRequestForFiling, parseBriefMarkdown } from "../adapters/brief-template.ts";
 import { preparePictures } from "../adapters/brief-pictures.ts";
 import { log } from "../adapters/log.ts";
@@ -167,6 +168,9 @@ export class BriefService {
       if (!isLetter(letter) || typeof topic !== "string" || !LETTER_TOPIC.test(topic) ||
           (draft as { ref?: unknown }).ref != null || (draft as { kind?: unknown }).kind === "task") {
         return { ok: "refused", problems: [{ level: "error", code: "bad_letter", where: "letter", text: "File a v1 letter snapshot as its own bridge decision." }] };
+      }
+      if (letterHasRedactedField(letter, redactKeyMaterial)) {
+        return { ok: "refused", problems: [{ level: "error", code: "letter_redacted", where: "letter", text: "The letter contains something that looks like a key." }] };
       }
       return this.#store.transaction(() => {
         const first = this.#store.firstSignedLetterBrief(topic, who.token);
@@ -338,19 +342,23 @@ export class BriefService {
       if (row.tokenId !== who.token) return { ok: false as const, problem: "not_allowed" };
       if (row.version !== value.version) return { ok: false as const, problem: "not_open" };
       const { state, reason, accepted_at } = value;
-      const validReason = typeof reason === "string" && Object.hasOwn(LETTER_REASONS, reason);
-      const waiting = state === "on_its_way" && (reason === "stopped" || reason === "mailbox_unreachable" || reason === "mailbox_busy");
-      const failed = state === "not_sent" && validReason && !["mailbox_unreachable", "mailbox_busy", "unanswered"].includes(reason as string);
+      const waiting = state === "on_its_way" && (reason === "stopped" || reason === "mailbox_unreachable" || reason === "mailbox_busy" || reason === "mailbox_receipt_pending");
+      const failed = state === "not_sent" && (reason === "draft_changed" || reason === "signature_expired" ||
+        reason === "wrong_owner" || reason === "approval_refused");
       const sent = state === "sent" && reason === null && typeof accepted_at === "number" &&
         Number.isSafeInteger(accepted_at) && accepted_at > 0;
       if ((!waiting && !failed && !sent) || (!sent && accepted_at !== null)) return { ok: false as const, problem: "bad_text" };
       const delivery = { state, reason, accepted_at } as LetterDelivery;
       const previous = this.#letterDelivery(row)!;
-      if (previous.state === "sent" || previous.state === "not_sent") {
+      if (previous.state === "sent" || (previous.state === "not_sent" && !sent)) {
         return previous.state === state && previous.reason === reason && previous.accepted_at === accepted_at
           ? { ok: true as const } : { ok: false as const, problem: "not_open" };
       }
-      if ((sent || waiting) && previous.state !== "on_its_way") return { ok: false as const, problem: "not_open" };
+      if (sent) {
+        const answer = this.#store.decision(row.id);
+        if (!answer?.letterApproval || answer.briefVersion !== row.version) return { ok: false as const, problem: "not_open" };
+      }
+      if (waiting && previous.state !== "on_its_way") return { ok: false as const, problem: "not_open" };
       if (previous.state === "open" && (!failed || reason !== "draft_changed")) return { ok: false as const, problem: "not_open" };
       this.#store.setLetterDelivery(row.id, row.version, delivery);
       if (!waiting) this.#store.setBriefState(row.id, row.version, "settled", null, this.#now());
