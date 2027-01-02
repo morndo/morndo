@@ -5,6 +5,24 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>Morndo</title>
     <sparkle:bundleIdentifier>com.morndo.Morndo</sparkle:bundleIdentifier>
     <item>
+      <title>0.14.0</title>
+      <description sparkle:format="markdown">### Features
+
+* **hub:** the Manager overview sheet ([#370](https://github.com/morndo/morndo/issues/370)) ([c47f287](https://github.com/morndo/morndo/commit/c47f2876cf4085dd5bd05abc7b2259315ff61f3e))
+* **ios:** answer one question at a time on the iPhone ([#365](https://github.com/morndo/morndo/issues/365)) ([7b67481](https://github.com/morndo/morndo/commit/7b6748110ddbb71176d505ebcdc6aa4f746c40e8))
+
+
+### Bug Fixes
+
+* **usage:** refuse an expired or signed-out Cursor status and show the newest reading ([#372](https://github.com/morndo/morndo/issues/372)) ([8c1cd17](https://github.com/morndo/morndo/commit/8c1cd174ef47fd2c49786104289f3d261cca935b))
+* **usage:** show a login whose sign-in cannot be confirmed ([#371](https://github.com/morndo/morndo/issues/371)) ([131aa1c](https://github.com/morndo/morndo/commit/131aa1c3a3ba9d3c1ec3e9d8bfebd9dfb66b40e1))
+</description>
+      <sparkle:version>14000</sparkle:version>
+      <sparkle:shortVersionString>0.14.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <enclosure sparkle:edSignature="cfS1egkztQcPDhbkX9A+QeaekIjwPXDVJME6GDF1mphvagMylviXUn1QLACczZmczAmI6GyDtNI8vKUtVYr+DA==" url="https://github.com/morndo/morndo/releases/download/mac-build-14000/Morndo.zip" type="application/octet-stream" length="16250829"></enclosure>
+    </item>
+    <item>
       <title>0.12.0</title>
       <description sparkle:format="markdown">### Features
 
@@ -78,6 +96,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: AoMiImZfy+7Iwq3EYWqod/IRg/E+4zNFPZL/QaGzbbxKurOAkpBr9YPg+wihhq9ofA2YINVfq8DKEET69kuMBg==
-length: 10644
+edSignature: frLf30Azyohxb2i1qfqTw8u+tJwtAHRlHckA6+7AUQp4uHUbkTbarXftmG7MrvG7lkQ9uKddH4f9+fBRe/LfDA==
+length: 12082
 -->
