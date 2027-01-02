@@ -4042,6 +4042,20 @@ export class World {
       }
     }
     for (const decision of this.decisions.values()) {
+      const delivery = decision.letterDelivery;
+      if (delivery?.deliverable_until != null && delivery.deliverable_until * 1000 <= now) {
+        const expired: LetterDelivery = delivery.state === "on_its_way"
+          ? { state: "not_sent", reason: "signature_expired", accepted_at: null, deliverable_until: null }
+          : { ...delivery, deliverable_until: null };
+        if (decision.letter) {
+          decision.letterSummary = letterSummary(decision.letter);
+          delete decision.letter;
+        }
+        decision.answers = null;
+        decision.letterDelivery = expired;
+        decision.doneNote = letterNote(expired);
+        events.push(...this.decisionEvents(decision));
+      }
       const { deadline } = this.laterTerms(decision);
       if (decision.state === "open" && deadline !== null && deadline > now && deadline < Date.parse(this.nextBrief(this.prefsOf(this.owner).briefsPerDay))) {
         this.alertOnce(events, target("decision", decision.id), "This decision is due before the next brief.");
@@ -4049,6 +4063,13 @@ export class World {
       if (decision.state === "open" && deadline !== null && deadline <= now) {
         decision.state = "expired";
         decision.laterUntil = null;
+        if (decision.letter && decision.letterDelivery?.state === "open") {
+          decision.letterSummary = letterSummary(decision.letter);
+          delete decision.letter;
+          decision.answers = null;
+          decision.letterDelivery = { state: "not_sent", reason: "unanswered", accepted_at: null, deliverable_until: null };
+          decision.doneNote = letterNote(decision.letterDelivery);
+        }
         events.push({ type: "decision.expired", decisionId: decision.id }, ...this.decisionEvents(decision));
       }
       const release = decision.release;
