@@ -2,6 +2,7 @@ import type { AccountItem, AccountKind, AccountsView, Meter, UsageAccount, Usage
 import type { AccountUsage, LaneRecord, UsageSource, UsageWindow } from "@morndo/domain";
 import type { AccountsView as NodeAccounts } from "@morndo/protocol";
 import { DEFAULT_ACCOUNT, targetKey } from "@morndo/domain";
+import { usageMeterMeasuredAt, type MeteredAccountUsage } from "../usage-service.ts";
 import { stamp } from "./common.ts";
 import { nextLaneAccount, nextLaneNote } from "./rotation.ts";
 
@@ -109,7 +110,7 @@ function signedInNote(logins: readonly AccountItem[]): string {
 export function accountViews(input: {
   now: number;
   nodes: readonly NodeAccounts[];
-  usage: readonly AccountUsage[];
+  usage: readonly MeteredAccountUsage[];
   statusLineUsage: (account: string) => StatusLineUsage | undefined;
   laneRecords: readonly LaneRecord[];
   lanes: readonly LiveLane[];
@@ -126,7 +127,7 @@ export function accountViews(input: {
       for (const name of reportNames(runtime, row.name)) kindsByName.set(name, (kindsByName.get(name) ?? new Set()).add(runtime));
     }
   }
-  const usageByKind = new Map<AccountKind, Map<string, AccountUsage>>();
+  const usageByKind = new Map<AccountKind, Map<string, MeteredAccountUsage>>();
   const limitsWithoutMeters = new Map<string, AccountUsage>();
   for (const usage of input.usage) {
     const line = input.statusLineUsage(usage.account);
@@ -136,22 +137,16 @@ export function accountViews(input: {
       if (usage.seat?.state === "out") limitsWithoutMeters.set(accountKey(kind, usage.account), usage);
       continue;
     }
-    const byName = usageByKind.get(kind) ?? new Map<string, AccountUsage>();
+    const byName = usageByKind.get(kind) ?? new Map<string, MeteredAccountUsage>();
     byName.set(usage.account, usage);
     usageByKind.set(kind, byName);
   }
-  // A source's last good read and the time of a status line carrying a window are reading times.
-  const readAt = (usage: AccountUsage | undefined): number => {
-    if (!usage) return -Infinity;
-    const line = input.statusLineUsage(usage.account);
-    const lineAt = line && (line.fiveHour || line.sevenDay || line.limits?.length) ? usage.reportedAt || -Infinity : -Infinity;
-    const reads = (usage.sources ?? []).filter(source => source.source !== "status-line").map(source => source.asOf ?? -Infinity);
-    return Math.max(lineAt, ...reads);
-  };
+  const readAt = (usage: MeteredAccountUsage | undefined) => usage?.[usageMeterMeasuredAt] ?? -Infinity;
   const logins = new Map<string, AccountItem[]>();
   const groups = new Map<string, AccountItem[]>();
   const groupByLogin = new Map<string, AccountItem[]>();
   const usageByLogin = new Map<string, AccountUsage | undefined>();
+  const readAtByLogin = new Map<string, number>();
   const keyCounts = new Map<string, number>();
   const accounts: AccountItem[] = [];
   const usageOnly: AccountItem[] = [];
@@ -182,13 +177,13 @@ export function accountViews(input: {
       const matchesLogin = (candidate: AccountUsage | undefined) =>
         candidate && (candidate.profile?.email ? candidate.profile.email.toLowerCase() === email
           : emailByUsageName.get(accountKey(kind, candidate.account)) !== null);
-      let usage: AccountUsage | undefined;
+      let usage: MeteredAccountUsage | undefined;
       for (const name of names) {
         const candidate = byName?.get(name);
         if (matchesLogin(candidate) && (usage === undefined || readAt(candidate) > readAt(usage))) usage = candidate;
       }
       const meters = usageMeters(usage);
-      const limit = meters.length === 0 && !atLimit(usage, meters)
+      const limit = !atLimit(usage, meters)
         ? names.map(name => limitsWithoutMeters.get(accountKey(kind, name))).find(matchesLogin) : undefined;
       let id = targetKey({ node, runtime: kind, account: row.name });
       const hint = keyRow?.hint;
@@ -211,6 +206,7 @@ export function accountViews(input: {
         meters, lanes: 0, sameAs: [],
       };
       usageByLogin.set(id, limit ?? usage);
+      readAtByLogin.set(id, readAt(usage));
       // Accounts omits the Cursor placeholder. Its reported usage still has the login's normal label.
       if (runtime === "cursor" && row.name === "main" && row.signedIn === "unknown" && !row.email) {
         usageOnly.push(account);
@@ -326,7 +322,7 @@ export function accountViews(input: {
     const first = group[0]!;
     let newest = first;
     for (const login of group.slice(1)) {
-      if (readAt(usageByLogin.get(login.id)) > readAt(usageByLogin.get(newest.id))) newest = login;
+      if (readAtByLogin.get(login.id)! > readAtByLogin.get(newest.id)!) newest = login;
     }
     const usage = usageByLogin.get(newest.id);
     const folded = foldedName(group);

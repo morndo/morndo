@@ -91,6 +91,10 @@ const hasReading = (r: UsageSourceRow): r is ReadRow => r.body.reading !== null;
 type ShownWindow = { key: string; cycleKey: string; usedPercent: number; resetsAt: number | null; lengthMins: number | null; capturedAt: number; stale: boolean };
 type MergedView = { fiveHour: UsageWindow | null; sevenDay: UsageWindow | null; limits: NamedWindow[] | null; disagree: DisagreeView[]; shown: readonly ShownWindow[] };
 
+// The cockpit ranks aliases by their displayed windows' capture times. Keep it off the wire.
+export const usageMeterMeasuredAt = Symbol("usageMeterMeasuredAt");
+export type MeteredAccountUsage = AccountUsage & { [usageMeterMeasuredAt]?: number };
+
 export class UsageService {
   #store: Store;
   #now: () => number;
@@ -422,7 +426,7 @@ export class UsageService {
   // One account as the principal sees it (plan 4.4): every source's health, the windows the sources read under the
   // 5-hour and weekly rows the status line owns, the windows a source names itself, the account's seat, and any two
   // sources that disagree about one window. All of it is computed here, never stored.
-  #accountView(base: AccountUsage, rows: readonly UsageSourceRow[], seat: SeatRecord | null, now: number): AccountUsage {
+  #accountView(base: StoredUsageAccount, rows: readonly UsageSourceRow[], seat: SeatRecord | null, now: number): MeteredAccountUsage {
     const stateOf = (r: UsageSourceRow) => sourceState(r.body.health, now);
     const sources: SourceView[] = rows.map(r => {
       const state = stateOf(r);
@@ -435,13 +439,14 @@ export class UsageService {
         hint: state === "available" || state === "missing" ? null : r.body.hint,
       };
     });
-    const { fiveHour, sevenDay, limits, disagree } = this.#mergedWindows(base, rows, now);
+    const { fiveHour, sevenDay, limits, disagree, shown } = this.#mergedWindows(base, rows, now, base.statusTimes);
     const seatView: SeatView | null = seat === null ? null
       : { state: seat.state, why: seat.why, since: seat.since, backAt: seat.backAt, owner: seat.owner, by: seat.by, fix: fixFor(seat.state, seat.why) };
     return {
       account: base.account, reportedAt: base.reportedAt, fiveHour, sevenDay, spend: base.spend,
       limits, onDemand: base.onDemand, profile: base.profile, sessions: base.sessions,
       sources, disagree, ...(seatView !== null ? { seat: seatView } : {}),
+      [usageMeterMeasuredAt]: Math.max(...shown.map(window => window.capturedAt || -Infinity)),
     };
   }
 

@@ -490,8 +490,8 @@ export class SignInRunner {
   }
 
   async #cursorIdentity(): Promise<SignInIdentity | null> {
-    const { email } = await this.#cursorStatus(1);
-    return email ? { email, plan: null } : null;
+    const { status, email } = await this.#cursorStatus(1);
+    return status === "ok" ? { email, plan: null } : null;
   }
 
   async #claudeAccounts(): Promise<Outcome<"signin.accounts">> {

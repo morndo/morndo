@@ -636,6 +636,17 @@ it("the numbers of the one Codex login on a node come under codex, and are not a
   expect(await rowsOf(rig)).toEqual([["OpenAI · main (north)", "standingBy", [["5 hours", 0.42], ["Week", 0.17]]]]);
 });
 
+it("keeps the newest Codex meters after a session-only report under the older alias", async () => {
+  const rig = await start({ north: { codex: [row("main", "thread@example.com", "plus")] } });
+  await statusLine(rig, "codex", pair(20, 10));
+  now += 1_000;
+  await statusLine(rig, "main", pair(95, 10));
+  now += 1_000;
+  await statusLine(rig, "codex", {});
+
+  expect(await rowsOf(rig)).toEqual([["OpenAI · main (north)", "near", [["5 hours", 0.95], ["Week", 0.1]]]]);
+});
+
 // A node can run a plan's lanes on a token of it, without the login: the Manager's node does.
 it("a lane on a node without the plan's login counts on the plan's Usage row, and on no login", async () => {
   const rig = await start({
