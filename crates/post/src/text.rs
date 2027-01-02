@@ -95,6 +95,15 @@ fn skip_string(it: &mut Peekable<Chars>) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn refuses_private_use_in_body_and_subject() {
+        for ch in ['\u{e000}', '\u{f0000}', '\u{10fffd}'] {
+            let text = format!("before{ch}after");
+            assert!(!super::visible(&text, false));
+            assert!(!super::visible(&text, true));
+        }
+    }
+
+    #[test]
     fn security_refused_character_vector_matches_the_program_rule() {
         let mut ranges: Vec<[u32; 2]> = Vec::new();
         for scalar in 0..=0x10ffff {

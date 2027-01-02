@@ -191,7 +191,7 @@ final class LetterSignerTests: XCTestCase {
     }
 
     func testRefusesUnicodePropertiesAndBlankGlyphs() throws {
-        for invisible in ["\u{200D}", "\u{00AD}", "\u{FE0F}", "\u{2800}", "\u{1D159}", "\u{0600}"] {
+        for invisible in ["\u{200D}", "\u{00AD}", "\u{FE0F}", "\u{2800}", "\u{1D159}", "\u{0600}", "\u{E000}", "\u{F0000}", "\u{10FFFD}"] {
             XCTAssertThrowsError(try snapshot(["body": "before\(invisible)after\n"]))
         }
     }
