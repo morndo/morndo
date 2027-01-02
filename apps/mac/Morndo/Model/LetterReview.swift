@@ -95,20 +95,20 @@ struct LetterReview {
     }
 }
 
-/// A rectangle in the scroll view's coordinates, clipped by the measured
-/// action bar. A layout without a bar measurement never counts as read.
+/// Clip the document against the measured viewport and action bar in one coordinate space.
 struct LetterVisibility: Equatable {
     let range: ClosedRange<CGFloat>?
     let size: CGSize
     let viewport: CGSize
 
-    static func sample(frame: CGRect, viewport: CGSize, barTop: CGFloat?) -> Self? {
+    static func sample(frame: CGRect, viewport: CGRect, barTop: CGFloat?) -> Self? {
         guard let barTop, frame.height > 0, viewport.height > 0 else { return nil }
-        let bounds = CGSize(width: viewport.width, height: max(0, min(viewport.height, barTop)))
-        let visible = CGRect(origin: .zero, size: bounds).intersection(frame)
+        let bounds = CGRect(x: viewport.minX, y: viewport.minY, width: viewport.width,
+                            height: max(0, min(viewport.maxY, barTop) - viewport.minY))
+        let visible = bounds.intersection(frame)
         let range = !visible.isNull && visible.height > 0 && visible.width >= frame.width - 0.5
             ? (visible.minY - frame.minY)...(visible.maxY - frame.minY) : nil
-        return Self(range: range, size: frame.size, viewport: bounds)
+        return Self(range: range, size: frame.size, viewport: bounds.size)
     }
 }
 

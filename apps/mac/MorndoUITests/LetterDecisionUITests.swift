@@ -14,11 +14,13 @@ final class LetterDecisionUITests: XCTestCase {
         app.typeKey(.return, modifierFlags: [.command])
         XCTAssertFalse(app.el("letter.waiting").exists)
         XCTAssertFalse(app.el("letter.message").exists)
-        for _ in 0..<90 where !button.isEnabled {
-            app.el("shell.content").scroll(byDeltaX: 0, deltaY: -120)
-        }
-        XCTAssertTrue(button.isEnabled)
+        readToEnd(app)
         button.click()
+        if app.el("letter.sign").label == "Sign and send anyway" {
+            returnToStart(app)
+            readToEnd(app)
+            button.click()
+        }
         waitText(app.el("letter.message"), contains: "Not signed. Nothing was sent.")
         XCTAssertTrue(button.isEnabled)
     }
@@ -28,17 +30,17 @@ final class LetterDecisionUITests: XCTestCase {
         let hub = try await Pool.fresh(letters: true)
         let app = launchApp(gtm: hub, open: "decision/sample-letter-open", windowSize: "960x700",
                             environment: ["MORNDO_DEBUG_LETTERS": "enrolled", "MORNDO_DEBUG_LETTER_LARGE_TEXT": "1"])
+        waitText(app.el("letter.subject"), contains: "Seed trays")
         let sign = app.el("letter.sign")
         waitExists(sign)
         XCTAssertFalse(sign.isEnabled)
+        XCTAssertFalse(isVisible(app.el("letter.end"), in: app))
         let window = app.windows.firstMatch
         let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.99))
-        edge.press(forDuration: 0.1, thenDragTo: edge.withOffset(CGVector(dx: -40, dy: -45)))
+        edge.press(forDuration: 0.1, thenDragTo: edge.withOffset(CGVector(dx: 48, dy: 40)))
+        XCTAssertFalse(isVisible(app.el("letter.end"), in: app))
         XCTAssertFalse(sign.isEnabled)
-        for _ in 0..<12 where !sign.isEnabled {
-            app.el("shell.content").scroll(byDeltaX: 0, deltaY: -70)
-        }
-        XCTAssertTrue(sign.isEnabled)
+        readToEnd(app)
     }
 
     @MainActor func testDeliveryAndSettings() async throws {
@@ -48,15 +50,62 @@ final class LetterDecisionUITests: XCTestCase {
                             environment: ["MORNDO_DEBUG_LETTERS": "setup"])
         waitText(app.el("letter.delivery"), contains: "Letter sent")
         XCTAssertFalse(app.el("letter.sign").exists)
-        app.typeKey(",", modifierFlags: [.command])
-        app.el("settings.pane.letters").click()
-        app.el("settings.letters.setup").click()
+        app.el("sidebar.settings").click()
+        waitExists(app.el("settings.page"))
+        let letters = app.el("settings.pane.letters")
+        waitExists(letters)
+        letters.click()
+        let setup = app.el("settings.letters.setup")
+        waitExists(setup)
+        setup.click()
         waitExists(app.el("settings.letters.public.copy"))
         waitExists(app.el("settings.letters.partners.add"))
         app.el("settings.letters.reset").click()
-        waitText(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "partner must")).firstMatch,
+        let confirmation = app.el("settings.letters.confirm")
+        waitExists(confirmation)
+        waitText(confirmation.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "partner must")).firstMatch,
                  contains: "partner must")
-        app.buttons["Cancel"].click()
+        confirmation.buttons["Cancel"].click()
+        waitGone(confirmation)
         waitExists(app.el("settings.letters.public.copy"))
+        waitExists(app.el("settings.letters.partners.add"))
+    }
+
+    @MainActor private func readingScroll(in app: XCUIApplication) -> XCUIElement {
+        let content = app.el("shell.content")
+        let scroll = content.scrollViews.firstMatch
+        return scroll.exists ? scroll : content
+    }
+
+    @MainActor private func isVisible(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
+        guard element.exists else { return false }
+        let frame = element.frame
+        let pane = readingScroll(in: app).frame
+        return !frame.isEmpty && frame.minY >= pane.minY
+            && frame.maxY <= min(pane.maxY, app.el("decision.bar").frame.minY)
+    }
+
+    @MainActor private func readToEnd(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let scroll = readingScroll(in: app)
+        let end = app.el("letter.end")
+        let limit = ContinuousClock.now + .seconds(60)
+        while ContinuousClock.now < limit && !isVisible(end, in: app) {
+            scroll.scroll(byDeltaX: 0, deltaY: -100)
+        }
+        XCTAssertTrue(isVisible(end, in: app), "Scrolling did not expose the end of the letter.", file: file, line: line)
+        let enabled = expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: app.el("letter.sign"))
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 3), .completed,
+                       "The end was visible but Sign and send stayed disabled.", file: file, line: line)
+    }
+
+    @MainActor private func returnToStart(_ app: XCUIApplication) {
+        let scroll = readingScroll(in: app)
+        let recipient = app.el("letter.recipient")
+        let limit = ContinuousClock.now + .seconds(30)
+        while ContinuousClock.now < limit && !isVisible(recipient, in: app) {
+            scroll.scroll(byDeltaX: 0, deltaY: 400)
+        }
+        XCTAssertTrue(isVisible(recipient, in: app), "Scrolling did not return to the start of the letter.")
+        scroll.scroll(byDeltaX: 0, deltaY: 200)
     }
 }

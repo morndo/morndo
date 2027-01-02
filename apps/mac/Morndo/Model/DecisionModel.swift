@@ -213,7 +213,10 @@ final class DecisionModel {
         guard height > 0, width > 0 else { return }
         let size = CGSize(width: width, height: height)
         let bounds = viewport ?? size
-        if readingSize != size || readingViewport != bounds {
+        // Layout conversion can vary by a fraction of a point during scrolling.
+        // Clip each sample to its measured bounds, but only reset on a real layout change.
+        if readingSize != size || abs(readingViewport.width - bounds.width) >= 0.5
+            || abs(readingViewport.height - bounds.height) >= 0.5 {
             coverage = []
             didReadLetter = false
             readingSize = size

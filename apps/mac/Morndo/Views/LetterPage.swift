@@ -38,7 +38,7 @@ struct LetterPage: View {
     }
 
     private var content: some View {
-        LetterDocument(model: model, decision: decision, review: review)
+        LetterDocument(model: model, decision: decision, review: review).id(decision.letterEpoch)
     }
 }
 
@@ -48,7 +48,9 @@ private struct LetterDocument: View {
     let review: LetterReview?
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.letterBar) private var bar
+    @Environment(\.letterViewport) private var viewport
     @Environment(\.letterBarClearance) private var barClearance
+    @State private var documentFrame: CGRect = .zero
 
     private var scale: CGFloat { LetterPage.readingScale(typeSize) }
     private var readingSize: CGFloat { Tokens.FontSize.fsLg * scale }
@@ -58,16 +60,7 @@ private struct LetterDocument: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.sp8) {
             if let words = review?.words ?? decision.view?.letterSummary.map(LetterReview.summary) {
-                let obscured = decision.inspectsLetter || model.chatOpen && !model.chatDocked
                 letter(words)
-                    .onGeometryChange(for: LetterVisibility?.self) { [bar, id = ObjectIdentifier(decision)] proxy in
-                        guard !obscured, bar?.decision == id,
-                              let bounds = proxy.bounds(of: .scrollView(axis: .vertical)) else { return nil }
-                        let frame = proxy.frame(in: .scrollView(axis: .vertical))
-                        let coveredFrom = bar.map { $0.frame.minY - proxy.frame(in: .global).minY + frame.minY }
-                        return LetterVisibility.sample(frame: frame, viewport: bounds.size, barTop: coveredFrom)
-                    } action: { decision.showLetterVisibility($0) }
-                    .id(decision.letterEpoch)
             }
             if review?.words.reply != nil, let answers = decision.view?.answers { answeredLetter(answers) }
             if let view = decision.view, view.context?.isEmpty == false || view.sections?.isEmpty == false {
@@ -79,7 +72,15 @@ private struct LetterDocument: View {
         .padding(.top, Tokens.Space.sp8)
         .padding(.bottom, Tokens.Space.sp7 + barClearance)
         .frame(maxWidth: .infinity)
+        .onChange(of: visibility, initial: true) { _, sample in decision.showLetterVisibility(sample) }
         .task(id: decision.letterExpiry) { await decision.refreshLetterAtDeadline() }
+    }
+
+    private var visibility: LetterVisibility? {
+        let identity = ObjectIdentifier(decision)
+        guard !decision.inspectsLetter, !(model.chatOpen && !model.chatDocked),
+              bar?.decision == identity, let viewport, viewport.decision == identity else { return nil }
+        return LetterVisibility.sample(frame: documentFrame, viewport: viewport.frame, barTop: bar?.frame.minY)
     }
 
     private func letter(_ words: LetterReview.Words) -> some View {
@@ -115,10 +116,14 @@ private struct LetterDocument: View {
                         font: decision.inspectsLetter ? Fonts.mono(readingSize) : Fonts.serif(readingSize))
                     .lineSpacing(Fonts.lineSpacing(size: readingSize, multiple: Tokens.LineHeight.lhRead, serif: true))
                     .accessibilityIdentifier("letter.body")
+                Text("End of letter")
+                    .style(Styles.meta)
+                    .accessibilityIdentifier("letter.end")
             }
         }
         .foregroundStyle(Palette.text)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { documentFrame = $0 }
         .padding(Tokens.Space.sp6)
         .background {
             let shape = RoundedRectangle(cornerRadius: Tokens.Radius.rLg, style: .continuous)
@@ -332,13 +337,14 @@ struct LetterActions: View {
     }
 }
 
-struct LetterBarMeasurement: Equatable, Sendable {
+struct LetterFrame: Equatable, Sendable {
     let decision: ObjectIdentifier
     let frame: CGRect
     let paneSize: CGSize
 }
 
 extension EnvironmentValues {
-    @Entry var letterBar: LetterBarMeasurement? = nil
+    @Entry var letterBar: LetterFrame? = nil
+    @Entry var letterViewport: LetterFrame? = nil
     @Entry var letterBarClearance: CGFloat = 0
 }

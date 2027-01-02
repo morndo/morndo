@@ -123,7 +123,10 @@ import Testing
 
     @Test func anUnmeasuredBarCannotCreditTheTailOfTheLetter() {
         let frame = CGRect(x: 0, y: 0, width: 500, height: 400)
-        #expect(LetterVisibility.sample(frame: frame, viewport: CGSize(width: 500, height: 400), barTop: nil) == nil)
-        #expect(LetterVisibility.sample(frame: frame, viewport: CGSize(width: 500, height: 400), barTop: 300)?.range == 0...300)
+        #expect(LetterVisibility.sample(frame: frame, viewport: CGRect(x: 0, y: 0, width: 500, height: 400), barTop: nil) == nil)
+        #expect(LetterVisibility.sample(frame: frame, viewport: CGRect(x: 0, y: 0, width: 500, height: 400), barTop: 300)?.range == 0...300)
+        let viewport = CGRect(x: 250, y: 140, width: 500, height: 400)
+        let offsetFrame = CGRect(x: 250, y: 100, width: 500, height: 400)
+        #expect(LetterVisibility.sample(frame: offsetFrame, viewport: viewport, barTop: 430)?.range == 40...330)
     }
 }

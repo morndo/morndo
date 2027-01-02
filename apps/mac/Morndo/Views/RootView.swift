@@ -225,7 +225,8 @@ struct PagePane: View {
     @State private var pageSize: CGSize = .zero
     /// The decide bar's height with its foot, for the chat that stands above it on a narrow page.
     @State private var barHeight: CGFloat = 0
-    @State private var letterBar: LetterBarMeasurement?
+    @State private var letterBar: LetterFrame?
+    @State private var letterViewport: LetterFrame?
     /// The page and a chat kept beside it, together: the room the docked chat shares with the page.
     @State private var paneWidth: CGFloat = 0
     /// The feed has been reconnecting for long enough to say so (`Reconnecting.grace`).
@@ -392,6 +393,7 @@ struct PagePane: View {
             let scroll = ScrollView {
                 PageContent(model: model)
                     .environment(\.letterBar, letterBar?.paneSize == pageSize ? letterBar : nil)
+                    .environment(\.letterViewport, letterViewport?.paneSize == pageSize ? letterViewport : nil)
                     .environment(\.letterBarClearance, barHeight)
                     .frame(maxWidth: .infinity)
                     .commentLayer(model)
@@ -409,14 +411,19 @@ struct PagePane: View {
             .onChange(of: model.brief.actionFailure?.place) { _, place in
                 if model.page == .brief, place != nil { proxy.scrollTo(BriefFailureLine.scrollID) }
             }
+            .onGeometryChange(for: LetterFrame?.self) { [identity = model.decision.map(ObjectIdentifier.init),
+                                                        paneSize = pageSize] proxy in
+                guard let identity else { return nil }
+                return LetterFrame(decision: identity, frame: proxy.frame(in: .global), paneSize: paneSize)
+            } action: { letterViewport = $0 }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if case .decision = model.page, let decision = model.decision {
                     DecisionBar(model: model, decision: decision, placement: barPlacement)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
-                        .onGeometryChange(for: LetterBarMeasurement?.self) { [isLetter = decision.isLetter, paneSize = pageSize,
+                        .onGeometryChange(for: LetterFrame?.self) { [isLetter = decision.isLetter, paneSize = pageSize,
                                                                                identity = ObjectIdentifier(decision)] proxy in
                             guard isLetter, proxy.size.height > 0 else { return nil }
-                            return LetterBarMeasurement(decision: identity, frame: proxy.frame(in: .global), paneSize: paneSize)
+                            return LetterFrame(decision: identity, frame: proxy.frame(in: .global), paneSize: paneSize)
                         } action: { letterBar = $0 }
                 } else if model.page == .manager {
                     ManagerDock(model: model)

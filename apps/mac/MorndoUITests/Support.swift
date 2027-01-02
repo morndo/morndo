@@ -128,6 +128,10 @@ func launchApp(gtm: URL, dev: URL? = nil, viewer: String? = nil, open place: Str
     if let place { args += ["--open", place] }
     app.launchArguments = args
     app.launchEnvironment.merge(environment) { _, value in value }
+    if ProcessInfo.processInfo.environment["MORNDO_UI_SOFTWARE_KEYS"] == "1",
+       app.launchEnvironment["MORNDO_DEBUG_LETTERS"] == nil {
+        app.launchEnvironment["MORNDO_DEBUG_LETTERS"] = "setup"
+    }
     app.launchInForeground()
     return app
 }
