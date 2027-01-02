@@ -131,6 +131,24 @@ describe("subscription login", () => {
     expect(await cursor.loginStatus(dir)).toBe("missing");
   });
 
+  it.each([
+    ["a tick", "  ✓  Logged in (unable to fetch user details)\n"],
+    ["a login banner", "✓ Login successful!\nLogged in (unable to fetch user details)\n"],
+    ["an empty identity", "✓ Logged in as \n"],
+  ])("launches Cursor when status has %s and no user details", async (_name, stdout) => {
+    const dir = mkdtempSync(join(tmpdir(), "morndo-login-"));
+    dirs.push(dir);
+    const bin = join(dir, "agent.mjs");
+    writeFileSync(bin, `process.stdout.write(${JSON.stringify(stdout)});\n`);
+    const cursor = new CursorRuntime(bin, {});
+    const plan: RunPlan = {
+      lease: "l1", connection: "seat", ref: null, configDir: dir, model: "m", effort: "high",
+      workspace: dir, deny: [], reservation: 0, probe: false, subscription: true,
+    };
+    expect(await cursor.loginStatus(dir)).toBe("ok");
+    await expect(cursor.execute(plan, [])).resolves.toMatchObject({ status: 0 });
+  });
+
   it("names a denied or killed status check instead of a missing binary or a sign-out", async () => {
     const dir = mkdtempSync(join(tmpdir(), "morndo-login-"));
     dirs.push(dir);

@@ -161,6 +161,8 @@ export function readAuth(bin: string, args: readonly string[], env: NodeJS.Proce
   });
 }
 
+const CURSOR_SIGNED_IN = /^[ \t]*(?:✓[ \t]*)?Logged in (?:as |\()/i;
+
 export function authMethod(stdout: string, stderr = ""): string | null {
   for (const text of [stdout, stderr]) {
     const trimmed = text.trim();
@@ -171,8 +173,11 @@ export function authMethod(stdout: string, stderr = ""): string | null {
       if (typeof body.authMethod === "string" && body.authMethod !== "") return body.authMethod;
     } catch { /* a status line, not JSON */ }
   }
-  const line = `${stdout}\n${stderr}`.split("\n").map(row => row.trim()).find(row => row !== "" && !row.startsWith("WARNING:"));
-  return line ?? null;
+  const [first, second] = `${stdout}\n${stderr}`.split("\n").map(row => row.trimStart())
+    .filter(row => row.trim() !== "" && !row.startsWith("WARNING:"));
+  if (first && /^(?:✓[ \t]*)?Login successful!\s*$/i.test(first) && second && CURSOR_SIGNED_IN.test(second)) return second;
+  if (first && CURSOR_SIGNED_IN.test(first)) return first;
+  return first?.trimEnd() ?? null;
 }
 
 // claude.ai is the subscription. api_key and api_key_helper are keys (cli-reference, read 2026-10-10).
@@ -184,8 +189,7 @@ export function acceptsSubscription(runtime: "claude" | "codex" | "cursor", meth
   if (runtime === "claude") return method === "claude.ai";
   if (runtime === "codex") return /chatgpt/i.test(method);
   if (method === "api_key" || method === "api_key_helper" || /api[_ -]?key/i.test(method)) return false;
-  const line = method.replace(/^✓\s*/, "").trim();
-  return line === "cursor.com" || /^logged in as\b/i.test(line);
+  return method.replace(/^✓\s*/, "").trim() === "cursor.com" || CURSOR_SIGNED_IN.test(method);
 }
 
 function signedOutLine(method: string | null): boolean {
