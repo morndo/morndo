@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ledgerReader } from "../src/adapters/ledger.ts";
 import { openKeyring } from "../src/adapters/record-keys.ts";
 import { hubTimeZone } from "../src/application/time-zone.ts";
-import { spawnHubSync } from "./cli-teardown.ts";
+import { runHub, spawnHubSync } from "./cli-teardown.ts";
 import { readCockpit } from "./helpers/cockpit.ts";
 import { machineZone } from "./helpers/time-zone.ts";
 import { startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
@@ -23,17 +23,22 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function morndo(...args: string[]) {
-  return spawnHubSync(["time-zone", ...args], {
+function consoleOptions() {
+  return {
     env: { PATH: process.env.PATH, HOME: dir, MORNDO_HOME: dir, MORNDO_RECORD_KEYS: join(dir, "record-keys.json"), TZ: "Asia/Tokyo" },
-    encoding: "utf8", timeout: 10_000,
-  });
+    timeout: 10_000,
+  };
+}
+
+function morndo(...args: string[]) {
+  return runHub(["time-zone", ...args], consoleOptions());
 }
 
 it("prints help and refuses bad arguments before opening the hub", () => {
-  expect(morndo("--help")).toMatchObject({ status: 0, stdout: expect.stringContaining("usage: morndo time-zone"), stderr: "" });
+  const run = (...args: string[]) => spawnHubSync(["time-zone", ...args], { ...consoleOptions(), encoding: "utf8" });
+  expect(run("--help")).toMatchObject({ status: 0, stdout: expect.stringContaining("usage: morndo time-zone"), stderr: "" });
   for (const args of [["Sample/Unknown"], ["--bogus"], ["--machine", "Europe/Berlin"]]) {
-    expect(morndo(...args)).toMatchObject({ status: 2, stdout: "", stderr: expect.stringContaining("morndo time-zone:") });
+    expect(run(...args)).toMatchObject({ status: 2, stdout: "", stderr: expect.stringContaining("morndo time-zone:") });
   }
   expect(readdirSync(dir)).toEqual(["record-keys.json"]);
 });
@@ -50,16 +55,16 @@ it("uses the console change for the next workspace and brief reads on the same h
   expect(started.status).toBe(200);
   expect(await read("workspace")).toMatchObject({ status: 200, body: { timezone: "Asia/Tokyo" } });
   expect(await read("brief")).toMatchObject({ status: 200, body: { nextBriefAt: "2026-10-01T18:00:00+09:00" } });
-  expect(morndo()).toMatchObject({ status: 0, stdout: "Asia/Tokyo (this machine)\n", stderr: "" });
+  expect(await morndo()).toMatchObject({ status: 0, stdout: "Asia/Tokyo (this machine)\n", stderr: "" });
 
-  expect(morndo("europe/berlin")).toMatchObject({ status: 0, stdout: "Europe/Berlin (set)\n", stderr: "" });
+  expect(await morndo("europe/berlin")).toMatchObject({ status: 0, stdout: "Europe/Berlin (set)\n", stderr: "" });
   expect(hub.store.setting("time_zone")).toBe("Europe/Berlin");
-  expect(morndo("Sample/Unknown")).toMatchObject({ status: 2, stderr: expect.stringContaining("Sample/Unknown") });
-  expect(morndo()).toMatchObject({ status: 0, stdout: "Europe/Berlin (set)\n", stderr: "" });
+  expect(await morndo("Sample/Unknown")).toMatchObject({ status: 2, stderr: expect.stringContaining("Sample/Unknown") });
+  expect(await morndo()).toMatchObject({ status: 0, stdout: "Europe/Berlin (set)\n", stderr: "" });
   expect(await read("workspace")).toMatchObject({ status: 200, body: { timezone: "Europe/Berlin" } });
   expect(await read("brief")).toMatchObject({ status: 200, body: { nextBriefAt: "2026-10-01T08:00:00+02:00" } });
 
-  expect(morndo("--machine")).toMatchObject({ status: 0, stdout: "Asia/Tokyo (this machine)\n", stderr: "" });
+  expect(await morndo("--machine")).toMatchObject({ status: 0, stdout: "Asia/Tokyo (this machine)\n", stderr: "" });
   expect(hub.store.db.prepare("SELECT value FROM settings WHERE key = ?").get("time_zone")).toBeUndefined();
   expect(await read("workspace")).toMatchObject({ status: 200, body: { timezone: "Asia/Tokyo" } });
   expect(await read("brief")).toMatchObject({ status: 200, body: { nextBriefAt: "2026-10-01T18:00:00+09:00" } });
@@ -70,7 +75,7 @@ it("reports the canonical name for a setting already stored in lower case", asyn
   hub.store.saveSetting("time_zone", "europe/berlin");
   const got = await readCockpit(hub, "/api/cockpit/workspace", await hub.cookie());
   expect(got).toMatchObject({ status: 200, body: { timezone: "Europe/Berlin" } });
-  expect(morndo()).toMatchObject({ status: 0, stdout: "Europe/Berlin (set)\n", stderr: "" });
+  expect(await morndo()).toMatchObject({ status: 0, stdout: "Europe/Berlin (set)\n", stderr: "" });
 });
 
 it("uses UTC when neither the setting nor the machine names a zone", async () => {
