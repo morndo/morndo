@@ -3,7 +3,7 @@
 // nothing writes the database by hand.
 import { expect, it } from "vitest";
 import { cockpit, DEVICE, exchange, issuedCode, phoneEndpoint, stringField } from "./helpers/app-auth.ts";
-import { browserHeaders, consoleCommand, invite, morndo, OFFICE, pair, PERSON } from "./helpers/people.ts";
+import { browserHeaders, consoleCommand, consoleCommandAsync, invite, inviteAsync, morndo, OFFICE, pair, PERSON } from "./helpers/people.ts";
 import { LIMITS } from "../src/adapters/http.ts";
 import { startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 
@@ -21,7 +21,7 @@ it("the real way: console invite, pairing with the link and the code, the member
   const hub = await startInProcessHub({ now: () => now, officeName: OFFICE });
   try {
     await hub.cookie();
-    const entry = invite(hub, PERSON.name, "--email", PERSON.email);
+    const entry = await inviteAsync(hub, PERSON.name, "--email", PERSON.email);
     now += 1000;
     const cookie = await pair(hub, entry.token, entry.code);
     const device = phoneEndpoint(hub, cookie)!;
@@ -50,7 +50,7 @@ it("the owner's device lists name the person on every device that is not the own
   try {
     const first = await hub.cookie();
     now += 1000;
-    const entry = invite(hub, PERSON.name);
+    const entry = await inviteAsync(hub, PERSON.name);
     const member = await pair(hub, entry.token, entry.code);
     now += 1000;
     const later = await hub.cookie();                  // paired after the member's phone
@@ -62,7 +62,7 @@ it("the owner's device lists name the person on every device that is not the own
     expect(rows[1]).not.toHaveProperty("person");
     expect(rows[2]).toMatchObject({ person: { id: entry.id, name: PERSON.name } });
 
-    const cli = consoleCommand(hub, "devices");
+    const cli = await consoleCommandAsync(hub, "devices");
     expect(cli.status, cli.stderr).toBe(0);
     const lines = cli.stdout.trim().split("\n");
     expect(lines.map(line => line.split(/\s+/)[0])).toEqual(ids);
@@ -78,7 +78,7 @@ it("a member at six devices is told to revoke one on the web page, which lists t
   const hub = await startInProcessHub({ officeName: OFFICE, limits: { ...LIMITS, passkeyPerCaller: { capacity: 100, refillPerSecond: 1 } } });
   try {
     await hub.cookie();
-    const entry = invite(hub);
+    const entry = await inviteAsync(hub);
     const cookie = await pair(hub, entry.token, entry.code);
     const credential = phoneEndpoint(hub, cookie)!.credential.id;
     for (let i = 0; i < 5; i++) expect((await mac(hub, credential)).status).toBe(200);

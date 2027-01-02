@@ -1,7 +1,7 @@
 import type { MembersView } from "@morndo/cockpit-api";
 import { expect, it } from "vitest";
 import { expectApiError, expectContract, readCockpit } from "./helpers/cockpit.ts";
-import { invite, makeFixtureMember, OFFICE, PERSON } from "./helpers/people.ts";
+import { inviteAsync, makeFixtureMember, OFFICE, PERSON } from "./helpers/people.ts";
 import { startInProcessHub } from "./inprocess-hub.ts";
 
 it("/members lists the owner and every person with state, email, role and dates", async () => {
@@ -11,7 +11,7 @@ it("/members lists the owner and every person with state, email, role and dates"
     const member = await makeFixtureMember(hub, "active");
     const first = await readCockpit(hub, "/api/cockpit/members", owner);
     expect(first.status, "the owner can read MembersView").toBe(200);
-    const pending = invite(hub, "Tavi Flint", "--email", "tavi@example.test");
+    const pending = await inviteAsync(hub, "Tavi Flint", "--email", "tavi@example.test");
     const result = await readCockpit(hub, "/api/cockpit/members", owner);
     const view = expectContract<MembersView>("MembersView", result.status, result.body);
     expect(view.items).toMatchObject([

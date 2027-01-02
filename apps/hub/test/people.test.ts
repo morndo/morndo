@@ -8,7 +8,7 @@ import { MIGRATIONS, migrate } from "../src/adapters/migrations.ts";
 import { hashSecret } from "../src/application/access-service.ts";
 import { assertion, cockpit, exchange, issuedCode, phoneEndpoint, read, stringField } from "./helpers/app-auth.ts";
 import { expectContract, expectOwner, openFeed, readCockpit, waitUntil } from "./helpers/cockpit.ts";
-import { browserHeaders, invite, makeFixtureMember, morndo, OFFICE, pair, PERSON, WEEK } from "./helpers/people.ts";
+import { browserHeaders, invite, inviteAsync, makeFixtureMember, morndo, morndoAsync, OFFICE, pair, PERSON, WEEK } from "./helpers/people.ts";
 import { ORIGIN, startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 
 async function mac(hub: InProcessHub, credential: string) {
@@ -104,7 +104,7 @@ it("the invitee pairs with the link and the code as that person", async () => {
   const hub = await startInProcessHub({ now: () => now, officeName: OFFICE });
   try {
     await hub.cookie();
-    const first = invite(hub);
+    const first = await inviteAsync(hub);
     const state = hub.store.db.prepare("SELECT issued_at, expires_at FROM pairing_tokens WHERE secret_hash = ?").get(hashSecret(first.token)) as { issued_at: number; expires_at: number };
     expect(state.expires_at - state.issued_at).toBe(WEEK);
     const check = await read(await hub.post("/api/pair/check", { token: first.token }));
@@ -114,15 +114,15 @@ it("the invitee pairs with the link and the code as that person", async () => {
     expect(await checkCode(first.token)).toEqual({ error: "code_needed" });
     expect(await checkCode(first.token, first.code === "000000" ? "000001" : "000000")).toEqual({ error: "wrong_code" });
     expect(await checkCode(first.token, first.code)).toEqual({ error: "expired" });
-    const renewal = invite(hub);
+    const renewal = await inviteAsync(hub);
     expect(renewal.id).toBe(first.id);
-    const latest = invite(hub);
+    const latest = await inviteAsync(hub);
     expect(latest.id).toBe(first.id);
     expect(await checkCode(renewal.token, renewal.code)).toEqual({ error: "expired" });
     const cookie = await pair(hub, latest.token, latest.code);
     expect(await checkCode(latest.token, latest.code)).toEqual({ error: "used" });
     expect((await cockpit(hub, "/api/me", browserHeaders(cookie))).json).toMatchObject({ person: { id: first.id } });
-    const expires = invite(hub, "Tavi Flint");
+    const expires = await inviteAsync(hub, "Tavi Flint");
     const expiry = hub.store.db.prepare("SELECT expires_at FROM pairing_tokens WHERE secret_hash = ?").get(hashSecret(expires.token)) as { expires_at: number };
     now = expiry.expires_at;
     expect((await read(await hub.post("/api/pair/check", { token: expires.token }))).json).toEqual({ error: "expired" });
@@ -140,7 +140,7 @@ it("a member's session is that person", async () => {
     expect(expectContract<WorkspaceView>("WorkspaceView", view.status, view.body).me).toMatchObject(identity);
     const feed = await openFeed(hub, "/api/cockpit/feed", owner);
     try {
-      const entry = invite(hub, "Tavi Flint");
+      const entry = await inviteAsync(hub, "Tavi Flint");
       // The console invite can also invalidate Members. Wait for that frame before testing pairing.
       const changes = () => feed.messages.map(text => JSON.parse(text) as unknown)
         .filter(event => typeof event === "object" && event !== null && "type" in event && event.type === "members.changed");
@@ -158,7 +158,7 @@ it("devices are counted per person", async () => {
   try {
     for (let i = 0; i < 6; i++) await hub.cookie();
     expect(await hub.access.pairOptions(hub.access.issueConsoleToken().secret, "Seventh phone")).toEqual({ refused: "too_many_endpoints" });
-    const entry = invite(hub);
+    const entry = await inviteAsync(hub);
     const member = await pair(hub, entry.token, entry.code);
     expect(hub.access.authenticate(member, false)).toMatchObject({ person: entry.id });
     await mac(hub, phoneEndpoint(hub, member)!.credential.id);
@@ -206,27 +206,27 @@ it("morndo people remove revokes every device of the person", async () => {
     const app = await openFeed(hub, "/api/cockpit/feed", token);
     const journal = new RevocationJournal(join(hub.dir, "revoked.log"));
     try {
-      const pending = invite(hub, PERSON.name, "--email", PERSON.email);
+      const pending = await inviteAsync(hub, PERSON.name, "--email", PERSON.email);
       expect(pending.id).toBe(PERSON.id);
       const closed = Promise.all([once(feed.ws, "close"), once(app.ws, "close")]);
       hub.store.db.exec(`CREATE TRIGGER fixture_before_revoke BEFORE UPDATE OF revoked_at ON endpoints
         WHEN NEW.revoked_at IS NOT NULL BEGIN SELECT RAISE(ABORT, 'fixture revocation write refused'); END`);
       try {
-        const interrupted = morndo(hub, "remove", PERSON.id);
+        const interrupted = await morndoAsync(hub, "remove", PERSON.id);
         expect(interrupted.status).not.toBe(0);
         expect(interrupted.stderr).toContain("fixture revocation write refused");
         expect(journal.entries().map(row => row.id)).toEqual(expect.arrayContaining([member.endpoint.id, second.id]));
         expect(hub.access.authenticate(member.cookie, false)).not.toBeNull();
         expect(hub.access.authenticate(token, false)).not.toBeNull();
       } finally { hub.store.db.exec("DROP TRIGGER fixture_before_revoke"); }
-      const result = morndo(hub, "remove", PERSON.id);
+      const result = await morndoAsync(hub, "remove", PERSON.id);
       expect(result.status, result.stderr).toBe(0);
       const answers = await closed;
       expect(answers.map(args => args[0])).toEqual([4401, 4401]);
       expect((await cockpit(hub, "/api/me", browserHeaders(member.cookie))).status).toBe(401);
       expect((await cockpit(hub, "/api/cockpit/workspace", { authorization: `Bearer ${token}` })).status).toBe(401);
       expect((await cockpit(hub, "/api/me", browserHeaders(owner))).status).toBe(200);
-      expect(morndo(hub, "list").stdout).toContain("removed");
+      expect((await morndoAsync(hub, "list")).stdout).toContain("removed");
       expect((await read(await hub.post("/api/pair/check", { token: pending.token }))).json).toEqual({ error: "expired" });
       const login = await read(await hub.post("/api/login/options", {}));
       expect((await hub.post("/api/login/verify", { flowId: stringField(login.json, "flowId"), response: assertion(member.endpoint.credential.id) }, { origin: ORIGIN })).status).toBe(401);
