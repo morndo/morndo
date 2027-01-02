@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.15.0](https://github.com/morndo/morndo/compare/v0.14.0...v0.15.0) (2027-01-02)
+
+
+### Features
+
+* **ios:** jump to your last message in a chat ([#374](https://github.com/morndo/morndo/issues/374)) ([2691eb6](https://github.com/morndo/morndo/commit/2691eb64f947ab7a0b608445be8f341ead04ce31))
+* **ios:** show the overview below the brief ([#376](https://github.com/morndo/morndo/issues/376)) ([14edb3c](https://github.com/morndo/morndo/commit/14edb3c86fd987a7b4f916ac16c6c3de98677dbf))
+
 ## [0.14.0](https://github.com/morndo/morndo/compare/v0.13.0...v0.14.0) (2027-01-02)
 
 
