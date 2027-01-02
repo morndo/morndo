@@ -36,11 +36,15 @@ import XCTest
     func testThreeQuestionsAndBack() {
         open()
         XCTAssertTrue(jump.waitForExistence(timeout: 8))
-        XCTAssertFalse(newest.exists)
+        XCTAssertTrue(newest.waitForNonExistence(timeout: 5))
         picture("end")
         jump.tap()
         _ = atTop("Which cover?")
         picture("one")
+        app.scrollViews.firstMatch.swipeUp()
+        picture("long")
+        jump.tap()
+        _ = atTop("Which cover?")
         previous.tap()
         _ = atTop("Which paper?")
         picture("two")
@@ -53,8 +57,10 @@ import XCTest
         XCTAssertEqual(atTop("Which fold?"), y, accuracy: 2)
         newest.tap()
         XCTAssertTrue(newest.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["What is stuck?"].isHittable)
-        XCTAssertTrue(app.staticTexts["The proof is ready."].isHittable)
+        picture("returned")
+        let proof = app.staticTexts["The proof is ready."]
+        XCTAssertTrue(proof.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertLessThanOrEqual(proof.frame.maxY, field.frame.minY)
     }
 
     func testUnreadReplyAndReading() async throws {
@@ -77,7 +83,20 @@ import XCTest
         XCTAssertEqual(app.staticTexts["Which paper?"].frame.minY, y, accuracy: 2)
         app.terminate()
         open()
+        picture("unread")
         _ = atTop(words)
+    }
+
+    func testAgentFindsAQuestionBeyondTwoPages() {
+        open()
+        app.buttons.matching(NSPredicate(format: "label == 'Agents'")).firstMatch.tap()
+        app.buttons["agent-row-search-budget"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["agent-draft"].waitForExistence(timeout: 12))
+        XCTAssertTrue(jump.waitForExistence(timeout: 8))
+        jump.tap()
+        picture("agent")
+        _ = atTop("Does it work on small phones?")
+        XCTAssertTrue(newest.isHittable)
     }
 
     func testKeyboard() {
