@@ -1,6 +1,7 @@
 import { sampleOverview } from "../../cockpit-standin/src/overview.ts";
 import { cardOf } from "@morndo/domain";
 import { start } from "../../cockpit-standin/src/main.ts";
+import { missing } from "../../cockpit-standin/src/protocol.ts";
 import { artwork } from "../../cockpit-standin/src/artwork.ts";
 import { phoneSignupSize } from "../../cockpit-standin/src/pictures.ts";
 import { briefView } from "../../hub/src/application/cockpit-views/brief.ts";
@@ -414,7 +415,12 @@ function overview() {
   return result;
 }
 
-if (!plain && !process.argv.includes("--closed") && mode !== "404") {
+// The shared sample now supplies a project unless the phone fixture opts out.
+if (mode === "404") {
+  fixture.overview = () => { throw missing("route"); };
+} else if (plain || fixture === closed) {
+  fixture.overview = () => ({ sheet: null });
+} else {
   const page = overview();
   fixture.overview = () => page;
   if (mode === "usage") {
