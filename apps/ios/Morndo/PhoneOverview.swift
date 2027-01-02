@@ -11,7 +11,7 @@ struct PhoneOverview: View {
     @State private var projectOffset: CGFloat = 0
     #endif
 
-    private var sheet: PhoneOverviewSheet? { workspace.sheetRead.sheet }
+    private var sheet: Cockpit.OverviewSheet? { workspace.sheetRead.sheet }
     private var project: Cockpit.OverviewProject? { tabs.projectID.flatMap { sheet?.project(for: $0) } }
 
     var body: some View {
@@ -157,7 +157,7 @@ struct PhoneOverview: View {
         }
     }
 
-    @ViewBuilder private func burns(_ sheet: PhoneOverviewSheet) -> some View {
+    @ViewBuilder private func burns(_ sheet: Cockpit.OverviewSheet) -> some View {
         let rows = sheet.burns.filter { sheet.project(for: $0.project) != nil }
         ForEach(Array(rows.prefix(moreBurns ? rows.count : 1).enumerated()), id: \.offset) { _, burn in
             Button { tabs.projectID = burn.project } label: {

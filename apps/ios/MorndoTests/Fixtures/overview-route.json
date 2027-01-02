@@ -1,0 +1,141 @@
+{
+  "version": 1,
+  "sheet": {
+    "at": "2026-10-04T11:00:00Z",
+    "lede": "The first paper kite held its shape in the wind.",
+    "projects": [
+      {
+        "id": "folding-kites",
+        "topicId": null,
+        "name": "Folding Kites",
+        "at": "2026-10-04T11:00:00Z",
+        "health": {
+          "state": "warn",
+          "word": "Short cord"
+        },
+        "line": "Two of the three sails are dry.",
+        "next": {
+          "day": "2026-10-04",
+          "word": "Wind test"
+        },
+        "counts": {
+          "live": 1,
+          "dated": 1,
+          "undated": 0
+        },
+        "strip": [
+          {
+            "state": "live",
+            "share": 0.5
+          },
+          {
+            "state": "dated",
+            "share": 0.25
+          }
+        ],
+        "steps": [
+          "Frame",
+          "Sail",
+          "Flight"
+        ],
+        "parts": [
+          {
+            "name": "Paper sail",
+            "line": "Two sails are dry.",
+            "step": 2,
+            "day": null,
+            "word": "Drying",
+            "state": "live"
+          },
+          {
+            "name": "Wind test",
+            "line": "The test window is this afternoon.",
+            "step": 3,
+            "day": "2026-10-04",
+            "word": "Afternoon",
+            "state": "day"
+          }
+        ],
+        "holds": [
+          {
+            "who": "Workshop",
+            "what": "The long spool is still in use."
+          }
+        ],
+        "done": [
+          {
+            "what": "First frame",
+            "line": "The joints held.",
+            "at": "2026-10-04T11:00:00Z"
+          }
+        ],
+        "numbers": [
+          {
+            "label": "Dry sails",
+            "value": "2",
+            "sub": "Of 3"
+          }
+        ]
+      }
+    ],
+    "burns": [
+      {
+        "project": "folding-kites",
+        "title": "Short cord",
+        "detail": "The short spool ran out during the first test.",
+        "at": "2026-10-04T11:00:00Z"
+      }
+    ],
+    "shippedSince": "2026-10-04T00:00:00Z",
+    "shipped": [
+      {
+        "project": "folding-kites",
+        "text": "The first folded frame passed its bench test.",
+        "at": "2026-10-04T11:00:00Z"
+      }
+    ],
+    "work": {
+      "zone": "Europe/Paris",
+      "providers": [
+        {
+          "provider": "Sample Engine",
+          "days": [
+            {
+              "date": "2026-10-04",
+              "hours": [
+                0,
+                0,
+                0,
+                0,
+                50,
+                100,
+                75,
+                25,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null
+              ]
+            },
+            {
+              "date": "2026-10-03",
+              "hours": null
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

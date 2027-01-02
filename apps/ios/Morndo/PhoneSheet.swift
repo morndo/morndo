@@ -1,7 +1,5 @@
 import Foundation
 
-typealias PhoneOverviewSheet = Cockpit.OverviewSheet
-
 extension Cockpit.OverviewSheet {
     static func decode(_ data: Data) throws -> Self? {
         try JSONDecoder().decode(Cockpit.OverviewView.self, from: data).sheet

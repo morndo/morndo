@@ -4,6 +4,8 @@ import Foundation
 import Testing
 @testable import Morndo
 
+private final class OverviewBundle: NSObject {}
+
 @MainActor struct PhoneOverviewTests {
     private let sample = """
     {"version":1,"sheet":{"at":"2026-12-30T00:00:00Z","lede":"**Literal**","extra":true,
@@ -14,6 +16,26 @@ import Testing
     "holds":[],"done":[],"numbers":[]}],"burns":[{"project":"kite","title":"Wind","detail":"Wait","at":"2026-12-30T00:00:00Z"}],
     "shippedSince":"2026-12-29T18:00:00Z","shipped":[],"work":{"zone":"UTC","providers":[{"provider":"Wren","days":[{"date":"2026-12-29","hours":[null,0,45.5,100,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null]}]}]}}}
     """
+
+    @Test func hubOverviewSurvivesThePhoneDecoder() throws {
+        let url = try #require(Bundle(for: OverviewBundle.self).url(forResource: "overview-route", withExtension: "json"))
+        let response = try Data(contentsOf: url)
+        let view = try JSONDecoder().decode(Cockpit.OverviewView.self, from: response)
+        let sheet = try #require(try Cockpit.OverviewSheet.decode(response))
+        #expect(view.version == 1)
+        #expect(view.sheet == sheet)
+        #expect(sheet.projects.first?.name == "Folding Kites")
+        #expect(sheet.projects.first?.next.day == "2026-10-04")
+        #expect(sheet.projects.first?.parts.first?.day == nil)
+        #expect(sheet.work.providers.first?.days.first?.percent(4) == 50)
+        #expect(sheet.shippedSince.date != nil)
+
+        // Keep the entire wire shape, including explicit nulls and numeric values.
+        let original = try #require(JSONSerialization.jsonObject(with: response) as? NSDictionary)
+        let roundTrip = try JSONEncoder().encode(view)
+        let encoded = try #require(JSONSerialization.jsonObject(with: roundTrip) as? NSDictionary)
+        #expect(encoded == original)
+    }
 
     @Test func overviewAndReturnKeepThePath() {
         var tabs = PhoneTabs()
@@ -71,7 +93,7 @@ import Testing
     }
 
     @Test func unknownStatesTextBurnAndHours() throws {
-        let sheet = try #require(try PhoneOverviewSheet.decode(Data(sample.utf8)))
+        let sheet = try #require(try Cockpit.OverviewSheet.decode(Data(sample.utf8)))
         #expect(sheet.lede == "**Literal**")
         let project = try #require(sheet.project(for: sheet.burns[0].project))
         #expect(project.parts.first?.state == .unknown("new"))
@@ -92,14 +114,14 @@ import Testing
         read.failed()
         #expect(read.sheet == nil)
         #expect(!read.saved)
-        read.sheet = try PhoneOverviewSheet.decode(Data(sample.utf8))
+        read.sheet = try Cockpit.OverviewSheet.decode(Data(sample.utf8))
         let at = try #require(read.sheet?.at.date)
         #expect(!read.old(at.addingTimeInterval(86400)))
         #expect(read.old(at.addingTimeInterval(86401)))
         read.failed()
         #expect(read.saved)
         #expect(read.sheet?.projects.first?.name == "Kite")
-        read.sheet = try PhoneOverviewSheet.decode(Data(#"{"sheet":null}"#.utf8))
+        read.sheet = try Cockpit.OverviewSheet.decode(Data(#"{"sheet":null}"#.utf8))
         #expect(read.sheet == nil)
         #expect(!read.saved)
     }
@@ -223,7 +245,7 @@ import Testing
     }
 
     @Test func projectOrderAndUnknownDay() throws {
-        let sheet = try #require(try PhoneOverviewSheet.decode(Data(sample.utf8)))
+        let sheet = try #require(try Cockpit.OverviewSheet.decode(Data(sample.utf8)))
         #expect(sheet.project(for: "missing") == nil)
         #expect(sheet.projects.map(\.id) == ["kite"])
         #expect(sheet.projects.first?.parts.first?.day == nil)

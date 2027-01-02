@@ -358,7 +358,7 @@ final class PhoneWorkspace {
                 sheetRead.unchanged()
                 return
             }
-            sheetRead.sheet = try PhoneOverviewSheet.decode(data)
+            sheetRead.sheet = try Cockpit.OverviewSheet.decode(data)
         } catch HubFailure.http(status: 404, problem: _) {
             overviewMissing = true
             overviewPending = false

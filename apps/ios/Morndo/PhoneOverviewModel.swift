@@ -6,7 +6,7 @@ extension SignedInHub: PhoneSheetSource {}
 extension CoreHub: PhoneSheetSource {}
 
 struct PhoneSheetRead {
-    var sheet: PhoneOverviewSheet? { didSet { saved = false } }
+    var sheet: Cockpit.OverviewSheet? { didSet { saved = false } }
     private(set) var saved = false
 
     mutating func unchanged() { saved = false }
