@@ -17,6 +17,7 @@ The public source is at `https://github.com/morndo/morndo`. Check
 `git remote get-url origin` against that address and follow the build
 guide to verify your commit on public `main`. Build from the workspace
 with `cargo build --locked -p morndo-post` and put the binary on your PATH.
+
 For the complete local test suite, use
 `cargo test --locked -p morndo-post --features test-clock`. That feature
 builds a separate debug fixture for time-dependent tests. Use the

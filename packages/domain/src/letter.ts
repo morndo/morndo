@@ -17,7 +17,7 @@ export type LetterApproval = { letter: Letter; nonce: string; expires_at: number
 export const LETTER_APPROVAL_SECONDS = 3600;
 export type LetterAnswerContext = { subject: string; opening: string };
 export type LetterSummary = Pick<Letter, "subject" | "sender_line" | "receiver_line">;
-export const letterSummary = ({ subject, sender_line, receiver_line }: Letter): LetterSummary =>
+export const letterSummary = ({ subject, sender_line, receiver_line }: LetterSummary): LetterSummary =>
   ({ subject, sender_line, receiver_line });
 export const LETTER_TOPIC = /^Letter 1-(?:[\da-f]{16}|[\da-f]{48})$/i;
 export const SIGN_LETTER = "This letter needs the next version of Morndo for Mac. Nothing was sent.";

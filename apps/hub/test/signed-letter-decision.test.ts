@@ -193,7 +193,7 @@ it.each([false, true])("review fences the previous hub with a real signed-letter
   } finally { db.close(); }
 });
 
-it.each([{ release: "0.12.0", schema: 53 }, { release: "0.13.0", schema: 53 }, { release: "preview", schema: 54 }])(
+it.each([{ release: "0.12.0", schema: 53 }, { release: "0.13.0", schema: 53 }, { release: "overview", schema: 54 }])(
   "review plans a forward update and backed rollback from $release", async ({ schema }) => {
     await setup();
     const databases = { hub: { schema, floor: 40 }, fleet: { schema: 0, floor: 0 }, node: { schema: 0, floor: 0 }, connections: { schema: 0, floor: 0 } };
