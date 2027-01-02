@@ -138,11 +138,40 @@ import Testing
         #expect(await hub.briefs == 2)
     }
 
+    @Test func resetAfterGapReplacesTheSheet() async throws {
+        let hub = SheetHub()
+        let office = PhoneWorkspace(hub: hub)
+        defer { office.retire() }
+        await hub.serve(Data(sample.utf8))
+        await office.sceneChanged(.active)
+        #expect(office.sheetRead.sheet != nil)
+        await hub.serve(Data(#"{"sheet":null}"#.utf8))
+        hub.send(.frame(.resetSignal(.feedReset(.init()))))
+        try await office.deliver("thread.changed")
+        #expect(await hub.reads == 2)
+        #expect(office.sheetRead.sheet == nil)
+    }
+
+    @Test func firstConnectionRetriesTransientSheetFailure() async throws {
+        let hub = SheetHub()
+        let office = PhoneWorkspace(hub: hub)
+        defer { office.retire() }
+        await hub.serve(Data("incomplete".utf8))
+        await office.sceneChanged(.active)
+        #expect(office.sheetRead.sheet == nil)
+        await hub.serve(Data(sample.utf8))
+        hub.send(.state(.connected))
+        try await office.deliver("thread.changed")
+        #expect(await hub.reads == 2)
+        #expect(office.sheetRead.sheet?.projects.first?.id == "kite")
+    }
+
     @Test func oldHubWaitsForReentryOrPull() async throws {
         let hub = SheetHub()
         let office = PhoneWorkspace(hub: hub)
         defer { office.retire() }
         await office.sceneChanged(.active)
+        hub.send(.frame(.resetSignal(.feedReset(.init()))))
         hub.send(.state(.connected))
         hub.send(.state(.reconnecting))
         hub.send(.state(.connected))
