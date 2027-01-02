@@ -844,6 +844,15 @@ export const MIGRATIONS: readonly Migration[] = [
     // stores that already ran 54 and have filed or approved signed letters.
     up: () => {},
   },
+  {
+    version: 56,
+    name: "require the hub that limits access to stored letters",
+    compat: "breaking",
+    up: db => db.exec(`
+      DELETE FROM own_pages WHERE slug = 'letters'
+        AND owner_token IN (SELECT id FROM agent_tokens WHERE instr(',' || scopes || ',', ',post-bridge,') > 0)
+    `),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

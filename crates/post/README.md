@@ -54,14 +54,15 @@ post_cove status
 ```
 
 Set `fern_owner_key` and `cove_owner_key` to the verified owner public
-keys before running the setup. Compare the two printed codes through a
+keys before running the setup. Compare the two printed 32-digit codes through a
 trusted channel. The Mac app will supply owner signatures in a later
 update. With the signer available, compose and export a draft as follows.
 Give the complete export to the signer, then pass the returned approval
 JSON to `release`.
 
 ```sh
-set -- $(post_fern send reed@cove "The fern bed is ready." --about "Garden")
+set -- $(printf '%s' '{"subject":"Garden","body":"The fern bed is ready."}' |
+  post_fern send reed@cove --message-json)
 draft_id=$2
 post_fern approval "$draft_id" --json
 post_fern release "$draft_id" --json < signed-approval.json
@@ -94,15 +95,22 @@ key. To change a correspondent pin, remove the old address with
 `remove NAME@HOUSE` and add the newly verified line and owner key. `join --mailbox URL` binds the home to the
 mailbox after it accepts the join. A refused first join leaves the
 home unbound. If the receipt is uncertain, retry the same URL with the
-same keys.
+same keys. Check pin-change notices in `status`, `list`, `read` or
+`wait` and acknowledge through a notice with `pins-seen ID`. The home
+retains a dated record with the old and new pair codes. For a live home,
+use an OS user that agents cannot become, so they cannot change the pins
+or verification state.
 
-Use `send NAME@HOUSE [TEXT] [--about SUBJECT] [--reply ID]`. With no TEXT
-argument, it reads stdin. The text must be 1–8192 bytes and the subject
-can be at most 200 bytes. Use `SENDER/ID` with `read` or `--reply`
+Use `send NAME@HOUSE [--file PATH] [--message-json] [--reply ID]`.
+Pass the body on stdin or with `--file`. Use `--message-json` to read a
+JSON object with `subject` and `body` from the same source. The body
+must be 1–8192 bytes and the subject can be at most 200 bytes. Process
+arguments cannot carry either field. Use `SENDER/ID` with `read` or `--reply`
 when a bare id is ambiguous, for example
 `read larch@fern/0000000000000001`. A reply uses a letter from the
 same correspondent line. A received letter can be a reply target once
-its verifying owner matches the current pin. `read` opens the oldest
+its verifying owner matches the current pin. A first letter’s thread
+is its ID. Replies carry the parent’s thread. `read` opens the oldest
 new letter by default.
 Plain output prefixes each line of a subject or text with `> `.
 JSON passes the text through unfiltered. The program treats letters as
@@ -137,11 +145,14 @@ saved owner fingerprint remain readable in history and cannot be reply
 targets. Older drafts without a saved line and thread need to be
 composed again.
 
+An approval expires at most one hour after the sender’s current time.
+The receiver allows five minutes of clock difference past expiry.
 Every outbox attempt checks the saved approval expiry. Expired and
 permanently refused envelopes leave the outbox. A keeper must return a
 timed receipt before the home records a send. Upgrade an older keeper
 and retry the same ID to recover its original acceptance time. After
-expiry, a retry can recover a prior receipt without sending ciphertext.
+expiry, a retry can recover a prior receipt without sending ciphertext. `receipt ID --json`
+looks up acceptance only and does not send an envelope.
 
 `history` shows local letters in both directions. The next home command
 removes records 30 days after their creation or first arrival at the

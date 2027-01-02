@@ -104,8 +104,15 @@ pub fn add(line: &str, key: &str) -> Result<()> {
             "the home has no room for another correspondent",
         ));
     }
+    let changed = !state.allowed.contains_key(name) || !state.owner_keys.contains_key(name);
+    let own_line = home.full_line(&state)?;
+    let old = state.pair_code(&own_line, name);
     state.allowed.insert(name.into(), code.into());
     state.owner_keys.insert(name.into(), key.into());
+    if changed {
+        state.pinned_at.insert(name.into(), state.now);
+        state.record_pin(name, old, state.pair_code(&own_line, name));
+    }
     home.save(&state)
 }
 
@@ -124,8 +131,18 @@ pub fn owner(key: &str) -> Result<()> {
         ));
     }
     check_owner_key(key)?;
-    state.owner_key = Some(key.into());
-    home.save(&state)
+    if state.owner_key.is_none() {
+        let own_line = home.full_line(&state)?;
+        state.owner_key = Some(key.into());
+        state.record_pin(&state.name.clone(), None, None);
+        for name in state.allowed.keys().cloned().collect::<Vec<_>>() {
+            if let Some(code) = state.pair_code(&own_line, &name) {
+                state.record_pin(&name, None, Some(code));
+            }
+        }
+        home.save(&state)?;
+    }
+    Ok(())
 }
 
 pub fn remove(name: &str) -> Result<()> {
@@ -134,8 +151,13 @@ pub fn remove(name: &str) -> Result<()> {
     }
     let home = Home::lock()?;
     let mut state = home.state()?;
-    state.allowed.remove(name);
-    state.owner_keys.remove(name);
+    let old = state.pair_code(&home.full_line(&state)?, name);
+    let removed_line = state.allowed.remove(name).is_some();
+    let removed_key = state.owner_keys.remove(name).is_some();
+    if removed_line || removed_key {
+        state.pinned_at.remove(name);
+        state.record_pin(name, old, None);
+    }
     state.pending_verified.remove(name);
     if let Some(envelope) = state.pending.remove(name) {
         state.fetch_after = state.fetch_after.min(envelope.n.saturating_sub(1));
@@ -367,6 +389,23 @@ fn flush(home: &Home, state: &mut State) -> Result<BTreeMap<String, Fail>> {
             }
             Some(expiry) => expiry,
         };
+        let letter = &state.letters[at];
+        let thread_ok = letter
+            .thread
+            .as_deref()
+            .zip(letter.line.as_deref())
+            .is_some_and(|(thread, line)| {
+                state.thread_matches(&letter.id, thread, letter.content.reply_to.as_deref(), line)
+            });
+        if !thread_ok || expiry > state.now.saturating_add(approval::MAX_APPROVAL_SECONDS) {
+            retire(state, at, SendFailure::ApprovalRefused);
+            home.save(state)?;
+            kept.insert(
+                envelope.id,
+                Fail::refused("the queued approval has an invalid thread or lifetime"),
+            );
+            continue;
+        }
         if let Some(code) = blocked.get(&envelope.to) {
             kept.insert(
                 envelope.id,
@@ -509,22 +548,49 @@ fn prepare(
     Ok(())
 }
 
-fn text_input(text: Option<String>) -> Result<String> {
-    let text = match text {
-        Some(t) => t,
-        None => {
-            let mut t = String::new();
-            std::io::stdin()
-                .take(MAX_TEXT as u64 + 2)
-                .read_to_string(&mut t)
-                .map_err(|_| Fail::input("cannot read the text as UTF-8"))?;
-            t
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MessageInput {
+    subject: String,
+    body: String,
+}
+
+fn text_input(file: Option<&std::path::Path>, json: bool) -> Result<MessageInput> {
+    let source: Box<dyn Read> = match file {
+        Some(path) => Box::new(
+            std::fs::File::open(path).map_err(|_| Fail::input("cannot open the letter file"))?,
+        ),
+        None => Box::new(std::io::stdin()),
+    };
+    let max = if json {
+        6 * (MAX_TEXT + MAX_ABOUT) + 128
+    } else {
+        MAX_TEXT
+    };
+    let mut text = String::new();
+    source
+        .take(max as u64 + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| Fail::input("cannot read the letter as UTF-8"))?;
+    if text.len() > max {
+        return Err(Fail::input("the letter input is too large"));
+    }
+    let message = if json {
+        serde_json::from_str::<MessageInput>(&text)
+            .map_err(|_| Fail::input("letter JSON needs subject and body strings"))?
+    } else {
+        MessageInput {
+            subject: String::new(),
+            body: text,
         }
     };
-    if text.is_empty() || text.len() > MAX_TEXT {
-        return Err(Fail::input("text must have 1 to 8192 bytes"));
+    if message.body.is_empty() || message.body.len() > MAX_TEXT || message.subject.len() > MAX_ABOUT
+    {
+        return Err(Fail::input(
+            "a letter needs 1 to 8192 body bytes and at most 200 subject bytes",
+        ));
     }
-    Ok(text)
+    Ok(message)
 }
 
 fn sent(home: &Home, state: &mut State, id: &str, json: bool) -> Result<()> {
@@ -562,13 +628,19 @@ fn receipt(id: &str, digest: Option<&str>, json: bool) -> Result<()> {
 
 pub fn send(
     to: &str,
-    text: Option<String>,
-    about: &str,
+    has_text_args: bool,
+    file: Option<&std::path::Path>,
+    message_json: bool,
     reply: Option<String>,
     json: bool,
 ) -> Result<()> {
+    if has_text_args {
+        return Err(Fail::input(
+            "read letter text from stdin or --file; use --message-json for subject and body",
+        ));
+    }
     Home::running()?;
-    if !valid_address(to) || about.len() > MAX_ABOUT {
+    if !valid_address(to) {
         return Err(Fail::input(
             "send wants a name@house address and a subject of at most 200 bytes",
         ));
@@ -579,8 +651,11 @@ pub fn send(
             .line(to)
             .ok_or_else(|| Fail::refused("REFUSED: add that correspondent's line first"))?
     };
-    let text = text_input(text)?;
-    if !approval::visible(about, reply.as_deref(), &text) {
+    let MessageInput {
+        subject: about,
+        body: text,
+    } = text_input(file, message_json)?;
+    if !approval::visible(&about, reply.as_deref(), &text) {
         return Err(Fail::input("hidden or control characters in letter fields"));
     }
     let home = Home::active()?;
@@ -593,14 +668,14 @@ pub fn send(
 
     let content = Content {
         to: to.into(),
-        about: about.into(),
+        about,
         reply_to: reply,
         text,
     };
     let id = seal::random_hex(HEX_ID / 2)?;
     let thread = match content.reply_to.as_ref() {
         Some(reference) => state.reply_thread(reference, &line)?,
-        None => format!("{}/{id}", state.name),
+        None => id.clone(),
     };
     let digest = content.digest(&line);
     let letter = Letter {
@@ -653,7 +728,18 @@ fn approval_fields(home: &Home, state: &State, letter: &Letter) -> Result<Fields
     if !state.owner_keys.contains_key(&letter.content.to) || state.owner_key.is_none() {
         return Err(Fail::refused(Refusal::UNPINNED.why));
     }
-    saved_approval_fields(home, state, letter)
+    let fields = saved_approval_fields(home, state, letter)?;
+    if !state.thread_matches(
+        &fields.id,
+        &fields.thread,
+        fields.reply.as_deref(),
+        &fields.receiver_line,
+    ) {
+        return Err(Fail::refused(
+            "the thread does not match the letter it answers",
+        ));
+    }
+    Ok(fields)
 }
 
 fn saved_approval_fields(home: &Home, state: &State, letter: &Letter) -> Result<Fields> {
@@ -778,6 +864,21 @@ pub fn release(id: &str, json: bool) -> Result<()> {
         _ => return Err(Fail::missing("that draft was discarded")),
     }
     sent(&home, &mut state, id, json)
+}
+
+pub fn delivery_receipt(id: &str, json: bool) -> Result<()> {
+    let home = Home::active()?;
+    let mut state = home.state()?;
+    let at = draft_at(&state, id)?;
+    if state.letters[at].accepted_at.is_none()
+        && (state.letters[at].receipt_pending || state.letters[at].state == Shown::Sent)
+    {
+        recover_receipt(&home, &mut state, at)?;
+    }
+    let time = state.letters[at]
+        .accepted_at
+        .ok_or_else(|| Fail::missing("no timed mailbox receipt"))?;
+    sent_receipt(id, Some(time), json)
 }
 
 pub fn discard(id: &str) -> Result<()> {
@@ -1071,6 +1172,9 @@ fn top_up(home: &Home, state: &mut State, left: usize) -> Result<()> {
 
 fn notices(home: &Home, state: &mut State, json: bool) -> Result<Vec<String>> {
     let mut messages = Vec::new();
+    if !json {
+        print_pin_notices(state);
+    }
     for notice in state
         .notices
         .iter_mut()
@@ -1101,7 +1205,9 @@ fn waiting_output(state: &State, messages: Vec<String>, json: bool) -> Result<()
             "id": l.id, "from": l.from, "about": l.content.about, "bytes": l.content.text.len(),
             "time": l.time, "interrupted": l.interrupted || l.state == Shown::Opening,
         })).collect();
-        return out_json(json!({ "letters": letters, "notices": messages }));
+        return out_json(
+            json!({ "letters": letters, "notices": messages, "pin_changes": state.unseen_pins().collect::<Vec<_>>() }),
+        );
     }
     for l in state.letters.iter().filter(|l| waiting(l)) {
         let note = if l.state == Shown::Opening || l.interrupted {
@@ -1127,7 +1233,7 @@ fn waiting_output(state: &State, messages: Vec<String>, json: bool) -> Result<()
 pub fn list(json: bool, no_retry: bool) -> Result<()> {
     let home = Home::active()?;
     let mut state = home.state()?;
-    receive(&home, &mut state, !no_retry)?;
+    receive(&home, &mut state, !no_retry).inspect_err(|_| print_pin_notices(&state))?;
     let messages = notices(&home, &mut state, json)?;
     Home::running()?;
     waiting_output(&state, messages, json)
@@ -1168,7 +1274,7 @@ fn show_letter(l: &Letter) -> Value {
 pub fn read(id: Option<&str>, json: bool, no_retry: bool) -> Result<()> {
     let home = Home::active()?;
     let mut state = home.state()?;
-    receive(&home, &mut state, !no_retry)?;
+    receive(&home, &mut state, !no_retry).inspect_err(|_| print_pin_notices(&state))?;
     let messages = notices(&home, &mut state, json)?;
     let found = match id {
         Some(id) => {
@@ -1190,7 +1296,9 @@ pub fn read(id: Option<&str>, json: bool, no_retry: bool) -> Result<()> {
     };
     let Some(at) = found else {
         return if json {
-            out_json(json!({ "letter": null, "notices": messages }))
+            out_json(
+                json!({ "letter": null, "notices": messages, "pin_changes": state.unseen_pins().collect::<Vec<_>>() }),
+            )
         } else {
             Ok(())
         };
@@ -1206,7 +1314,9 @@ pub fn read(id: Option<&str>, json: bool, no_retry: bool) -> Result<()> {
     crash_point("opening");
     Home::running()?;
     if json {
-        out_json(json!({ "letter": show_letter(&letter), "notices": messages }))?;
+        out_json(
+            json!({ "letter": show_letter(&letter), "notices": messages, "pin_changes": state.unseen_pins().collect::<Vec<_>>() }),
+        )?;
     } else {
         print_letter(&letter)?;
     }
@@ -1244,7 +1354,8 @@ pub fn wait(seconds: Option<u64>, json: bool) -> Result<()> {
         let (url, ask, all) = {
             let home = Home::active()?;
             let mut state = home.state()?;
-            let all = receive(&home, &mut state, true)?;
+            let all =
+                receive(&home, &mut state, true).inspect_err(|_| print_pin_notices(&state))?;
             if state
                 .letters
                 .iter()
@@ -1409,6 +1520,7 @@ struct CorrespondentStatus<'a> {
     owner_key: Option<&'a str>,
     compare_code: Option<String>,
     unanswered_since: Option<u64>,
+    pinned_at: Option<u64>,
 }
 
 pub fn status(json: bool) -> Result<()> {
@@ -1422,17 +1534,14 @@ pub fn status(json: bool) -> Result<()> {
         .map(|(name, code)| {
             let peer_line = format!("{name}#{code}");
             let owner_key = state.owner_keys.get(name).map(String::as_str);
-            let compare_code = state
-                .owner_key
-                .as_deref()
-                .zip(owner_key)
-                .map(|(own, peer)| approval::compare_code((&line, own), (&peer_line, peer)));
+            let compare_code = state.pair_code(&line, name);
             (
                 name,
                 CorrespondentStatus {
                     line: peer_line,
                     owner_key,
                     compare_code,
+                    pinned_at: state.pinned_at.get(name).copied(),
                     unanswered_since: state.peers.get(name).and_then(|peer| peer.unanswered),
                 },
             )
@@ -1443,6 +1552,7 @@ pub fn status(json: bool) -> Result<()> {
             "name": state.name, "line": line, "owner_key": state.owner_key,
             "joined": state.registered, "drafts": true, "stopped": stopped,
             "correspondents": correspondents, "refused": state.refused,
+            "pin_changes": state.unseen_pins().collect::<Vec<_>>(),
         }))
     } else {
         out(&format!(
@@ -1461,15 +1571,44 @@ pub fn status(json: bool) -> Result<()> {
         ))?;
         for peer in correspondents.values() {
             out(&format!(
-                "{}\t{}\t{}",
+                "{}\t{}\t{}\t{}",
                 peer.line,
                 peer.owner_key.unwrap_or("unpinned"),
-                peer.compare_code.as_deref().unwrap_or("unavailable")
+                peer.compare_code.as_deref().unwrap_or("unavailable"),
+                peer.pinned_at
+                    .map(|time| time.to_string())
+                    .as_deref()
+                    .unwrap_or("unknown pin time")
             ))?;
         }
+        print_pin_notices(&state);
         for (reason, count) in state.refused {
             out(&format!("refused\t{reason}\t{count}"))?;
         }
         Ok(())
     }
+}
+
+fn print_pin_notices(state: &State) {
+    for entry in state.unseen_pins() {
+        eprintln!(
+            "note: pin change {} at {} for {}: {} → {}. Acknowledge with pins-seen {}.",
+            entry.id,
+            entry.time,
+            entry.name,
+            entry.old_code.as_deref().unwrap_or("none"),
+            entry.new_code.as_deref().unwrap_or("none"),
+            entry.id
+        );
+    }
+}
+
+pub fn pins_seen(id: u64) -> Result<()> {
+    let home = Home::lock()?;
+    let mut state = home.state()?;
+    if !state.pin_log.iter().any(|entry| entry.id == id) {
+        return Err(Fail::missing("no pin notice with that id"));
+    }
+    state.pins_seen = state.pins_seen.max(id);
+    home.save(&state)
 }

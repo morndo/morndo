@@ -228,6 +228,21 @@ pub struct LetterApproval {
     pub signature: String,
 }
 
+/// A short, unsigned excerpt of the letter being answered.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LetterAnswerContext {
+    pub subject: String,
+    pub opening: String,
+}
+
+/// Details the hub keeps after removing the body and approval.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LetterSummary {
+    pub subject: String,
+    pub sender_line: String,
+    pub receiver_line: String,
+}
+
 /// Mailbox handoff status, independent of the owner answer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct LetterDelivery {
@@ -235,6 +250,9 @@ pub struct LetterDelivery {
     pub reason: Present<String>,
     /// UTC Unix seconds from the mailbox receipt.
     pub accepted_at: Present<u64>,
+    /// UTC Unix seconds through which a retry is still allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliverable_until: Option<Present<u64>>,
 }
 
 /// Decision queue view for the cockpit.
@@ -268,6 +286,10 @@ pub enum DecisionContextKind {
 pub struct DecisionView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub letter: Option<Letter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<LetterAnswerContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter_summary: Option<LetterSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub letter_delivery: Option<LetterDelivery>,
 

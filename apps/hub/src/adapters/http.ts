@@ -781,7 +781,7 @@ export function startHttp(p: {
       return;
     }
     if (path === "/api/agent/decisions" && method === "GET") {
-      if (q.get("capabilities") === "1") return json(res, 200, { postBridgeDecisionVersion: 4 });
+      if (q.get("capabilities") === "1") return json(res, 200, { postBridgeDecisionVersion: 5 });
       const letterTopic = q.get("letter_topic");
       if (letterTopic !== null) return json(res, 200, { filing: briefs.firstLetterFiling(actor, letterTopic) });
       const listed = briefs.list(actor, { open: q.get("open") === "1", drafts: q.get("drafts") === "1" });
@@ -903,6 +903,7 @@ export function startHttp(p: {
       if ("error" in input) {
         return json(res, input.status, { error: input.error }, input.close ? { ...noStore, Connection: "close" } : noStore);
       }
+      if (input.slug === "letters" && !who.token.scopes.includes("post-bridge")) return json(res, 403, { error: "not_allowed" }, noStore);
       const result = pages.put(who.actor, input, clock());
       if ("error" in result) return json(res, result.error === "not_yours" ? 403 : 409, { error: result.error }, noStore);
       pageChanged(input.slug);

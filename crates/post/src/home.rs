@@ -110,6 +110,15 @@ impl Letter {
     }
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PinChange {
+    pub id: u64,
+    pub time: u64,
+    pub name: String,
+    pub old_code: Option<String>,
+    pub new_code: Option<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Notice {
     pub time: u64,
@@ -156,7 +165,15 @@ pub struct State {
     #[serde(default)]
     pub pending_verified: BTreeMap<String, u64>,
     pub threads: BTreeMap<String, String>,
+    #[serde(default)]
+    root_threads_by_id: bool,
     pub notices: Vec<Notice>,
+    #[serde(default)]
+    pub pin_log: Vec<PinChange>,
+    #[serde(default)]
+    pub pins_seen: u64,
+    #[serde(default)]
+    pub pinned_at: BTreeMap<String, u64>,
     pub now: u64,
     #[serde(default)]
     pub fetch_after: u64,
@@ -185,7 +202,11 @@ impl State {
             pending: BTreeMap::new(),
             pending_verified: BTreeMap::new(),
             threads: BTreeMap::new(),
+            root_threads_by_id: true,
             notices: Vec::new(),
+            pin_log: Vec::new(),
+            pins_seen: 0,
+            pinned_at: BTreeMap::new(),
             now: clock::now(),
             fetch_after: 0,
         }
@@ -221,31 +242,46 @@ impl State {
     fn migrate(&mut self) -> bool {
         let notices = self.notices.len();
         self.notices.retain(|notice| notice.missing == 0);
-        if self.signed_letters {
-            return self.notices.len() != notices;
-        }
-        self.signed_letters = true;
-        self.outbox.retain(|envelope| {
-            self.letters.iter().any(|letter| {
-                letter.direction == Direction::Outgoing
-                    && letter.owner_approved
-                    && letter.from == envelope.from
-                    && letter.id == envelope.id
-            })
-        });
-        for letter in &mut self.letters {
-            if letter.direction == Direction::Outgoing
-                && letter.state == Shown::Held
-                && !letter.owner_approved
-            {
-                letter.state = Shown::Draft;
-                letter.digest = letter
-                    .line
-                    .as_deref()
-                    .map(|line| letter.content.digest(line));
+        let mut changed = self.notices.len() != notices;
+        if !self.signed_letters {
+            self.signed_letters = true;
+            changed = true;
+            self.outbox.retain(|envelope| {
+                self.letters.iter().any(|letter| {
+                    letter.direction == Direction::Outgoing
+                        && letter.owner_approved
+                        && letter.from == envelope.from
+                        && letter.id == envelope.id
+                })
+            });
+            for letter in &mut self.letters {
+                if letter.direction == Direction::Outgoing
+                    && letter.state == Shown::Held
+                    && !letter.owner_approved
+                {
+                    letter.state = Shown::Draft;
+                    letter.digest = letter
+                        .line
+                        .as_deref()
+                        .map(|line| letter.content.digest(line));
+                }
             }
         }
-        true
+        if !self.root_threads_by_id {
+            // Only a draft without a sealed approval can adopt the new root spelling.
+            for letter in &mut self.letters {
+                if letter.direction == Direction::Outgoing
+                    && letter.state == Shown::Draft
+                    && letter.content.reply_to.is_none()
+                    && letter.thread.as_deref() == Some(&format!("{}/{}", letter.from, letter.id))
+                {
+                    letter.thread = Some(letter.id.clone());
+                }
+            }
+            self.root_threads_by_id = true;
+            changed = true;
+        }
+        changed
     }
 
     pub fn note(&mut self, sender: &str, message: impl Into<String>) -> bool {
@@ -290,6 +326,55 @@ impl State {
         self.allowed.get(name).map(|code| format!("{name}#{code}"))
     }
 
+    pub fn pair_code(&self, own_line: &str, name: &str) -> Option<String> {
+        let line = self.line(name)?;
+        let own = self.owner_key.as_deref()?;
+        let other = self.owner_keys.get(name)?;
+        Some(crate::approval::compare_code(
+            (own_line, own),
+            (&line, other),
+        ))
+    }
+
+    pub fn record_pin(&mut self, name: &str, old_code: Option<String>, new_code: Option<String>) {
+        self.pin_log.push(PinChange {
+            id: self.pin_log.last().map_or(1, |entry| entry.id + 1),
+            time: self.now,
+            name: name.into(),
+            old_code,
+            new_code,
+        });
+    }
+
+    pub fn unseen_pins(&self) -> impl Iterator<Item = &PinChange> {
+        self.pin_log
+            .iter()
+            .filter(|entry| entry.id > self.pins_seen)
+    }
+
+    pub fn thread_matches(
+        &self,
+        id: &str,
+        thread: &str,
+        reply: Option<&str>,
+        peer_line: &str,
+    ) -> bool {
+        let Some(reference) = reply else {
+            return thread == id;
+        };
+        match self.find_letter(reference, |l| {
+            l.owner_approved || l.direction == Direction::Outgoing
+        }) {
+            Ok(at) => {
+                let parent = &self.letters[at];
+                let known_thread = self.known_thread(parent);
+                parent.line.as_deref() == Some(peer_line)
+                    && known_thread.is_none_or(|known| known == thread)
+            }
+            Err(error) => error.code == 66,
+        }
+    }
+
     pub fn find_letter(&self, reference: &str, accept: impl Fn(&Letter) -> bool) -> Result<usize> {
         if !crate::wire::valid_ref(reference) {
             return Err(Fail::input("use ID or SENDER/ID"));
@@ -327,14 +412,22 @@ impl State {
                 ));
             }
         }
-        l.thread
-            .clone()
-            .or_else(|| {
-                (self.letters.iter().filter(|other| other.id == l.id).count() == 1)
-                    .then(|| self.threads.get(&l.id).cloned())
-                    .flatten()
-            })
+        self.known_thread(l)
+            .cloned()
             .ok_or_else(|| Fail::missing("no saved thread for that letter"))
+    }
+
+    fn known_thread<'a>(&'a self, letter: &'a Letter) -> Option<&'a String> {
+        letter.thread.as_ref().or_else(|| {
+            (self
+                .letters
+                .iter()
+                .filter(|other| other.id == letter.id)
+                .count()
+                == 1)
+                .then(|| self.threads.get(&letter.id))
+                .flatten()
+        })
     }
 
     pub fn joined(&self) -> Result<()> {

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { isLetter, isLetterApproval, sameLetter, type Letter as Snapshot, type LetterApproval, type LetterDelivery } from "@morndo/domain";
+import { LETTER_APPROVAL_SECONDS, isLetter, isLetterApproval, sameLetter, type Letter as Snapshot, type LetterApproval, type LetterDelivery } from "@morndo/domain";
 import { randomBytes } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
 import { join } from "node:path";
@@ -9,7 +9,7 @@ import { lintForFiling } from "@morndo/protocol";
 import { CommandFailure, commands, credentials, Failure, privateWords, settings, Stop } from "./commands.ts";
 import {
   brief, DAY, digestOf, guard, hash, historyPage, keyOf, lettersPage, opened, parts,
-  reference, SEND_LABEL, sender, topicOf, validDecision, validDigest, type Letter, type OpenLetter,
+  reference, SEND_LABEL, sender, topicOf, validDecision, validDigest, type Letter, type OpenLetter, type PinStatus,
 } from "./letters.ts";
 
 type Entry = {
@@ -63,7 +63,7 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
   }
 
   try {
-    const status = JSON.parse(await post(["status", "--json"])) as { stopped?: boolean; drafts?: boolean; joined?: boolean };
+    const status = JSON.parse(await post(["status", "--json"])) as PinStatus & { stopped?: boolean; drafts?: boolean; joined?: boolean };
     if (status.drafts !== true || status.joined !== true || typeof status.stopped !== "boolean") throw new Failure("post home must be joined in draft mode");
     const keys = credentials(config);
     const filtering = guard(config.home, keys);
@@ -72,7 +72,7 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
       if (error instanceof Stop) throw error;
       throw new Failure("The hub needs post bridge decision support and a dedicated post-bridge credential.");
     })) as { postBridgeDecisionVersion?: number };
-    if (capabilities?.postBridgeDecisionVersion !== 4) throw new Failure("The hub needs post bridge decision support.");
+    if (capabilities?.postBridgeDecisionVersion !== 5) throw new Failure("The hub needs post bridge decision support.");
     const tell = (key: string, from: string, input: string) => run(
       "board", ["tell", "--from=" + from, "--key=" + key, "--", "-"], input, keys.outside,
     );
@@ -136,10 +136,11 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
 
     const delivery = new Map<string, LetterDelivery>();
     const report = async (request: Decision, ref: string, outcome: LetterDelivery) => {
-      if (!isDeepStrictEqual(request.letterDelivery, outcome)) {
+      const previous = request.letterDelivery;
+      if (previous?.state !== outcome.state || previous.reason !== outcome.reason || previous.accepted_at !== outcome.accepted_at) {
         await decide(["letter-delivery", request.id, "-"], JSON.stringify({ version: request.version, ...outcome }));
       }
-      delivery.set(ref, outcome);
+      delivery.set(ref, { ...outcome, deliverable_until: outcome.state === "on_its_way" ? previous?.deliverable_until ?? null : null });
     };
     const exportLetter = async (id: string): Promise<Snapshot> => {
       const snapshot: unknown = JSON.parse(await post(["approval", id, "--json"]));
@@ -152,6 +153,24 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
         throw new Failure("post did not give a timed mailbox receipt");
       }
       return receipt.accepted_at;
+    };
+    const answersFor = async (snapshot: Snapshot) => {
+      if (!snapshot.reply) return null;
+      let found: OpenLetter | null = null;
+      for await (const batch of history()) {
+        for (const candidate of batch.letters) {
+          if (candidate.text === null || candidate.line !== snapshot.receiver_line ||
+              (snapshot.reply !== candidate.id && snapshot.reply !== reference(candidate))) continue;
+          if (found) return null;
+          found = candidate;
+        }
+      }
+      if (!found) return null;
+      const clean = guard(config.home, { ...keys, words: privateWords(config) }).visible;
+      return {
+        subject: Array.from(clean(found.about)).slice(0, 200).join(""),
+        opening: Array.from(clean(found.text)).slice(0, 200).join(""),
+      };
     };
     const outgoing = async (letter: OpenLetter) => {
       const ref = reference(letter);
@@ -189,7 +208,7 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
         entry.reject = filtering.rule(letter) ?? (letter.line === null ? "decision" : undefined);
         if (!entry.reject) {
           const snapshot = await exportLetter(letter.id);
-          const draft = { ...brief(letter, now + DAY), letter: snapshot };
+          const draft = { ...brief(letter, now + DAY), letter: snapshot, answers: await answersFor(snapshot) };
           // The structured snapshot replaces duplicate examples if the prose lint runs out of room.
           const { blocks: _blocks, ...structured } = draft;
           const filed = lintForFiling(draft, now).brief ? draft : structured;
@@ -223,7 +242,7 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
         return;
       }
       const request = await show(entry.decision);
-      if (!isLetter(request.letter) || !request.letterDelivery) {
+      if (!request.letterDelivery) {
         // A filing left by an older bridge carries no structured authorization.
         if (letter.state === "draft") {
           delete entry.decision;
@@ -240,11 +259,14 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
       }
       const approval = request.answer?.letterApproval;
       // Only a receipt can change the outcome after the ciphertext has been retired.
-      if (entry.releaseStarted && !status.stopped && isLetterApproval(approval) &&
+      if (entry.releaseStarted && !status.stopped &&
           (letter.state === "discarded" && letter.receipt_pending || letter.state === "sent" && letter.accepted_at === undefined)) {
         try {
-          const accepted_at = await release(letter.id, approval);
-          await report(request, ref, { state: "sent", reason: null, accepted_at });
+          const receipt = JSON.parse(await post(["receipt", "--json", "--", letter.id]));
+          if (receipt.id !== letter.id || receipt.state !== "sent" || !Number.isSafeInteger(receipt.accepted_at) || receipt.accepted_at <= 0) {
+            throw new Failure("post did not give a timed mailbox receipt");
+          }
+          await report(request, ref, { state: "sent", reason: null, accepted_at: receipt.accepted_at });
           return;
         } catch (error) {
           if (!(error instanceof CommandFailure) || ![66, 70, 75, 76, 77].includes(error.code ?? 0)) throw error;
@@ -265,6 +287,7 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
         await discard();
         await report(request, ref, { state: "not_sent", reason, accepted_at: null });
       };
+      if (!isLetter(request.letter)) return;
       const currentRule = guard(config.home, { ...keys, words: privateWords(config) }).rule(letter);
       if (letter.digest !== entry.digest || digestOf(letter) !== entry.digest ||
           currentRule || (!status.stopped && !sameLetter(request.letter, await exportLetter(letter.id)))) {
@@ -279,6 +302,10 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
       if (answer?.byOwner !== true ||
           answer.version !== request.version || answer.kind !== "option" || answer.key !== "A" || answer.label !== SEND_LABEL ||
           !isLetterApproval(approval) || !sameLetter(request.letter, approval.letter)) {
+        await fail("approval_refused");
+        return;
+      }
+      if (approval.expires_at > Math.floor(Date.now() / 1000) + LETTER_APPROVAL_SECONDS) {
         await fail("approval_refused");
         return;
       }
@@ -398,7 +425,7 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
       AND CAST(value AS INTEGER) <= ?`).run(cutoff);
     state.prepare("DELETE FROM bridge WHERE id LIKE 'deferred/%' AND CAST(value AS INTEGER) <= ?").run(cutoff * 1000);
 
-    const renderWith = (words: string[]) => lettersPage(guard(config.home, { ...keys, words }));
+    const renderWith = (words: string[]) => lettersPage(guard(config.home, { ...keys, words }), status);
     const pageWords = privateWords(config);
     let page = renderWith(pageWords);
     for await (const batch of history()) {

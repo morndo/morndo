@@ -5983,6 +5983,10 @@ export interface LetterDelivery {
    * UTC Unix seconds from the mailbox receipt.
    */
   accepted_at: number | null;
+  /**
+   * UTC Unix seconds through which a retry is still allowed.
+   */
+  deliverable_until?: number | null;
   reason: string | null;
   state: string;
 }
@@ -6084,6 +6088,7 @@ export interface DecisionSection {
  * via the `definition` "DecisionView".
  */
 export interface DecisionView {
+  answers?: LetterAnswerContext | null;
   /**
    * Approve label for this record.
    */
@@ -6166,6 +6171,7 @@ export interface DecisionView {
   laterUntil?: Timestamp | null;
   letter?: Letter | null;
   letterDelivery?: LetterDelivery | null;
+  letterSummary?: LetterSummary | null;
   /**
    * Minutes for this record.
    */
@@ -6250,6 +6256,16 @@ export interface DecisionView {
   whyYours: string | null;
 }
 /**
+ * A short, unsigned excerpt of the letter being answered.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "LetterAnswerContext".
+ */
+export interface LetterAnswerContext {
+  opening: string;
+  subject: string;
+}
+/**
  * A preset that the hub can currently accept and when it actually returns.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -6269,6 +6285,17 @@ export interface LaterOffer {
 export interface LaterDates {
   first: string;
   last: string;
+}
+/**
+ * Details the hub keeps after removing the body and approval.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "LetterSummary".
+ */
+export interface LetterSummary {
+  receiver_line: string;
+  sender_line: string;
+  subject: string;
 }
 /**
  * Next step for the cockpit.

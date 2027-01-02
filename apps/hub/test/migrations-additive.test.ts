@@ -8,6 +8,7 @@ describe("the hub's migrations", () => {
       .toEqual([
         "people: persons, invitations, and whose each device is",
         "require a hub that protects owner-signed letter decisions",
+        "require the hub that limits access to stored letters",
       ]);
     expect(lintMigrations(MIGRATIONS)).toEqual([]);
   });

@@ -304,6 +304,12 @@ pub fn take_in(
     if let Err(reason) = proof.verify(&fields, owner_key, verified_at, CLOCK_SKEW) {
         return Ok(Refused(reason));
     }
+    if !state.thread_matches(&inner.id, &inner.thread, inner.reply_to.as_deref(), &line) {
+        return no(
+            "letter_thread",
+            "the thread does not match the letter it answers",
+        );
+    }
     if state.spent_approvals.contains_key(&proof.nonce) {
         return no(
             "approval_replay",

@@ -11,9 +11,9 @@ hub files it. Seven days after that, an unanswered letter moves to Done
 with “Not sent: nobody answered in time”. During a filing outage after
 the capability check, the draft waits and the Manager gets one notice.
 
-Use a hub that reports post bridge decision API version 4 from
+Use a hub that reports post bridge decision API version 5 from
 `morndo-decide list --capabilities --json`. The bridge requires
-`postBridgeDecisionVersion: 4`, a dedicated `post-bridge` credential and
+`postBridgeDecisionVersion: 5`, a dedicated `post-bridge` credential and
 the board, decide, post and keeper programs from this checkout. The bridge
 and hub must agree on the capability version to start a pass. Older
 apps can decline or answer in words. Their Send it tap receives
@@ -136,7 +136,8 @@ shows “On its way” after the signed answer. “Letter sent” includes the
 UTC time when the mailbox accepted the letter. A stopped home, an
 unreachable mailbox, or an untimed keeper reply appears as “Not sent”
 with the current reason. A later pass can continue while the original
-approval is valid. An expired or refused signature and a changed draft
+approval is valid, for at most one hour. The card includes the delivery
+cutoff in UTC while another attempt is possible. An expired or refused signature and a changed draft
 end that attempt and retire its envelope. A later confirmed receipt can
 still report an acceptance that took place before the attempt ended.
 
@@ -182,11 +183,16 @@ most 128 letters.
   that match the private list. A failed transfer can leave the last
   published page visible. Under the hub's 4 MiB limit, the page keeps the
   newest letters and counts the older letters it omits. Unopened letters
-  show size and state.
+  show size and state. For replies the bridge supplies a cleaned unsigned
+  excerpt of up to 200 characters. The Letters page shows the current
+  pair code and UTC pinning date, and shows pin-change notices until
+  acknowledged locally with `morndo-post pins-seen ID`.
 - `morndo-post release` requires the owner's signed approval on stdin.
   When a letter leaves independently of the bridge, the Manager gets
   one notice and the page says “sent without release”. Anyone who
   controls the bridge executables, credentials, settings, or home can
   act with that access. The Manager's outside digest and the owner
-  page retain their own copies in the hub. Backups and previously
-  delivered letters have their own retention.
+  page have their own retention. Outgoing decision bodies and approvals
+  are limited to the owner and the filing bridge credential and removed
+  from the live store once delivery can no longer be attempted. Backups
+  taken before that removal can still contain the original data.

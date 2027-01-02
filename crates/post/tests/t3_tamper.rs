@@ -110,7 +110,7 @@ fn the_same_message_delivered_twice() {
     let again = kept.lock().unwrap().take().unwrap();
     on_fetch(&p.proxy, move |m| m.push(again.clone()));
     refused(&p.b);
-    // The same sealed bytes under a new id: the library and the sequence number refuse it.
+    // The same sealed bytes under a new id cannot change the approved letter id.
     let k = kept.clone();
     p.a.send("bob@lab", "second");
     on_fetch(&p.proxy, move |m| {
@@ -147,6 +147,9 @@ fn two_messages_swapped_between_threads() {
 #[test]
 fn genuinely_approved_letters_can_arrive_out_of_order() {
     let p = pair();
+    let status = p.b.json(&["status"]);
+    let pin = status["pin_changes"].as_array().unwrap().last().unwrap();
+    p.b.run(&["pins-seen", &pin["id"].to_string()]).ok();
     talk_both_ways(&p);
     p.a.send("bob@lab", "one");
     p.a.send("bob@lab", "two");

@@ -88,6 +88,7 @@ export type Decision = {
   delivery?: Delivery | undefined;
   briefVersion?: number;
   letterApproval?: LetterApproval;
+  letterApprovalRetired?: true;
 };
 
 // Where a Decision stands for the endpoint reading it — the via the feed and the board send, one value per client:

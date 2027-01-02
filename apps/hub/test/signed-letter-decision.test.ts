@@ -15,7 +15,7 @@ const id = "0123456789abcdef";
 const line = "larch@fern#" + "4".repeat(26);
 const letter = {
   purpose: "letter-send", version: 1, sender_line: "reed@cove#" + "0".repeat(26),
-  receiver_line: line, id, thread: "reed@cove/" + id,
+  receiver_line: line, id, thread: id,
   subject: "  Seed trays  ", reply: null, body: "  Two **seed trays**.\n\tKeep sample@example.invalid.\n",
 };
 const drafted = (now: number) => ({
@@ -40,7 +40,7 @@ async function setup() {
     fetch(hub.base + "/api/agent/decisions" + suffix, { method, headers: {
       authorization: "Bearer " + secret, "content-type": "application/json",
     }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
-  const file = (secret: string, data = drafted(now)) => agent(secret, "", "POST", data);
+  const file = (secret: string, data: object = drafted(now)) => agent(secret, "", "POST", data);
   const action = (decisionId: string, given: object, native = true) => readCockpit(hub, "/api/cockpit/actions", native ? null : ownerCookie, {
     method: "POST", headers: { origin: ORIGIN, "content-type": "application/json", ...(native ? { authorization: `Bearer ${appToken}` } : {}) },
     body: JSON.stringify({ type: "decision.choose", decisionId, option: "A", ...given }),
@@ -85,7 +85,7 @@ it("stores the complete letter and refuses edits, malformed fields and unsigned 
   const result = await x.agent(token, "/" + id);
   expect(await result.json()).toMatchObject({ request: { answer: { letterApproval: signed, version: 1, key: "A" } } });
   const managerView = await x.agent(x.manager, "/" + id);
-  expect(managerView.status).toBe(200);
+  expect(managerView.status).toBe(404);
   expect(await managerView.json()).not.toHaveProperty("request.answer.letterApproval");
   const delivery = { version: 1, state: "sent", reason: null, accepted_at: 1_900_000_000 };
   expect((await x.agent(x.manager, "/" + id + "/letter-delivery", "POST", delivery)).status).toBe(403);
@@ -182,11 +182,13 @@ it.each([false, true])("review fences the previous hub with a real signed-letter
       const row = hub.store.db.prepare("SELECT body, at FROM decisions WHERE escalation_id = ?").get(id) as { body: string; at: number };
       db.prepare("INSERT INTO decisions (escalation_id, at, body) VALUES (?, ?, ?)").run(id, row.at, row.body);
     }
-    expect(migrate(db)).toEqual({ from: 54, to: 55 });
-    expect(migrate(db)).toEqual({ from: 55, to: 55 });
+    expect(migrate(db)).toEqual({ from: 54, to: 56 });
+    expect(migrate(db)).toEqual({ from: 56, to: 56 });
     const before = db.serialize();
-    expect(() => migrate(db, old)).toThrow(expect.objectContaining({ name: "DatabaseFromFuture" }));
-    expect(db.serialize()).toEqual(before);
+    for (const previous of [old, MIGRATIONS.slice(0, 55)]) {
+      expect(() => migrate(db, previous)).toThrow(expect.objectContaining({ name: "DatabaseFromFuture" }));
+      expect(db.serialize()).toEqual(before);
+    }
     expect(db.prepare("SELECT * FROM decision_briefs WHERE id = ?").get(id)).toEqual(filed);
   } finally { db.close(); }
 });
@@ -214,7 +216,7 @@ it("security projects fixed remarks instead of the filer prose", async () => {
     options: [{ key: "A", label: "Filer sample advice" }, { key: "B", label: "Other sample advice" }],
     ask: { ...draft.ask, text: "Filer sample context" },
   };
-  const filed = await x.file(token, custom as unknown as typeof draft);
+  const filed = await x.file(token, custom);
   expect(filed.status).toBe(201);
   const { id } = await filed.json() as { id: string };
   hub.escalations.poll();
@@ -254,7 +256,7 @@ it("security returns cleaned unsigned reply context", async () => {
   const token = x.bridge();
   const draft = drafted(Date.now());
   const answers = { subject: "Previous sample subject", opening: "Earlier sample." };
-  const filed = await x.file(token, { ...draft, letter: { ...letter, reply: letter.id }, answers } as typeof draft);
+  const filed = await x.file(token, { ...draft, letter: { ...letter, reply: letter.id }, answers });
   expect(filed.status).toBe(201);
   const { id } = await filed.json() as { id: string };
   hub.escalations.poll();
@@ -272,4 +274,30 @@ it("security includes a deadline with a temporarily failed approval", async () =
     version: 1, state: "on_its_way", reason: "stopped", accepted_at: null,
   })).status).toBe(200);
   expect((await x.view(card)).body).toMatchObject({ letterDelivery: { deliverable_until: proof.expires_at } });
+});
+
+it("retires a stopped letter's body and proof at expiry and can reconcile its original receipt", async () => {
+  const x = await setup();
+  const token = x.bridge();
+  const { card, id } = await x.open(token);
+  const proof = testOwner().approve(letter);
+  expect((await x.action(card, { letterApproval: proof })).status).toBe(200);
+  expect((await x.agent(token, "/" + id + "/letter-delivery", "POST", {
+    version: 1, state: "on_its_way", reason: "stopped", accepted_at: null,
+  })).status).toBe(200);
+  x.advance(10 * 60_000 + 1_000);
+  hub.escalations.poll();
+  const cookie = await x.cookie();
+  const path = "/api/cockpit/decisions/" + card;
+  const expired = await readCockpit(hub, path, cookie);
+  expect(expired.body).toMatchObject({
+    doneNote: "Not sent: signature expired",
+    letterDelivery: { state: "not_sent", reason: "signature_expired", deliverable_until: null },
+  });
+  expect(hub.store.brief(id)?.brief).not.toHaveProperty("letter");
+  expect(hub.store.decision(id)).not.toHaveProperty("letterApproval");
+  expect((await x.agent(token, "/" + id + "/letter-delivery", "POST", {
+    version: 1, state: "sent", reason: null, accepted_at: proof.expires_at - 1,
+  })).status).toBe(200);
+  expect((await readCockpit(hub, path, cookie)).body).toMatchObject({ doneNote: "Letter sent" });
 });

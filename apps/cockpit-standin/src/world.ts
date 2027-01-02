@@ -1,4 +1,4 @@
-import { isLetter, isLetterApproval, LETTER_REASONS, letterNote, sameLetter, SIGN_LETTER, type LetterApproval, type LetterDelivery } from "@morndo/domain";
+import { isLetter, isLetterApproval, LETTER_REASONS, letterNote, letterSummary, sameLetter, SIGN_LETTER, type LetterApproval, type LetterDelivery } from "@morndo/domain";
 import { readerCopy } from "./viewer-copy.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
@@ -706,9 +706,10 @@ export class World {
         if (decision.state !== "open") throw new Problem("conflict", "The decision is already settled.");
         const wasLater = decision.laterUntil != null;
         decision.laterUntil = null;
-        if (decision.letter) {
-          const letterDelivery: LetterDelivery = { state: "not_sent", reason: "declined", accepted_at: null };
-          Object.assign(decision, { state: "answered", letterDelivery, doneNote: letterNote(letterDelivery), canDecide: false, canUndo: false });
+        if (isLetter(decision.letter)) {
+          const letterDelivery: LetterDelivery = { state: "not_sent", reason: "declined", accepted_at: null, deliverable_until: null };
+          Object.assign(decision, { state: "answered", letterDelivery, doneNote: letterNote(letterDelivery), canDecide: false, canUndo: false,
+            letter: undefined, letterSummary: letterSummary(decision.letter), answers: null });
           return done(this.decisionEvents(decision));
         }
         // The phone follows the hub. The Mac demo also uses change for a revision request.
@@ -1400,20 +1401,32 @@ export class World {
   private seedLetterDecisions() {
     const template = [...this.decisions.values()][0];
     if (!template) return;
+    const now = Math.floor(Date.parse(this.now) / 1000);
+    const cutoff = now + 1800;
     const cases: LetterDelivery[] = [
-      { state: "open", reason: null, accepted_at: null },
-      { state: "on_its_way", reason: null, accepted_at: null },
-      { state: "sent", reason: null, accepted_at: Math.floor(Date.parse(this.now) / 1000) },
-      ...Object.keys(LETTER_REASONS).map(reason => ({
-        state: reason === "stopped" || reason === "mailbox_unreachable" || reason === "mailbox_busy" || reason === "mailbox_receipt_pending"
-          ? "on_its_way" as const : "not_sent" as const,
-        reason: reason as keyof typeof LETTER_REASONS, accepted_at: null,
-      })),
+      { state: "open", reason: null, accepted_at: null, deliverable_until: null },
+      { state: "on_its_way", reason: null, accepted_at: null, deliverable_until: cutoff },
+      { state: "sent", reason: null, accepted_at: now, deliverable_until: null },
+      ...Object.keys(LETTER_REASONS).map(reason => {
+        const waiting = ["stopped", "mailbox_unreachable", "mailbox_busy", "mailbox_receipt_pending"].includes(reason);
+        return {
+          state: waiting ? "on_its_way" as const : "not_sent" as const,
+          reason: reason as keyof typeof LETTER_REASONS, accepted_at: null,
+          deliverable_until: waiting ? cutoff : null,
+        };
+      }),
     ];
     cases.forEach((letterDelivery, index) => {
       const id = "sample-letter-" + (letterDelivery.reason ?? letterDelivery.state).replaceAll("_", "-");
       const letter_id = index.toString(16).padStart(16, "0");
       const open = letterDelivery.state === "open";
+      const full = open || letterDelivery.state === "on_its_way";
+      const letter = {
+        purpose: "letter-send" as const, version: 1 as const, sender_line: "reed@cove#" + "0".repeat(26),
+        receiver_line: "larch@fern#" + "4".repeat(26), id: letter_id,
+        thread: letter_id, subject: "Seed trays", reply: null,
+        body: "Three seed trays are ready.\n\tPlease bring a cloth.\n",
+      };
       this.decisions.set(id, {
         ...structuredClone(template), id, title: "Letter about the seed trays", shortTitle: "Seed trays",
         state: open ? "open" : "answered", canDecide: open, canUndo: false,
@@ -1422,12 +1435,7 @@ export class World {
         blocks: [], sections: [], context: null, contextKind: "screen",
         numbers: [], nextSteps: [], opportunity: null, risk: null, proof: null,
         letterDelivery,
-        letter: {
-          purpose: "letter-send", version: 1, sender_line: "reed@cove#" + "0".repeat(26),
-          receiver_line: "larch@fern#" + "4".repeat(26), id: letter_id,
-          thread: "reed@cove/" + letter_id, subject: "Seed trays", reply: null,
-          body: "Three seed trays are ready.\n\tPlease bring a cloth.\n",
-        },
+        ...(full ? { letter, answers: null } : { letterSummary: letterSummary(letter), answers: null }),
         options: [{ key: "B", label: "Do not send", recommended: true }, { key: "A", label: "Send it", recommended: false }],
       });
     });
@@ -1437,7 +1445,7 @@ export class World {
     const owner = viewer.id === this.owner.id;
     const items = [...this.decisions.values()].filter(d => this.fullTopic(d.topicId, viewer)).map(d => ({
       id: d.id, title: d.title, state: d.state, topicName: d.topicName, target: target("decision", d.id), goalChange: this.decisionGoalChange(d, viewer), proposer: d.proposer,
-      canDecide: this.hasDecisionRight(d, viewer) && (!d.letter || d.state === "open"),
+      canDecide: this.hasDecisionRight(d, viewer) && (!d.letterDelivery || d.state === "open"),
       ...(d.letterDelivery && owner ? { letterDelivery: d.letterDelivery } : {}), need: d.need ?? "decision" as const,
       laterUntil: owner ? d.laterUntil ?? null : null, doneLabel: d.doneLabel ?? null,
       dueAt: d.dueAt, minutes: d.minutes, ifNoAnswer: d.ifNoAnswer,
@@ -1450,7 +1458,7 @@ export class World {
 
   private decisionView(id: string, viewer: Actor): DecisionView {
     const decision = requireRecord(this.decisions.get(id), "decision");
-    if (!this.fullTopic(decision.topicId, viewer) || (decision.letter && viewer.id !== this.owner.id)) throw new Problem("forbidden", "That decision is outside this reader’s access.");
+    if (!this.fullTopic(decision.topicId, viewer) || (decision.letterDelivery && viewer.id !== this.owner.id)) throw new Problem("forbidden", "That decision is outside this reader’s access.");
     const queue = this.queue(viewer);
     const lane = decision.state === "approved" && decision.laneId ? this.lane(decision.laneId) : undefined;
     // A step is done when the decision's own OK is, or when the lane has the very same step done; nothing else moves.
@@ -1471,7 +1479,9 @@ export class World {
   }
 
   private decisionPermission(decision: DecisionView, viewer: Actor): Pick<DecisionView, "canDecide" | "whyYours"> {
-    if (this.hasDecisionRight(decision, viewer)) return { canDecide: true, whyYours: decision.whyYours };
+    if (this.hasDecisionRight(decision, viewer)) return {
+      canDecide: !decision.letterDelivery || decision.state === "open", whyYours: decision.whyYours,
+    };
     const holder = this.decisionHolder(decision).shortName;
     const reason = readerCopy(decision.whyYours?.replace(/^(?:Yours|.+ decides):\s*/, "") ?? null, this.owner.shortName);
     return { canDecide: false, whyYours: reason ? `${holder} decides: ${reason}` : `${holder} decides.` };
@@ -3401,9 +3411,10 @@ export class World {
         throw new Problem("letter_approval_mismatch", "The signed letter differs from the filed letter.");
       }
       const letterDelivery: LetterDelivery = key === "A"
-        ? { state: "on_its_way", reason: null, accepted_at: null }
-        : { state: "not_sent", reason: "declined", accepted_at: null };
-      Object.assign(decision, { state: "answered", letterDelivery, doneNote: letterNote(letterDelivery), canUndo: false, laterUntil: null });
+        ? { state: "on_its_way", reason: null, accepted_at: null, deliverable_until: proof?.expires_at ?? null }
+        : { state: "not_sent", reason: "declined", accepted_at: null, deliverable_until: null };
+      Object.assign(decision, { state: "answered", letterDelivery, doneNote: letterNote(letterDelivery), canUndo: false, laterUntil: null,
+        ...(key === "A" ? {} : { letter: undefined, letterSummary: letterSummary(decision.letter), answers: null }) });
       return done(this.decisionEvents(decision));
     }
     const note = decision.doneNote;
@@ -3424,7 +3435,7 @@ export class World {
   private setDecision(id: string, state: "approved" | "declined" | "open", viewer: Actor): Effect {
     const decision = requireRecord(this.decisions.get(id), "decision");
     this.requireDecisionRight(decision, viewer);
-    if (decision.letter) {
+    if (decision.letterDelivery) {
       if (state === "approved") return this.choose(id, "B", viewer);
       throw new Problem("conflict", "Choose an option or answer in your own words.");
     }

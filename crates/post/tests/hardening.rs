@@ -98,6 +98,11 @@ fn release_reports_its_own_receipt_with_later_letters_waiting() {
         release(&p.a, &draft(&p.a, &[])).ok();
     }
     p.b.run(&["list"]).ok();
+    // Queue near the end of the mailbox's daily window so the original
+    // one-hour approvals are still valid when the first slot opens.
+    let next = NOW + DAY - 60;
+    std::fs::write(&clock, (next - 1800).to_string()).unwrap();
+    p.a.clock(next - 1800);
     let first = draft(&p.a, &[]);
     let second = draft(&p.a, &[]);
     let first_id = first["id"].as_str().unwrap();
@@ -106,7 +111,6 @@ fn release_reports_its_own_receipt_with_later_letters_waiting() {
     let second_proof = p.a.proof(second_id);
     assert_eq!(p.a.release(first_id, &first_proof).code, Some(77));
     assert_eq!(p.a.release(second_id, &second_proof).code, Some(77));
-    let next = NOW + DAY - 60;
     std::fs::write(clock, next.to_string()).unwrap();
     p.a.clock(next);
     p.a.release(first_id, &first_proof).ok();

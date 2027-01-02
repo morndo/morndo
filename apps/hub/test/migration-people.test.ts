@@ -45,10 +45,10 @@ const rows = (db: Database.Database) => ["pairing_tokens", "endpoints", "session
 it("only people and signed letters raise the schema floor", () => {
   const entry = MIGRATIONS.find(item => item.name === PEOPLE);
   expect(entry?.compat).toBe("breaking");
-  expect(MIGRATIONS.filter(item => item.compat !== "additive").map(item => item.name)).toEqual([PEOPLE, "require a hub that protects owner-signed letter decisions"]);
+  expect(MIGRATIONS.filter(item => item.compat !== "additive").map(item => item.name)).toEqual([PEOPLE, "require a hub that protects owner-signed letter decisions", "require the hub that limits access to stored letters"]);
   expect(lintMigrations(MIGRATIONS)).toEqual([]);
   const db = new Database(":memory:");
-  try { expect(schemaFloor(db, migrate(db).to)).toBe(55); }
+  try { expect(schemaFloor(db, migrate(db).to)).toBe(56); }
   finally { db.close(); }
 });
 

@@ -14,6 +14,11 @@ export type Letter = {
 };
 
 export type LetterApproval = { letter: Letter; nonce: string; expires_at: number; signature: string };
+export const LETTER_APPROVAL_SECONDS = 3600;
+export type LetterAnswerContext = { subject: string; opening: string };
+export type LetterSummary = Pick<Letter, "subject" | "sender_line" | "receiver_line">;
+export const letterSummary = ({ subject, sender_line, receiver_line }: Letter): LetterSummary =>
+  ({ subject, sender_line, receiver_line });
 export const LETTER_TOPIC = /^Letter 1-(?:[\da-f]{16}|[\da-f]{48})$/i;
 export const SIGN_LETTER = "This letter needs the next version of Morndo for Mac. Nothing was sent.";
 const keys = ["purpose", "version", "sender_line", "receiver_line", "id", "thread", "subject", "reply", "body"] as const;
@@ -70,9 +75,15 @@ export type LetterDelivery = {
   state: "open" | "on_its_way" | "sent" | "not_sent";
   reason: LetterReason | null;
   accepted_at: number | null;
+  deliverable_until?: number | null;
 };
 export function letterNote(delivery: LetterDelivery): string {
   if (delivery.state === "open") return "";
   if (delivery.state === "sent") return "Letter sent";
-  return delivery.reason === null ? "On its way" : "Not sent: " + LETTER_REASONS[delivery.reason];
+  if (delivery.reason === null) return "On its way";
+  const until = delivery.deliverable_until;
+  const time = typeof until === "number" && until > 0 && until <= 8.64e12
+    ? " · Can still be delivered until " + new Date(until * 1000).toISOString()
+    : "";
+  return "Not sent: " + LETTER_REASONS[delivery.reason] + time;
 }

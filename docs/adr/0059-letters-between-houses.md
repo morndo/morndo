@@ -87,7 +87,7 @@ Unsigned letters already saved locally before the upgrade appear in
 history with a verification warning. The bridge reads verified-only
 history, and queued unsigned sends return to drafts.
 
-The hub database floor is 55 so an older reader cannot reopen the signed
+The hub database floor is 56 so an older reader cannot reopen the signed
 decision flow or expose the stored approvals. The updater saves the
 pre-update database for a rollback below that floor.
 
@@ -95,3 +95,18 @@ Every outbox attempt checks its saved approval expiry. Timed receipts
 record the mailbox's original acceptance second. After expiry the sender
 can reconcile an earlier acceptance by ID without resubmitting the
 sealed envelope.
+
+The comparison code uses the first 16 bytes of the SHA-256 digest.
+Pin changes leave dated old and new codes in the home and remain
+visible until acknowledged. A receiving home runs under an OS user its
+agents cannot become so its verifier, pins, clock and replay ledger
+remain under the receiving owner’s control.
+
+Approvals have a one-hour ceiling, and the receiver allows five
+minutes past expiry for clock difference. First-letter threads use
+their own ID. Replies retain the parent’s thread. The hub fixes the
+brief’s remarks and limits access to the snapshot to the owner and
+filing bridge. Once delivery can no longer be attempted, the live hub
+retains the subject, lines, outcome and receipt without the body,
+reply excerpt or approval. Backups from before cleanup retain their
+own copies.
