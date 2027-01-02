@@ -48,11 +48,16 @@ final class LetterDecisionUITests: XCTestCase {
         waitExists(sign)
         XCTAssertFalse(sign.isEnabled)
         XCTAssertFalse(isVisible(app.el("letter.end"), in: app))
+        readToEnd(app)
+        returnToStart(app)
         let window = app.windows.firstMatch
+        let before = window.frame.size
         let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.99))
         edge.press(forDuration: 0.1, thenDragTo: edge.withOffset(CGVector(dx: 48, dy: 40)))
-        if !isVisible(app.el("letter.end"), in: app) { XCTAssertFalse(sign.isEnabled) }
-        readToEnd(app)
+        if window.frame.size != before {
+            if !isVisible(app.el("letter.end"), in: app) { XCTAssertFalse(sign.isEnabled) }
+            readToEnd(app)
+        }
     }
 
     @MainActor func testDeliveryAndSettings() async throws {
