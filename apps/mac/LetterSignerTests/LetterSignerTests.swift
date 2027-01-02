@@ -24,8 +24,7 @@ private final class TestDevice: OwnerKeyDevice {
         return true
     }
 
-    func read(_ slot: LetterVaultSlot) throws -> Data? { nil }
-    func write(_ data: Data?, to slot: LetterVaultSlot) throws {}
+    let vault: any LetterVault = SoftwareLetterVault()
     nonisolated(nonsending) func authorizePartnerChange() async throws {}
 
     nonisolated(nonsending) func authorizeSetup() async throws {}

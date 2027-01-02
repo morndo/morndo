@@ -1,4 +1,4 @@
-import { isLetter, isLetterApproval, LETTER_REASONS, letterNote, letterSummary, sameLetter, SIGN_LETTER, type LetterApproval, type LetterDelivery } from "@morndo/domain";
+import { isLetter, isLetterApproval, LETTER_REASONS, LETTER_RECEIPT_GRACE_SECONDS, letterNote, letterSummary, sameLetter, SIGN_LETTER, type LetterApproval, type LetterDelivery } from "@morndo/domain";
 import { readerCopy } from "./viewer-copy.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
@@ -1424,7 +1424,7 @@ export class World {
     const seed = (id: string, index: number, letterDelivery: LetterDelivery | undefined, version = 1, long = false) => {
       const letter_id = index.toString(16).padStart(16, "0");
       const open = !letterDelivery || letterDelivery.state === "open";
-      const full = open || letterDelivery?.state === "on_its_way" || letterDelivery?.deliverable_until != null;
+      const full = open || letterDelivery?.state === "on_its_way";
       const reply = long ? null : "reed@cove/aaaaaaaaaaaaaaaa";
       const letter = {
         purpose: "letter-send" as const, version, sender_line: "reed@cove#" + "0".repeat(26),
@@ -3432,7 +3432,7 @@ export class World {
         throw new Problem("letter_approval_mismatch", "The signed letter differs from the filed letter.");
       }
       const letterDelivery: LetterDelivery = key === "A"
-        ? { state: "on_its_way", reason: null, accepted_at: null, deliverable_until: proof?.expires_at ?? null }
+        ? { state: "on_its_way", reason: null, accepted_at: null, deliverable_until: proof ? proof.expires_at + LETTER_RECEIPT_GRACE_SECONDS : null }
         : { state: "not_sent", reason: "declined", accepted_at: null, deliverable_until: null };
       Object.assign(decision, { state: "answered", letterDelivery, doneNote: letterNote(letterDelivery), canUndo: false, laterUntil: null,
         ...(key === "A" ? {} : { letter: undefined, letterSummary: letterSummary(decision.letter), answers: null }) });

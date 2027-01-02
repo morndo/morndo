@@ -240,7 +240,7 @@ it("security hides letter text from ordinary managers and purges the hub copies 
   expect((await x.agent(token, "/" + id + "/letter-delivery", "POST", {
     version: 1, state: "on_its_way", reason: "stopped", accepted_at: null,
   })).status).toBe(200);
-  expect((await x.view(card)).body).toMatchObject({ letterDelivery: { deliverable_until: proof.expires_at } });
+  expect((await x.view(card)).body).toMatchObject({ letterDelivery: { deliverable_until: proof.expires_at + 300 } });
   expect((await x.agent(token, "/" + id + "/letter-delivery", "POST", {
     version: 1, state: "sent", reason: null, accepted_at: Math.floor(Date.now() / 1000),
   })).status).toBe(200);
@@ -274,7 +274,7 @@ it("security includes a deadline with a temporarily failed approval", async () =
   expect((await x.agent(token, "/" + id + "/letter-delivery", "POST", {
     version: 1, state: "on_its_way", reason: "stopped", accepted_at: null,
   })).status).toBe(200);
-  expect((await x.view(card)).body).toMatchObject({ letterDelivery: { deliverable_until: proof.expires_at } });
+  expect((await x.view(card)).body).toMatchObject({ letterDelivery: { deliverable_until: proof.expires_at + 300 } });
 });
 
 it("retires a stopped letter's body and proof at expiry and can reconcile its original receipt", async () => {
@@ -286,7 +286,7 @@ it("retires a stopped letter's body and proof at expiry and can reconcile its or
   expect((await x.agent(token, "/" + id + "/letter-delivery", "POST", {
     version: 1, state: "on_its_way", reason: "stopped", accepted_at: null,
   })).status).toBe(200);
-  x.advance(10 * 60_000 + 1_000);
+  x.advance(15 * 60_000 + 1_000);
   hub.escalations.poll();
   const cookie = await x.cookie();
   const path = "/api/cockpit/decisions/" + card;
@@ -307,12 +307,13 @@ it("keeps the arrival deadline when a failed report retires an approved draft", 
   const x = await setup();
   const token = x.bridge();
   const { card, id } = await x.open(token);
-  const proof = testOwner().approve(letter, Math.floor(x.now() / 1000) + 600);
+  const proof = testOwner().approve(letter, Math.floor(x.now() / 1000) + 60);
   expect((await x.action(card, { letterApproval: proof })).status).toBe(200);
   const report = (state: string, reason: string, accepted_at: number | null = null) =>
     x.agent(token, "/" + id + "/letter-delivery", "POST", { version: 1, state, reason, accepted_at });
+  const cookie = await x.cookie();
   const delivery = async () => {
-    const queue = await readCockpit(hub, "/api/cockpit/decisions", await x.cookie());
+    const queue = await readCockpit(hub, "/api/cockpit/decisions", cookie);
     expect(queue.status).toBe(200);
     const { items } = queue.body as { items: { id: string; letterDelivery: { deliverable_until: number | null } }[] };
     return items.find(item => item.id === card)?.letterDelivery;

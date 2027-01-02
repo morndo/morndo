@@ -31,7 +31,8 @@ struct OwnerRecord: Codable {
     let enrollment: Data
 }
 
-protocol OwnerKeyDevice: LetterVault {
+protocol OwnerKeyDevice {
+    var vault: any LetterVault { get }
     func currentEnrollment() throws -> Data
     func read() throws -> OwnerRecord?
     func create() throws -> Data
@@ -44,7 +45,7 @@ protocol OwnerKeyDevice: LetterVault {
     nonisolated(nonsending) func sign(_ bytes: Data, wrapped: Data, check: () async throws -> Void) async throws -> Data
 }
 
-struct OwnerKey: LetterVault {
+struct OwnerKey {
     private let device: any OwnerKeyDevice
 
     #if DEBUG || LETTER_SIGNER_TESTS
@@ -71,8 +72,10 @@ struct OwnerKey: LetterVault {
         guard try device.delete(reference) else { throw SignerError.keyChanged }
     }
 
-    func read(_ slot: LetterVaultSlot) throws -> Data? { try device.read(slot) }
-    func write(_ data: Data?, to slot: LetterVaultSlot) throws { try device.write(data, to: slot) }
+    var vault: any LetterVault { device.vault }
+
+    func read(_ slot: LetterVaultSlot) throws -> Data? { try vault.read(slot) }
+    func write(_ data: Data?, to slot: LetterVaultSlot) throws { try vault.write(data, to: slot) }
 
     nonisolated(nonsending) func authorizePartnerChange() async throws {
         try await device.authorizePartnerChange()
@@ -144,14 +147,17 @@ extension LetterSnapshot {
         }
         try await check()
         let nonce = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-        let expiresAt = UInt64(Date().timeIntervalSince1970) + 3_600
+        // Leave five minutes for sender and receiver clocks behind this Mac.
+        let expiresAt = UInt64(Date().timeIntervalSince1970) + 3_300
         let signature = try await owner.sign(self, nonce: nonce, expiresAt: expiresAt, check: check)
         try await check()
         return LetterApproval(letter: letter, nonce: nonce, expiresAt: expiresAt, signature: signature)
     }
 }
 
-private struct EnclaveDevice: OwnerKeyDevice {
+private struct EnclaveDevice: OwnerKeyDevice, LetterVault {
+    var vault: any LetterVault { self }
+
     typealias Key = SecureEnclave.P256.Signing.PrivateKey
 
     func currentEnrollment() throws -> Data {

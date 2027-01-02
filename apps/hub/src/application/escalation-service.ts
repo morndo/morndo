@@ -1,4 +1,4 @@
-import { OWNER_ID, letterQuestion, isLetterApproval, LETTER_TOPIC, sameLetter, SIGN_LETTER, type LetterDelivery } from "@morndo/domain";
+import { OWNER_ID, letterQuestion, isLetterApproval, LETTER_RECEIPT_GRACE_SECONDS, LETTER_TOPIC, sameLetter, SIGN_LETTER, type LetterDelivery } from "@morndo/domain";
 // Application service for the Escalation context (ADR-0006 addendum "Decisions"): gathers what waits for the principal
 // from its sources, keeps the Escalations aggregate current, and delivers his Decision to the asker.
 // Sources, each through its adapter: the manager's needs-you list (ledger), the manager's button messages and the taps
@@ -1157,7 +1157,7 @@ export class EscalationService {
         if (sends) {
           this.#store.setLetterDelivery(id, row.version, {
             state: "on_its_way", reason: null, accepted_at: null,
-            deliverable_until: proof && proof.expires_at * 1000 > now ? proof.expires_at : null,
+            deliverable_until: proof ? proof.expires_at + LETTER_RECEIPT_GRACE_SECONDS : null,
           });
         } else {
           this.#store.retireLetterContents(row, { state: "not_sent", reason: "declined", accepted_at: null, deliverable_until: null });

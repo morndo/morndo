@@ -95,8 +95,8 @@ that module's hub before switching.
 
 Open Settings → Letters and set up the owner key with Touch ID. Copy the
 Base64 public point for `morndo-post owner KEY` and to share with your
-partner. The pane shows a short fingerprint of that public key. The
-mailbox pair code also covers the two full lines and the partner’s key.
+partner. The pane shows one pair code per partner, computed from both
+full lines and both public keys.
 If a fingerprint change makes the key unusable, Start over forgets it
 after confirmation. Set up a new key and have your partner replace the
 old pin before exchanging any more letters.

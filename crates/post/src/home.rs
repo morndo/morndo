@@ -439,7 +439,7 @@ impl State {
     }
 }
 
-const HOME_FLOOR: u64 = 1;
+const HOME_FLOOR: u64 = 2;
 
 pub struct Home {
     dir: PathBuf,
@@ -505,6 +505,14 @@ impl Home {
         // Old programs require name to be a string. A new required field
         // alone would be ignored and lost on their next save.
         let legacy = file["name"].is_string();
+        let older_signed_home = legacy && ["owner_key", "owner_keys", "spent_approvals"]
+            .iter()
+            .any(|field| file.get(field).is_some());
+        if older_signed_home || file["name"]["floor"].as_u64() == Some(1) {
+            return Err(Fail::disk(
+                "Discard this test home from an earlier letters build and set up a new home.",
+            ));
+        }
         if !legacy {
             match file["name"]["floor"].as_u64() {
                 Some(floor) if floor > HOME_FLOOR => {

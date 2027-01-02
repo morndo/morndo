@@ -221,8 +221,11 @@ struct LetterActions: View {
             if let block = decision.letterBlock, block != decision.letterMessage {
                 status(block, id: "letter.block")
             }
-            if let warning = decision.approvalWarning ?? (view.state == .open ? decision.previousDeliveryWindow : nil) {
-                status("An earlier letter can still be delivered until \(hourMinute(warning)).", id: "letter.previousDelivery")
+            if let warning = decision.approvalWarning, warning.count > 1 {
+                status("\(warning.count) earlier letters can still be delivered. The last deadline is \(hourMinute(warning.until)).",
+                       id: "letter.previousDelivery")
+            } else if let until = decision.approvalWarning?.until ?? (view.state == .open ? decision.previousDeliveryWindow : nil) {
+                status("An earlier letter can still be delivered until \(hourMinute(until)).", id: "letter.previousDelivery")
             }
             FlowLayout(spacing: 8, wrapLabels: true, alignTrailing: true) {
                 if decision.canReviewReplacement {
@@ -296,7 +299,7 @@ struct LetterActions: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("letter.delivery.reason")
                 }
-                if delivery?.state == "not_sent", let until = decision.letterDeliverableUntil {
+                if let until = decision.letterDeliverableUntil {
                     Text(verbatim: "It can still be delivered until \(hourMinute(until)).")
                         .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text)
                         .fixedSize(horizontal: false, vertical: true)

@@ -9,6 +9,9 @@ and use the mailbox to pass them along. Outgoing letters start as drafts
 and require the owner's signed approval for release. See
 `crates/post/src/client.rs` and `crates/post/src/seal.rs`.
 
+Before the first real letter, both sides install the same release and
+discard test homes and test databases from earlier builds.
+
 ## What it does not do
 
 The mail program treats letters as information. It starts no work and
@@ -194,7 +197,9 @@ contains both pairs and the expected code.
 
 `release` compares the signed fields to the saved draft and current
 lines. It verifies with the pinned local owner key. Expiry must be
-strictly after its current second and at most one hour ahead. Every
+strictly after its current second and at most one hour ahead. The Mac
+signs for 55 minutes so a clock up to five minutes behind can accept
+the approval. Every
 outbox attempt rechecks expiry. A permanent refusal retires the sealed
 envelope. A timed mailbox receipt reports `sent` before receiver checks.
 An untimed reply leaves the letter waiting for confirmation. A later
@@ -220,18 +225,20 @@ to `open`, `on_its_way`, `sent` or `not_sent`. `reason` and
 acceptance time in whole UTC Unix seconds. A temporary stop or mailbox
 outage carries a reason while the bridge can still try again. The card's
 `doneNote` carries the user-facing words. An unanswered letter stays in
-Done for 30 days after expiry, with the subject, lines, state and time still available. A temporary
-“Not sent” also shows `deliverable_until` as UTC Unix seconds. It becomes
-`null` after expiry, permanent discard or confirmed mailbox acceptance,
-and is `null` for letters that were never approved.
+Done for 30 days after expiry, with the subject, lines, state and time
+still available. “On its way” and “Not sent” show the UTC Unix time in
+`deliverable_until` while a copy already mailed could still arrive. The
+time includes the five minutes the receiver allows after the signature
+expires. Confirmed mailbox acceptance clears it. Letters that were
+never approved have no arrival deadline.
 
 The hub provides the title, remarks, recommendation and option words
 for letter questions. On a reply it serves unsigned `answers` with the
 prior letter’s subject and the first 200 characters of its opening
 after the privacy filter, or `null` when the parent is unavailable.
 The owner and the filing post bridge credential can read the stored
-decision snapshot. Once the outcome is final and the cutoff has passed
-or delivery has become impossible, the hub removes the body, excerpt
+decision snapshot. When a failure is reported, acceptance is confirmed,
+or the arrival deadline passes, the hub removes the body, excerpt
 and proof and returns `letterSummary` with `subject`, `sender_line`
 and `receiver_line`. The hub keeps the receipt and result. The bridge
 can reconcile an earlier acceptance with `morndo-post receipt ID --json`.

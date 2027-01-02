@@ -5,7 +5,7 @@ enum LetterVaultSlot: String {
     case partners, pending
 }
 
-protocol LetterVault {
+protocol LetterVault: Sendable {
     func read(_ slot: LetterVaultSlot) throws -> Data?
     func write(_ data: Data?, to slot: LetterVaultSlot) throws
 }

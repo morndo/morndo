@@ -101,6 +101,7 @@ final class DecisionModel {
     private var readFailure: String?
     #if os(macOS)
     private let outbox: LetterOutbox
+    private var letterAcceptance = 0
     private(set) var letterReview: LetterReview?
     private var supersededLetter: LetterReview?
     private var supersededApproval = false
@@ -108,7 +109,7 @@ final class DecisionModel {
     private var coverage: [ClosedRange<CGFloat>] = []
     private var readingSize: CGSize = .zero
     private var readingViewport: CGSize = .zero
-    private(set) var approvalWarning: Date?
+    private(set) var approvalWarning: LetterReview.DeliveryWindow?
     var inspectsLetter = false {
         didSet { if inspectsLetter != oldValue { showLetterVisibility(nil) } }
     }
@@ -305,7 +306,7 @@ final class DecisionModel {
         do {
             #if os(macOS)
             let (loaded, review) = try await LetterReview.read(hub: hub, id: id)
-            accept(loaded, review: review)
+            guard await accept(loaded, review: review) else { return }
             #else
             let loaded = try await hub.read(Cockpit.DecisionView.self, "/decisions/\(id)")
             view = loaded
@@ -319,7 +320,7 @@ final class DecisionModel {
             if readError?.isNotFound == true {
                 #if os(macOS)
                 if isLetter { letterRemoved = true } else { view = nil }
-                discardPending()
+                await discardPending()
                 #else
                 view = nil
                 #endif
@@ -524,22 +525,28 @@ final class DecisionModel {
     func undo() async { await run(.decisionUndo(.init(decisionId: id))) }
 
     #if os(macOS)
-    private func accept(_ loaded: Cockpit.DecisionView, review: LetterReview?) {
+    private func accept(_ loaded: Cockpit.DecisionView, review: LetterReview?) async -> Bool {
+        letterAcceptance += 1
+        let acceptance = letterAcceptance
         let wasOpen = view?.state == .open
         view = loaded
         letterRemoved = letterReview != nil && review == nil && loaded.letterSummary == nil
         if review != nil || loaded.letterSummary != nil || loaded.letterDelivery != nil {
             if outbox.hasScope {
                 do {
-                    try outbox.prepare()
-                    if loaded.letterDelivery?.state == "not_sent", let until = loaded.letterDelivery?.retryDeadline {
-                        try outbox.noteDeliveryWindow(until)
+                    try await outbox.prepare()
+                    guard acceptance == letterAcceptance else { return false }
+                    if let until = loaded.letterDelivery?.retryDeadline {
+                        try await outbox.noteDeliveryWindow(until)
                     }
+                    guard acceptance == letterAcceptance else { return false }
                     letterStoreError = nil
                 } catch SignerError.unprovisioned {
+                    guard acceptance == letterAcceptance else { return false }
                     letterSigningUnavailable = true
                     letterStoreError = SignerError.unprovisioned.localizedDescription
                 } catch {
+                    guard acceptance == letterAcceptance else { return false }
                     letterStoreError = "Morndo can’t open its saved approvals right now."
                 }
             }
@@ -547,9 +554,11 @@ final class DecisionModel {
         let pending = outbox[id]
         if let pending {
             if loaded.state != .open || loaded.letterDelivery?.state != "open" {
-                discardPending()
+                await discardPending()
+                guard acceptance == letterAcceptance else { return false }
             } else if review?.snapshot?.fields != pending.snapshot {
-                discardPending()
+                await discardPending()
+                guard acceptance == letterAcceptance else { return false }
                 supersededApproval = true
                 letterMessage = "The letter changed. The previous approval can’t be retried."
                 showLetterVisibility(nil)
@@ -573,11 +582,12 @@ final class DecisionModel {
             supersededLetter = nil
             supersededApproval = false
         }
+        return true
     }
 
-    private func discardPending() {
-        guard outbox[id] != nil else { return }
-        do { try outbox.save(nil, id: id) }
+    private func discardPending() async {
+        guard let key = outbox[id]?.key else { return }
+        do { try await outbox.save(nil, id: id, replacing: key) }
         catch { letterStoreError = "Morndo can’t clear the saved approval right now." }
     }
 
@@ -598,7 +608,7 @@ final class DecisionModel {
             (loaded, review) = try await LetterReview.read(hub: hub, id: id)
         } catch let error as HubFailure where error.isNotFound {
             letterRemoved = true
-            discardPending()
+            await discardPending()
             throw ReviewEnded.missing
         } catch {
             throw ReviewEnded.unreadable
@@ -607,7 +617,7 @@ final class DecisionModel {
         guard loaded.id == id, supersededLetter == nil else { throw ReviewEnded.changed }
         guard !letterRemoved else { throw ReviewEnded.missing }
         if view?.state != .open { throw ReviewEnded.answered }
-        accept(loaded, review: review)
+        guard await accept(loaded, review: review) else { throw ReviewEnded.changed }
         if loaded.letterDelivery?.reason == "unanswered" || loaded.state == .expired { throw ReviewEnded.expired }
         guard loaded.state == .open, loaded.canDecide else { throw ReviewEnded.answered }
         guard !letterExpired else { throw ReviewEnded.expired }
@@ -618,7 +628,7 @@ final class DecisionModel {
         return snapshot
     }
 
-    func signLetter(with owner: OwnerKey, acknowledging warning: Date? = nil, isViewing: () -> Bool = { true }) async {
+    func signLetter(with owner: OwnerKey, acknowledging warning: LetterReview.DeliveryWindow? = nil, isViewing: () -> Bool = { true }) async {
         guard !acting, letterCanSign, let frozen = letterReview, let snapshot = frozen.snapshot,
               let scope = outbox.scope else { return }
         acting = true
@@ -626,14 +636,16 @@ final class DecisionModel {
         letterMessage = nil
         defer { acting = false; waitingForFingerprint = false }
         do {
-            try outbox.prepare()
+            try await outbox.prepare()
+            guard outbox.scope == scope else { throw CancellationError() }
             let partner = try owner.partner(for: snapshot.letter)
             let ownerPublicKey = try owner.publicKey()
-            let until = try await LetterReview.recentDeliveryWindow(hub: hub)
+            let window = try await LetterReview.recentDeliveryWindow(hub: hub, at: hubNow(at: .now))
             guard outbox.scope == scope else { throw CancellationError() }
-            try outbox.replaceDeliveryWindow(until)
-            if let until = outbox.deliveryWindow, warning != until {
-                approvalWarning = until
+            try await outbox.replaceDeliveryWindow(window?.until)
+            guard outbox.scope == scope else { throw CancellationError() }
+            if let window, warning != window {
+                approvalWarning = window
                 return
             }
             guard isViewing(), letterCanSign, outbox.scope == scope else { return }
@@ -653,7 +665,16 @@ final class DecisionModel {
             waitingForFingerprint = false
             let entry = LetterOutbox.Entry(command: command, key: hub.actionKeys.fresh(), expiresAt: approval.expiresAt,
                                            snapshot: snapshot.fields, ownerPublicKey: ownerPublicKey, partner: partner)
-            try outbox.save(entry, id: id)
+            try await outbox.save(entry, id: id)
+            guard isViewing(), outbox.scope == scope else {
+                await discardPending()
+                throw CancellationError()
+            }
+            guard supersededLetter == nil, !letterRemoved, !letterExpired,
+                  view?.state == .open, view?.letterDelivery?.state == "open" else {
+                await discardPending()
+                throw ReviewEnded.changed
+            }
             if await sendLetter(entry) { await retryValidated(entry, with: owner) }
         } catch is CancellationError {
             letterMessage = SignerError.cancelled.localizedDescription
@@ -688,7 +709,7 @@ final class DecisionModel {
         } catch ReviewEnded.unreadable {
             letterMessage = "Morndo couldn’t check the current letter. Try the same approval again when the server answers."
         } catch {
-            discardPending()
+            await discardPending()
             letterMessage = "The letter or its confirmed partner changed. The previous approval can’t be retried."
         }
     }
@@ -701,7 +722,7 @@ final class DecisionModel {
             if outbox[id]?.key == entry.key {
                 var acknowledged = entry
                 acknowledged.acknowledged = true
-                try outbox.save(acknowledged, id: id)
+                try await outbox.save(acknowledged, id: id, replacing: entry.key)
             }
             letterMessage = nil
         } catch let failure as HubFailure {
@@ -714,7 +735,7 @@ final class DecisionModel {
                 // Wait for the owner's next press after a passkey refusal or a rate limit.
                 letterMessage = failure.letterWords
             default:
-                discardPending()
+                await discardPending()
                 letterMessage = failure.letterWords
             }
         } catch {

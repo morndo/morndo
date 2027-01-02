@@ -108,9 +108,13 @@ describe("cockpit stand-in", () => {
       expect(long.body).toMatchObject({ letter: { reply: null, thread: expect.any(String) } });
       expect((long.body.letter as { thread: string; id: string }).thread)
         .toBe((long.body.letter as { id: string }).id);
-      expect((await get(url, "/decisions/sample-letter-still-deliverable")).body).toMatchObject({
-        letter: { subject: "Seed trays" }, letterDelivery: { state: "not_sent", deliverable_until: expect.any(Number) },
+      const failed = await get(url, "/decisions/sample-letter-still-deliverable");
+      expect(failed.body).toMatchObject({
+        letterSummary: { subject: "Seed trays" },
+        answers: null,
+        letterDelivery: { state: "not_sent", reason: "draft_changed", deliverable_until: expect.any(Number) },
       });
+      expect(failed.body).not.toHaveProperty("letter");
       const decisionId = "sample-letter-open";
       const unsigned = await act(url, { type: "decision.choose", decisionId, option: "A" });
       expect(unsigned.body).toMatchObject({ code: "letter_signature_required", detail: "This letter needs the next version of Morndo for Mac. Nothing was sent." });

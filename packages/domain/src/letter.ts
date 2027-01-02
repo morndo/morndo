@@ -15,6 +15,8 @@ export type Letter = {
 
 export type LetterApproval = { letter: Letter; nonce: string; expires_at: number; signature: string };
 export const LETTER_APPROVAL_SECONDS = 3600;
+// The receiver allows an already mailed envelope this long past signing expiry.
+export const LETTER_RECEIPT_GRACE_SECONDS = 300;
 export type LetterAnswerContext = { subject: string; opening: string };
 export type LetterSummary = Pick<Letter, "subject" | "sender_line" | "receiver_line">;
 export const letterSummary = ({ subject, sender_line, receiver_line }: LetterSummary): LetterSummary =>

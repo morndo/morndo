@@ -59,7 +59,7 @@ import Testing
     @Test func pendingApprovalIsProtectedScopedAndPurged() async throws {
         let device = SoftwareLetterDevice()
         let owner = OwnerKey(device: device)
-        let storage = LetterOutbox.Storage(vault: owner)
+        let storage = LetterOutbox.Storage(vault: owner.vault)
         let scope = LetterOutbox.Scope(origin: "https://fern.example", person: "reed", pin: "sample-pin", session: "sample-session")
         let foreign = LetterOutbox.Scope(origin: scope.origin, person: "larch", pin: scope.pin, session: scope.session)
         let otherPin = LetterOutbox.Scope(origin: scope.origin, person: scope.person, pin: "other-pin", session: scope.session)
@@ -69,16 +69,16 @@ import Testing
         let entry = LetterOutbox.Entry(command: .decisionChoose(.init(decisionId: "draft", option: "A")), key: "sample-attempt",
                                        expiresAt: expires, snapshot: Data([1]), ownerPublicKey: ownKey,
                                        partner: try LetterPartner(ownLine: ownLine, line: partnerLine, publicKey: partnerKey))
-        try outbox.save(entry, id: "draft")
-        let reopened = LetterOutbox.Storage(vault: owner)
-        try reopened.prepare()
+        try await outbox.save(entry, id: "draft")
+        let reopened = LetterOutbox.Storage(vault: owner.vault)
+        try await reopened.prepare()
         #expect(LetterOutbox(storage: reopened) { scope }["draft"]?.key == entry.key)
         #expect(LetterOutbox(storage: reopened) { foreign }["draft"] == nil)
         #expect(LetterOutbox(storage: reopened) { otherPin }["draft"] == nil)
         #expect(LetterOutbox(storage: reopened) { nextSession }["draft"] == nil)
-        try storage.sweep(at: Date(timeIntervalSince1970: TimeInterval(expires)))
-        let purged = LetterOutbox.Storage(vault: owner)
-        try purged.prepare()
+        try await storage.sweep(at: Date(timeIntervalSince1970: TimeInterval(expires)))
+        let purged = LetterOutbox.Storage(vault: owner.vault)
+        try await purged.prepare()
         #expect(LetterOutbox(storage: purged) { scope }["draft"] == nil)
         let hub = MockHub.gtm()
         hub.reply(Path.decisions, fixture: "decisions") { json in
@@ -88,13 +88,13 @@ import Testing
             items[0]["letterDelivery"] = ["state": "not_sent", "accepted_at": NSNull(), "reason": "declined"]
             json["items"] = items
         }
-        try outbox.save(entry, id: "draft")
+        try await outbox.save(entry, id: "draft")
         try await outbox.reconcileTerminalApprovals(hub: hub)
         #expect(outbox["draft"] == nil)
-        try outbox.save(entry, id: "draft")
-        try storage.purge(origin: scope.origin)
-        let signedOut = LetterOutbox.Storage(vault: owner)
-        try signedOut.prepare()
+        try await outbox.save(entry, id: "draft")
+        try await storage.purge(origin: scope.origin)
+        let signedOut = LetterOutbox.Storage(vault: owner.vault)
+        try await signedOut.prepare()
         #expect(LetterOutbox(storage: signedOut) { scope }["draft"] == nil)
     }
 

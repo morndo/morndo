@@ -116,7 +116,7 @@ private final class ObservedApprovalVault: LetterVault, Sendable {
         let owner = OwnerKey(device: signer)
         _ = try await owner.setUp()
         try await confirmSamplePartner(owner)
-        let storage = LetterOutbox.Storage(vault: owner)
+        let storage = LetterOutbox.Storage(vault: owner.vault)
         let decision = DecisionModel(hub: hub, id: "d1", outbox: LetterOutbox(storage: storage) { .software })
         await decision.load()
         decision.showLetterRange(0...400, height: 400, width: 500)
@@ -127,7 +127,7 @@ private final class ObservedApprovalVault: LetterVault, Sendable {
         await decision.signLetter(with: owner)
         #expect(hub.commands.count == 2)
 
-        let reopened = DecisionModel(hub: hub, id: "d1", outbox: LetterOutbox(storage: LetterOutbox.Storage(vault: owner)) { .software })
+        let reopened = DecisionModel(hub: hub, id: "d1", outbox: LetterOutbox(storage: LetterOutbox.Storage(vault: owner.vault)) { .software })
         await reopened.load()
         #expect(reopened.canRetryLetter)
         hub.replyToCommands("result-approve-d2")
@@ -266,7 +266,7 @@ private final class ObservedApprovalVault: LetterVault, Sendable {
         let owner = OwnerKey(device: SoftwareLetterDevice())
         _ = try await owner.setUp()
         try await confirmSamplePartner(owner)
-        let storage = LetterOutbox.Storage(vault: owner)
+        let storage = LetterOutbox.Storage(vault: owner.vault)
         let decision = DecisionModel(hub: hub, id: "d1", outbox: LetterOutbox(storage: storage) { .software })
         await decision.load()
         decision.showLetterRange(0...400, height: 400, width: 500)
@@ -275,7 +275,7 @@ private final class ObservedApprovalVault: LetterVault, Sendable {
         let attempts = hub.commands.count
         #expect(attempts == 2)
         reply(hub, letter: letter(body: "A replacement draft.\n"))
-        let reopened = DecisionModel(hub: hub, id: "d1", outbox: LetterOutbox(storage: LetterOutbox.Storage(vault: owner)) { .software })
+        let reopened = DecisionModel(hub: hub, id: "d1", outbox: LetterOutbox(storage: LetterOutbox.Storage(vault: owner.vault)) { .software })
         await reopened.load()
         #expect(reopened.canRetryLetter == false)
         await reopened.retryLetter(with: owner)
@@ -342,12 +342,33 @@ private final class ObservedApprovalVault: LetterVault, Sendable {
         await decision.load()
         decision.showLetterRange(0...400, height: 400, width: 500)
         await decision.signLetter(with: owner)
-        #expect(decision.approvalWarning == Date(timeIntervalSince1970: TimeInterval(until)))
+        #expect(decision.approvalWarning?.until == Date(timeIntervalSince1970: TimeInterval(until)))
+        #expect(decision.approvalWarning?.count == 1)
         #expect(signer.prompts == 0)
         #expect(hub.commands.isEmpty)
         await decision.signLetter(with: owner, acknowledging: decision.approvalWarning)
         #expect(signer.prompts == 1)
         #expect(hub.commands.count == 1)
+    }
+
+    @Test func arrivalWarningCountsEachLiveDeadline() async throws {
+        let hub = MockHub.gtm()
+        let deliveries = Fixture.json("letter-delivery-hub")
+        hub.reply(Path.decisions, fixture: "decisions") { json in
+            var items = json["items"] as? [[String: Any]] ?? []
+            for (index, key) in ["underway", "stopped", "failed"].enumerated() {
+                items[index]["letterDelivery"] = deliveries[key]
+            }
+            var expired = items[0]
+            expired["id"] = "previous-expired"
+            expired["letterDelivery"] = ["state": "not_sent", "reason": "draft_changed",
+                                         "accepted_at": NSNull(), "deliverable_until": 1_900_000_000]
+            items.append(expired)
+            json["items"] = items
+        }
+        let window = try await LetterReview.recentDeliveryWindow(hub: hub, at: Date(timeIntervalSince1970: 1_950_000_000))
+        #expect(window?.count == 3)
+        #expect(window?.until == Date(timeIntervalSince1970: 2_000_000_300))
     }
 
     @Test func startingOverForgetsOnlyTheOldKey() async throws {

@@ -250,7 +250,7 @@ pub struct LetterDelivery {
     pub reason: Present<String>,
     /// UTC Unix seconds from the mailbox receipt.
     pub accepted_at: Present<u64>,
-    /// UTC Unix seconds through which a retry is still allowed.
+    /// UTC Unix seconds through which an already mailed letter can still arrive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deliverable_until: Option<Present<u64>>,
 }

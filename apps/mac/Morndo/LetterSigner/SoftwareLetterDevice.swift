@@ -1,12 +1,20 @@
-#if DEBUG
+#if DEBUG || LETTER_SIGNER_TESTS
 import CryptoKit
 import Foundation
+import Synchronization
+
+final class SoftwareLetterVault: LetterVault {
+    private let slots = Mutex<[LetterVaultSlot: Data]>([:])
+
+    func read(_ slot: LetterVaultSlot) throws -> Data? { slots.withLock { $0[slot] } }
+    func write(_ data: Data?, to slot: LetterVaultSlot) throws { slots.withLock { $0[slot] = data } }
+}
 
 /// In-memory key and prompt for tests and the local stand-in.
 final class SoftwareLetterDevice: OwnerKeyDevice {
     private var record: OwnerRecord?
     private var itemReference: Data?
-    private var vault: [LetterVaultSlot: Data] = [:]
+    let vault: any LetterVault = SoftwareLetterVault()
     var enrollment = Data([1])
     var availability: SignerError?
     var refusal: SignerError?
@@ -36,8 +44,6 @@ final class SoftwareLetterDevice: OwnerKeyDevice {
         return true
     }
 
-    func read(_ slot: LetterVaultSlot) throws -> Data? { vault[slot] }
-    func write(_ data: Data?, to slot: LetterVaultSlot) throws { vault[slot] = data }
 
     nonisolated(nonsending) func authorizePartnerChange() async throws {
         if let refusal { throw refusal }

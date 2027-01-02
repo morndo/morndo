@@ -66,7 +66,7 @@ final class AppModel {
 
     /// The app's own startup, including launches that open on a page other than Letters.
     func startLetterMaintenance() {
-        try? letterStorage.prepare()
+        Task { try? await letterStorage.prepare() }
     }
 
     private(set) var module: Module = .gtm
@@ -233,7 +233,7 @@ final class AppModel {
         self.signOutRetryDelays = signOutRetryDelays
         self.options = options
         self.ownerKey = ownerKey
-        letterStorage = LetterOutbox.Storage(vault: ownerKey)
+        letterStorage = LetterOutbox.Storage(vault: ownerKey.vault)
         self.sampleLetters = sampleLetters
         // Discard the old plaintext cache. It has no authenticated scope and cannot be migrated.
         store.set(nil, for: .letterOutbox)
@@ -699,8 +699,8 @@ final class AppModel {
         guard let origin = currentOrigin, auth.state(origin) == .signedIn else { return }
         let ending = hub
         let address = url(for: module)
-        try? letterStorage.purge(origin: origin.value)
         stopHub()
+        try? await letterStorage.purge(origin: origin.value)
         await auth.signOut(hub: ending, origin: origin)
         onQuestionSessionEnded?(origin)
         onQuestionAttentionChange?()
@@ -789,8 +789,8 @@ final class AppModel {
             }
             if auth.state(origin) == .signingIn { stopHub(); return }
         }
-        try? letterStorage.purge(origin: origin.value)
         auth.ended(origin)
+        Task { try? await letterStorage.purge(origin: origin.value) }
         hub.clearToken()
         onQuestionSessionEnded?(origin)
         stopHub()

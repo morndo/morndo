@@ -180,13 +180,19 @@ fn the_home_is_private() {
 }
 
 #[test]
-fn limits_and_queue_recovers_after_acknowledgement() {
+fn accepts_the_maximum_letter_size() {
     let p = pair();
     let most = "x".repeat(8192);
     p.a.send("bob@lab", &most);
     assert!(p.b.read().contains(&most));
     let over = p.a.run(&["send", "bob@lab", &"x".repeat(8193)]);
     assert_eq!(over.code, Some(65), "{}", over.all());
+}
+
+#[cfg(feature = "test-clock")]
+#[test]
+fn limits_and_queue_recovers_after_acknowledgement() {
+    let p = pair();
     let clock = p.mail.store.join("clock");
     let start = 2_000_000_000;
     std::fs::write(&clock, start.to_string()).unwrap();
@@ -201,10 +207,10 @@ fn limits_and_queue_recovers_after_acknowledgement() {
     p.b.run(&["list"]).ok();
     let history = p.b.json(&["history"]);
     let letters = history["letters"].as_array().unwrap();
-    assert_eq!(letters.len(), 23);
+    assert_eq!(letters.len(), 22);
     let ids: std::collections::HashSet<_> =
         letters.iter().map(|l| l["id"].as_str().unwrap()).collect();
-    assert_eq!(ids.len(), 23);
+    assert_eq!(ids.len(), 22);
 }
 
 #[test]
