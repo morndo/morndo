@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BriefDecision, DecisionQueueView, DecisionState, DecisionView, Event } from "@morndo/cockpit-api";
-import { briefPictures, briefSections, letterNote, cardOf, isTaskBrief, readableBlocks, stripInlineMarkdown, TAKE_BACK_NOT_TOLD, type Ask } from "@morndo/domain";
+import { briefPictures, briefSections, letterNote, cardOf, isTaskBrief, quickDecisionLabel, readableBlocks, stripInlineMarkdown, TAKE_BACK_NOT_TOLD, type Ask } from "@morndo/domain";
 import type { EscalationService, EscalationView } from "../escalation-service.ts";
 import { cockpitLaneId, stamp } from "./common.ts";
 import { laterOffers } from "@morndo/cockpit-api";
@@ -81,12 +81,15 @@ function openCard(ask: EscalationView, until: number | null) {
   };
 }
 
-function inlineApprovalLabel(ask: EscalationView, doneLabel: string | null): string {
-  if (ask.letterDelivery || ask.brief && !isTaskBrief(ask.brief) && (ask.brief.letter || ask.brief.letterSummary)) return "";
-  if (doneLabel) return doneLabel;
+function inlineApprovalLabel(surface: "brief" | "decide", ask: EscalationView, card: ReturnType<typeof openCard>): string {
   const brief = ask.brief && !isTaskBrief(ask.brief) ? ask.brief : null;
-  if (brief && readableBlocks(brief).length) return "";
-  return cardOf({ ...ask, brief }).quickAnswers.length ? recommendedOption(ask)?.label ?? "" : "";
+  const { quickAnswers } = cardOf({ ...ask, brief });
+  return quickDecisionLabel(surface, {
+    need: card.need, doneLabel: card.doneLabel, rule: cardDetails(ask).rule,
+    options: choices(ask), blocks: ask.brief ? readableBlocks(ask.brief) : [],
+    approveLabel: quickAnswers.length ? recommendedOption(ask)?.label ?? "" : "",
+    letter: brief?.letter, letterSummary: brief?.letterSummary, letterDelivery: ask.letterDelivery,
+  });
 }
 
 function cardDetails(ask: EscalationView) {
@@ -106,7 +109,7 @@ export function decisionsView(asks: readonly EscalationView[], later: LaterFor =
   const items = [...open, ...asks.filter(ask => ask.letterDelivery && ask.letterDelivery.state !== "open")].map(ask => {
     const card = openCard(ask, awaitsOwner(ask) ? later(ask) : null);
     return { ...card, state: decisionState(ask), canDecide: card.canDecide && awaitsOwner(ask),
-      approveLabel: awaitsOwner(ask) ? inlineApprovalLabel(ask, card.doneLabel) : "",
+      approveLabel: awaitsOwner(ask) ? inlineApprovalLabel("decide", ask, card) : "",
       ...(ask.letterDelivery ? { letterDelivery: ask.letterDelivery } : {}),
       dueAt: ask.deadline === null ? null : stamp(ask.deadline), minutes: ask.minutes, ifNoAnswer: ask.ifNoAnswer,
       target: { kind: "decision" as const, id: card.id }, goalChange: null };
@@ -117,7 +120,7 @@ export function decisionsView(asks: readonly EscalationView[], later: LaterFor =
 export function briefDecisions(asks: readonly EscalationView[], later: LaterFor = noLater): BriefDecision[] {
   return orderedOpen(asks.filter(ask => later(ask) === null), noLater).map(ask => {
     const card = openCard(ask, null);
-    return { ...card, ...cardDetails(ask), approveLabel: inlineApprovalLabel(ask, card.doneLabel),
+    return { ...card, ...cardDetails(ask), approveLabel: inlineApprovalLabel("brief", ask, card),
       doneNote: "", context: ask.summary ?? ask.context ?? "" };
   });
 }

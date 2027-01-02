@@ -139,7 +139,7 @@ final class BriefModel {
         guard row?.approveLabel != "", detail?.letter == nil, detail?.letterSummary == nil,
               detail?.letterDelivery == nil else { return }
         let word = detail.flatMap(DecisionModel.completionWord)
-            ?? (row?.need == .task ? row?.doneLabel : nil)
+            ?? (row?.need == .task && row?.rule == nil ? row?.doneLabel : nil)
         #else
         let word = (detail ?? details[id]).flatMap(DecisionModel.completionWord)
         #endif

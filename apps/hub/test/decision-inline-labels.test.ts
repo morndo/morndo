@@ -32,3 +32,16 @@ it.each([
       decide: queue.items.find(row => row.id === "d1")?.approveLabel }).toEqual({ brief: briefLabel, decide: queueLabel });
   },
 );
+
+it("keeps the topic's own label for a blocked decision and removes it for a letter", () => {
+  const view = (letter: boolean) => {
+    const world = new World("gtm", undefined, undefined, undefined, decision => decision.id === "d4"
+      ? { ...decision, blocks: [block],
+        ...(letter ? { letterDelivery: { state: "open", reason: null, accepted_at: null } } : {}) }
+      : decision);
+    return world.read("TopicView", "partnerships", new URLSearchParams(), world.owner) as
+      import("@morndo/cockpit-api").TopicView;
+  };
+  expect(view(false).goal?.decision?.approveLabel).toBe("Send the offer");
+  expect(view(true).goal?.decision?.approveLabel).toBeNull();
+});

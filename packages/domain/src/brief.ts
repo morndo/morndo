@@ -819,6 +819,22 @@ export type CompactCard = {
   hasBrief: boolean;
 };
 
+/** Inline actions use the summary the surface already shows. */
+export function quickDecisionLabel(
+  surface: "brief" | "decide" | "topic",
+  decision: {
+    approveLabel: string; rule?: unknown; need?: string | null;
+    doneLabel?: string | null; options?: readonly unknown[] | null; blocks?: readonly unknown[] | null;
+    letter?: unknown; letterDelivery?: unknown; letterSummary?: unknown;
+  },
+): string {
+  if (decision.letter || decision.letterDelivery || decision.letterSummary) return "";
+  if (surface === "topic") return decision.approveLabel;
+  if (surface === "brief" && decision.rule != null) return "Approve";
+  if (decision.need === "task" && !decision.options?.length) return decision.doneLabel ?? "Done";
+  return decision.blocks?.length ? "" : decision.approveLabel;
+}
+
 export function cardOf(item: Ask & { brief: DecisionBrief<Picture> | null }): CompactCard {
   const { brief } = item;
   if (brief) {
