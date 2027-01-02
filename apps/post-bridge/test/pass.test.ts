@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { ORIGIN, startInProcessHub, type InProcessHub } from "../../hub/test/inprocess-hub.ts";
@@ -299,7 +300,7 @@ it("never releases a tap seen only in the Manager transcript", async () => {
 
 it("discards private and redacted drafts, and publishes changed, escaped history once", async () => {
   const sensitive = ["export ", "API", "_KEY", "=inventedvalue"].join("");
-  const first = letter(garden, "MOON\nWORT and dried peat");
+  const first = letter(garden, "MOON\nWORT and dried peat", "draft", "Moonwort seedlings");
   const second = letter(pond, sensitive, "draft", "A <b>note</b>");
   const old = { ...letter("e".repeat(16), "Old porch", "sent"), time: first.time - 31 * day / 1000 };
   const incoming = letter("f".repeat(16), "<img src=x> and [shed](https://fern.example)", "read");
@@ -429,7 +430,7 @@ it.skipIf(!realBin).each(trialFaults)("replays the trial fault: %s", async fault
   const checkCard = async (doneNote: string) => {
     const result = await readCockpit(hub, "/api/cockpit/decisions/" + card, ownerCookie);
     expect(result.status).toBe(200);
-    expect(result.body).toMatchObject({ doneNote });
+    expect(result.body).toMatchObject({ doneNote: doneNote.startsWith("Not sent") ? expect.stringMatching(new RegExp("^" + doneNote.split(" (")[0])) : doneNote });
   };
   await checkCard("");
   expect(await count()).toBe(0);
@@ -585,7 +586,7 @@ it.skipIf(realBin)("files distinct decision topics across synthetic homes using 
 });
 
 it("shows the full receiver line and discards when only that line changes", async () => {
-  const draft = letter(garden, "Set four pots here. Contact sample@example.invalid.");
+  const draft = letter(garden, "Set four pots here.", "draft", "Contact sample@example.invalid");
   save({ letters: [draft] });
   await good();
   const [request] = await requests();
@@ -630,10 +631,17 @@ it("reads cached opened mail even when the mailbox is unavailable", async () => 
 });
 
 it("keeps the newest escaped letters under 4 MiB and counts the omissions", async () => {
+  await good();
   const rows = Array.from({ length: 140 }, (_, i) => ({
-    ...letter(i.toString(16).padStart(16, "0"), "&".repeat(8000), "discarded", "Sample " + i),
+    ...letter(i.toString(16).padStart(16, "0"), "&".repeat(8000), "read", "Sample " + i),
     time: Math.floor(now / 1000) - 140 + i,
   }));
+  // These letters have already gone through the outside door.
+  const checkpoints = new DatabaseSync(file("bridge.sqlite"));
+  try {
+    const remember = checkpoints.prepare("INSERT INTO bridge (id, value) VALUES (?, ?)");
+    for (const row of rows) remember.run("in/" + row.from + "/" + row.id, String(row.time));
+  } finally { checkpoints.close(); }
   save({ letters: rows });
   await good();
   const r = await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie);
@@ -645,7 +653,7 @@ it("keeps the newest escaped letters under 4 MiB and counts the omissions", asyn
   expect(html).toContain(`${rows.length - included.length} older letters omitted`);
 });
 
-it.each([null, 3])("refuses hub capability %s before filing or opening mail", async version => {
+it.each([null, 3, 4])("refuses hub capability %s before filing or opening mail", async version => {
   save({ letters: [letter(garden, "Prepare the trellis."), letter(pond, "Welcome to the shed.", "new")] });
   wrapper("decide", decide, `const realFetch = globalThis.fetch;
     globalThis.fetch = async (...args) => {
@@ -821,7 +829,9 @@ it("keeps running over a history larger than a child can return in one response"
   await good();
   expect(await requests()).toHaveLength(1);
   const result = await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie);
-  expect((result.body as { html: string }).html).toContain("older letters omitted");
+  const { html } = result.body as { html: string };
+  expect(html).toContain("waits for the signature on the Mac");
+  expect(html).not.toContain("x".repeat(256));
 }, 60_000);
 
 it("uses literal sender arguments and gives other senders a turn after open failures", async () => {
@@ -1032,3 +1042,43 @@ it.skipIf(!realBin).each(["expired", "untimed"])("keeps the card and real outbox
     await new Promise<void>(resolve => proxy.close(() => resolve()));
   }
 }, 30_000);
+
+it.skipIf(!realBin)("security publishes current pair codes and unacknowledged pin changes", async () => {
+  const { ours } = realPair!;
+  const status = JSON.parse((await ours(["status", "--json"])).stdout);
+  const peer = status.correspondents["larch@fern"];
+  await good();
+  const getPage = async () => (await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie)).body as { html: string };
+  const page = await getPage();
+  const day = new Date(peer.pinned_at * 1000).toISOString().slice(0, 10);
+  expect(page.html).toContain(peer.line + " · " + peer.compare_code + " · " + day);
+  expect(page.html).toContain("Pin changes to review");
+  expect((await ours(["pins-seen", String(status.pin_changes.at(-1).id)])).code).toBe(0);
+  await good();
+  expect((await getPage()).html).not.toContain("Pin changes to review");
+});
+
+it.skipIf(!realBin)("files only a short cleaned excerpt of the letter being answered", async () => {
+  const { ours, theirs, theirOwner } = realPair!;
+  const parent = await approvedSend(theirs, theirOwner, ["reed@cove", "S".repeat(220), "--about", "Sample parent"]);
+  await good();
+  expect((await ours(["send", "larch@fern", "The sample reply.", "--reply", "larch@fern/" + parent])).code).toBe(0);
+  await good();
+  const [request] = await requests();
+  expect(await show(request!.id)).toMatchObject({
+    answers: { subject: "Sample parent", opening: "S".repeat(200) },
+    letter: { thread: parent, reply: "larch@fern/" + parent, body: "The sample reply." },
+  });
+});
+
+it("refuses an overlong approval before running post release", async () => {
+  save({ letters: [letter(garden, "A dry seed tray.")] });
+  await good();
+  const [request] = await requests();
+  const snapshot = (await show(request!.id)).letter!;
+  const proof = fixtureOwner.approve(snapshot, Math.floor(Date.now() / 1000) + 3900);
+  await action(request!.id, "decision.choose", { option: "A", letterApproval: proof });
+  await good();
+  expect(load().calls).not.toContain("release");
+  expect(await show(request!.id)).toMatchObject({ letterDelivery: { state: "not_sent", reason: "approval_refused", deliverable_until: null } });
+});

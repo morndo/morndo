@@ -1,5 +1,5 @@
-import type { LetterDelivery } from "@morndo/domain";
 // SQLite adapter for the Access context (ADR-0005). The domain never sees SQL; this maps rows to domain values.
+import { letterQuestion, letterSummary, type LetterDelivery } from "@morndo/domain";
 import Database from "better-sqlite3";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, statSync } from "node:fs";
@@ -216,6 +216,7 @@ export class Store {
   readonly keyringLost: boolean;
   /** Where the keyring is (null: the keys live in memory). */
   readonly keyringPath: string | null;
+  #letterCheckpointPending = true;
   readonly #keyIds = new Set<string>();                  // key ids this store knows are written to the settings row
 
   constructor(dataDir: string, options: { keys?: Keyring } = {}) {
@@ -224,6 +225,7 @@ export class Store {
     const path = join(dataDir, "morndo.db");
     this.db = new Database(path);
     this.db.pragma("journal_mode = WAL");
+    this.db.pragma("secure_delete = ON");
     // NORMAL, said out loud: what the hub has always run with, since better-sqlite3 builds SQLite with
     // SQLITE_DEFAULT_WAL_SYNCHRONOUS=1 (its compile_options; checked 2026-10-08, 13.0.3), which a WAL database takes on
     // its first write. Set here, so another build can't change it unseen. A power loss may take back the last commits,
@@ -1377,6 +1379,34 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
       .run(JSON.stringify(delivery), id, version);
   }
 
+  retireLetterContents(row: BriefRecord, delivery: LetterDelivery) {
+    if (isTaskBrief(row.brief) || !row.brief.letter) return;
+    const brief = { ...letterQuestion(row.brief.topic, row.brief.due), letterSummary: letterSummary(row.brief.letter) };
+    this.transaction(() => {
+      this.db.prepare("UPDATE decision_briefs SET brief = ?, letter_delivery = ? WHERE id = ? AND version = ?")
+        .run(JSON.stringify(brief), JSON.stringify(delivery), row.id, row.version);
+      this.db.prepare(`UPDATE decisions
+        SET body = json_set(json_remove(body, '$.letterApproval'), '$.letterApprovalRetired', json('true'))
+        WHERE escalation_id = ? AND json_type(body, '$.letterApproval') = 'object'`).run(row.id);
+      this.removeDraftPictures(row.id, row.version);
+    });
+    this.#letterCheckpointPending = true;
+    row.brief = brief;
+    row.letterDelivery = delivery;
+  }
+
+  checkpointRetiredLetters() {
+    if (!this.#letterCheckpointPending || this.db.inTransaction) return;
+    const timeout = this.db.pragma("busy_timeout", { simple: true });
+    try {
+      this.db.pragma("busy_timeout = 0");
+      const [result] = this.db.pragma("wal_checkpoint(TRUNCATE)") as { busy: number }[];
+      this.#letterCheckpointPending = result?.busy !== 0;
+    } finally {
+      this.db.pragma(`busy_timeout = ${Number(timeout)}`);
+    }
+  }
+
   setBriefState(id: string, version: number, state: BriefState, resolution: string | null, closedAt: number | null) {
     this.db.prepare("UPDATE decision_briefs SET state = CASE WHEN substr(state, 1, 5) = 'task_' THEN 'task_' || ? ELSE ? END, resolution = ?, closed_at = ? WHERE id = ? AND version = ?").run(state, state, resolution, closedAt, id, version);
   }
@@ -1423,7 +1453,7 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
   firstSignedLetterBrief(topic: string, token: string): BriefRecord | null {
     const row = this.db.prepare(`SELECT * FROM decision_briefs
       WHERE version = 1 AND token_id = ? AND json_extract(brief, '$.topic') = ?
-        AND json_type(brief, '$.letter') = 'object' ORDER BY filed_at LIMIT 1`).get(token, topic) as Row | undefined;
+        AND (json_type(brief, '$.letter') = 'object' OR json_type(brief, '$.letterSummary') = 'object') ORDER BY filed_at LIMIT 1`).get(token, topic) as Row | undefined;
     return row ? briefFrom(row) : null;
   }
   currentBriefs(): BriefRecord[] {

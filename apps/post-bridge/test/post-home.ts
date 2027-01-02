@@ -10,6 +10,13 @@ import { promisify } from "node:util";
 const exec = promisify(execFile);
 const cwd = process.cwd();
 export async function post(program: string, home: string, args: string[], prefix: string[] = [], input?: string) {
+  if (args[0] === "send" && args[2] !== undefined && !args[2].startsWith("--")) {
+    const [command, peer, body, ...flags] = args;
+    const at = flags.indexOf("--about");
+    const subject = at === -1 ? "" : flags.splice(at, 2)[1]!;
+    args = [command!, peer!, "--message-json", ...flags];
+    input = JSON.stringify({ subject, body });
+  }
   try {
     const running = exec(program, [...prefix, ...args], {
       cwd, env: { PATH: process.env.PATH, MORNDO_POST_HOME: home },
@@ -70,7 +77,7 @@ export function verifyApproval(approval: Approval, owner: string) {
   const nonce = Buffer.from(approval.nonce, "base64");
   const now = Math.floor(Date.now() / 1000);
   if (point.length !== 65 || point[0] !== 4 || nonce.length !== 32 ||
-      approval.expires_at <= now || approval.expires_at > now + 86_400) return false;
+      approval.expires_at <= now || approval.expires_at > now + 3600) return false;
   const key = createPublicKey({ format: "jwk", key: {
     kty: "EC", crv: "P-256", x: point.subarray(1, 33).toString("base64url"), y: point.subarray(33).toString("base64url"),
   } });
@@ -81,7 +88,7 @@ export function verifyApproval(approval: Approval, owner: string) {
 export function comparisonCode(own: [string, string], peer: [string, string]) {
   const pairs = own[0] < peer[0] ? [own, peer] : [peer, own];
   const hex = createHash("sha256").update(fields(["morndo-post owner-pair", ...pairs.flat()].map(utf8))).digest("hex");
-  return hex.slice(0, 16).match(/.{4}/g)!.join("-");
+  return hex.slice(0, 32).match(/.{4}/g)!.join("-");
 }
 
 type Program = (args: string[], input?: string) => ReturnType<typeof post>;

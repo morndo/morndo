@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::fail::{Fail, Result};
-use crate::limits::{DAY, MAX_ABOUT, MAX_TEXT};
+use crate::limits::{MAX_ABOUT, MAX_TEXT};
 use crate::{seal, text, wire};
 
 pub const PURPOSE: &str = "letter-send";
@@ -106,6 +106,8 @@ pub fn owner_fingerprint(pinned_key: &str) -> String {
     seal::hex(&Sha256::digest(pinned_key.as_bytes()))
 }
 
+pub const MAX_APPROVAL_SECONDS: u64 = 3600;
+
 pub fn compare_code(own: (&str, &str), peer: (&str, &str)) -> String {
     let mut pair = [own, peer];
     pair.sort_unstable();
@@ -115,8 +117,12 @@ pub fn compare_code(own: (&str, &str), peer: (&str, &str)) -> String {
         field(&mut bytes, line.as_bytes());
         field(&mut bytes, key.as_bytes());
     }
-    let hex = seal::hex(&Sha256::digest(bytes)[..8]);
-    [&hex[..4], &hex[4..8], &hex[8..12], &hex[12..]].join("-")
+    let hex = seal::hex(&Sha256::digest(bytes)[..16]);
+    (0..32)
+        .step_by(4)
+        .map(|i| &hex[i..i + 4])
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 pub fn visible(subject: &str, reply: Option<&str>, body: &str) -> bool {
@@ -196,7 +202,7 @@ impl Proof {
                 "the owner approval expired",
             ));
         }
-        if self.expires_at > now.saturating_add(DAY + skew) {
+        if self.expires_at > now.saturating_add(MAX_APPROVAL_SECONDS) {
             return Err(Refusal::new(
                 "approval_future",
                 "the approval expiry is too far ahead",
@@ -264,4 +270,19 @@ mod tests {
                 .is_ok()
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn security_pair_code_matches_the_swift_vector() {
+    let v: serde_json::Value =
+        serde_json::from_str(include_str!("../tests/pair-code-v1.json")).unwrap();
+    let pair = |i: usize| {
+        (
+            v["pairs"][i]["line"].as_str().unwrap(),
+            v["pairs"][i]["public_key"].as_str().unwrap(),
+        )
+    };
+    assert_eq!(compare_code(pair(0), pair(1)), v["compare_code"]);
+    assert_eq!(compare_code(pair(1), pair(0)), v["compare_code"]);
 }

@@ -4580,6 +4580,16 @@
     "DecisionView": {
       "description": "The evidence, consequences and next steps for a decision.",
       "properties": {
+        "answers": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LetterAnswerContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "approveLabel": {
           "description": "Approve label for this record.",
           "type": "string"
@@ -4744,6 +4754,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/LetterDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "letterSummary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LetterSummary"
             },
             {
               "type": "null"
@@ -9217,6 +9237,22 @@
       ],
       "type": "object"
     },
+    "LetterAnswerContext": {
+      "description": "A short, unsigned excerpt of the letter being answered.",
+      "properties": {
+        "opening": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "subject",
+        "opening"
+      ],
+      "type": "object"
+    },
     "LetterApproval": {
       "additionalProperties": false,
       "description": "The hub binds this proof to the filed letter. Post verifies the signature.",
@@ -9260,6 +9296,19 @@
           ],
           "description": "UTC Unix seconds from the mailbox receipt."
         },
+        "deliverable_until": {
+          "anyOf": [
+            {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "UTC Unix seconds through which a retry is still allowed."
+        },
         "reason": {
           "anyOf": [
             {
@@ -9278,6 +9327,26 @@
         "state",
         "reason",
         "accepted_at"
+      ],
+      "type": "object"
+    },
+    "LetterSummary": {
+      "description": "Details the hub keeps after removing the body and approval.",
+      "properties": {
+        "receiver_line": {
+          "type": "string"
+        },
+        "sender_line": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "subject",
+        "sender_line",
+        "receiver_line"
       ],
       "type": "object"
     },

@@ -307,7 +307,7 @@ fn send_is_always_a_draft_and_release_verifies_the_full_snapshot() {
     let id = draft["id"].as_str().unwrap();
     let mut expected = f.fields(id);
     expected["reply"] = Value::Null;
-    expected["thread"] = json!(format!("larch@fen/{id}"));
+    expected["thread"] = json!(id);
     assert_eq!(f.a.json(&["approval", id]), expected);
     assert_eq!(f.a.run(&["release", id]).code, Some(67));
     assert_ne!(
@@ -344,7 +344,7 @@ fn send_is_always_a_draft_and_release_verifies_the_full_snapshot() {
     for (signer, expiry) in [
         (&f.receiver, NOW + 900),
         (&f.signer, NOW - 1),
-        (&f.signer, NOW + 86_401),
+        (&f.signer, NOW + 3601),
     ] {
         assert!(
             !release(signer.sign(expected.clone(), &nonce(), expiry))
@@ -353,7 +353,7 @@ fn send_is_always_a_draft_and_release_verifies_the_full_snapshot() {
         );
     }
     assert!(
-        release(f.signer.sign(expected, &nonce(), NOW + 86_400))
+        release(f.signer.sign(expected, &nonce(), NOW + 3600))
             .status
             .success()
     );
@@ -407,6 +407,7 @@ fn seed_legacy_letter(f: &Fixture, incoming: bool) {
     let home = if incoming { &f.b } else { &f.a };
     let mut state = home.state();
     state.as_object_mut().unwrap().remove("signed_letters");
+    state.as_object_mut().unwrap().remove("root_threads_by_id");
     state["letters"] = json!([{
         "id": ID, "from": "larch@fen", "to": "reed@cove", "time": NOW,
         "direction": if incoming { "incoming" } else { "outgoing" },
@@ -699,7 +700,7 @@ fn maximum_signed_payload_with_full_reply_fits_and_stays_sealed() {
     assert_eq!(letter["letter"]["text"], text);
     assert_eq!(letter["letter"]["about"], subject);
     assert_eq!(letter["letter"]["reply_to"], reply);
-    assert_eq!(letter["letter"]["thread"], reply);
+    assert_eq!(letter["letter"]["thread"], opened["letter"]["id"]);
 }
 
 #[test]
@@ -792,4 +793,122 @@ fn an_expired_retry_can_recover_an_earlier_acceptance_without_sending() {
     f.a.release(id, &proof).ok();
     assert_eq!(f.a.state()["letters"][0]["accepted_at"], NOW);
     assert_eq!(f.a.state()["outbox"], json!([]));
+}
+
+#[test]
+fn security_pin_notices_survive_inbox_checks_and_acknowledgment_keeps_the_log() {
+    let f = Fixture::new();
+    f.a.run(&["remove", "reed@cove"]).ok();
+    f.a.run(&["add", &f.b.line(), "--owner", &f.receiver.public])
+        .ok();
+    let added = f.a.json(&["status"]);
+    let old = &added["correspondents"]["reed@cove"]["compare_code"];
+    assert_eq!(added["correspondents"]["reed@cove"]["pinned_at"], NOW);
+    assert!(
+        added["pin_changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|change| change["name"] == "reed@cove" && change["new_code"] == *old)
+    );
+    f.a.run(&["remove", "reed@cove"]).ok();
+    let replacement = Signer::new();
+    f.a.run(&["add", &f.b.line(), "--owner", &replacement.public])
+        .ok();
+    let status = f.a.json(&["status"]);
+    let changes = status["pin_changes"].as_array().unwrap();
+    assert!(
+        changes
+            .iter()
+            .any(|change| change["old_code"] == *old && change["new_code"].is_null())
+    );
+    for _ in 0..2 {
+        assert_eq!(f.a.json(&["list"])["pin_changes"], status["pin_changes"]);
+    }
+    f.mail.admin(&["stop"]).ok();
+    let offline = f.a.run(&["list"]);
+    assert_ne!(offline.code, Some(0));
+    assert!(offline.err.contains("pin change"));
+    f.mail.admin(&["start"]).ok();
+    let last = changes.last().unwrap()["id"].to_string();
+    f.a.run(&["pins-seen", &last]).ok();
+    assert_eq!(f.a.json(&["status"])["pin_changes"], json!([]));
+    assert_eq!(f.a.state()["pin_log"], status["pin_changes"]);
+}
+
+#[test]
+fn security_long_approval_is_refused_by_program_and_receiver() {
+    let f = Fixture::new();
+    let draft = f.a.json(&["send", "reed@cove", BODY]);
+    let id = draft["id"].as_str().unwrap();
+    let fields = f.a.json(&["approval", id]);
+    assert_eq!(
+        f.a.release(id, &f.signer.sign(fields, &nonce(), NOW + 3601))
+            .code,
+        Some(67)
+    );
+    let fields = f.fields(ID);
+    let proof = f.signer.sign(fields.clone(), &nonce(), NOW + 3601);
+    f.send_inner(&f.inner(&fields, Some(&proof), 1));
+    f.refused("approval_future");
+}
+
+#[test]
+fn security_root_thread_is_its_id_and_receiver_refuses_a_forged_one() {
+    let f = Fixture::new();
+    let draft = f.a.json(&["send", "reed@cove", BODY]);
+    let id = draft["id"].as_str().unwrap();
+    assert_eq!(f.a.json(&["approval", id])["thread"], id);
+    let mut fields = f.fields(ID);
+    fields["reply"] = Value::Null;
+    fields["thread"] = OTHER_ID.into();
+    let proof = f.signer.sign(fields.clone(), &nonce(), NOW + 100);
+    f.send_inner(&f.inner(&fields, Some(&proof), 1));
+    f.refused("letter_thread");
+}
+
+#[test]
+fn security_a_signed_reply_must_keep_the_known_parent_thread() {
+    let f = Fixture::new();
+    let draft = f.b.json(&["send", "larch@fen", "The parent letter."]);
+    let id = draft["id"].as_str().unwrap();
+    let parent = f.b.json(&["approval", id]);
+    let proof = f.receiver.sign(parent, &nonce(), NOW + 100);
+    f.b.release(id, &proof).ok();
+    let mut reply = f.fields(ID);
+    reply["reply"] = format!("reed@cove/{id}").into();
+    reply["thread"] = OTHER_ID.into();
+    let proof = f.signer.sign(reply.clone(), &nonce(), NOW + 100);
+    f.send_inner(&f.inner(&reply, Some(&proof), 1));
+    let inbox = f.b.json(&["list"]);
+    assert_eq!(inbox["letters"], json!([]));
+    assert_eq!(f.b.json(&["status"])["refused"]["letter_thread"], 1);
+
+    assert_eq!(f.a.json(&["read"])["letter"]["id"], id);
+    let response =
+        f.a.json(&["send", "reed@cove", "The reply.", "--reply", id]);
+    let response_id = response["id"].as_str().unwrap();
+    let snapshot = f.a.json(&["approval", response_id]);
+    assert_eq!(snapshot["thread"], id);
+    let proof = f.signer.sign(snapshot, &nonce(), NOW + 100);
+    f.a.release(response_id, &proof).ok();
+    assert_eq!(f.b.json(&["read"])["letter"]["id"], response_id);
+}
+
+#[test]
+fn security_send_rejects_body_in_process_arguments() {
+    let f = Fixture::new();
+    for args in [
+        vec!["send", "reed@cove", BODY],
+        vec!["send", "reed@cove", "--about", BODY],
+    ] {
+        let result = f.a.run_raw(&args);
+        assert_eq!(result.code, Some(65));
+        assert!(
+            result.err.contains("stdin") && result.err.contains("--file"),
+            "{}",
+            result.all()
+        );
+        assert!(!result.err.contains(BODY));
+    }
 }

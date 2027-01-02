@@ -116,11 +116,21 @@ The code covers both full lines and both owner public keys. The CLI
 refuses an attempt to replace an existing pin. To change a correspondent
 pin, remove the address and add the newly verified line and key, then
 compare the code again. Removing a correspondent discards its pending
-outgoing letters and keeps the replay ledger.
+outgoing letters and keeps the replay ledger. Every pin change records
+the UTC time, name and old and new pair codes in the home. Status and
+inbox checks show unacknowledged changes. The owner’s Letters page shows
+them alongside the current pair code and day of pinning. Once you have
+checked the notices, run `morndo-post pins-seen ID` with the last notice
+number you reviewed. This acknowledges through that ID and leaves the
+history in the home. Pins from before this upgrade have an unknown date.
 
 ## Owner approval protocol
 
-`send` always saves a draft. `approval ID --json` exports the full
+`send` always saves a draft. Pipe the body to
+`morndo-post send NAME@HOUSE` or read it from `--file PATH`. To set a
+subject, supply `{"subject":"Garden","body":"Seed tray ready."}` by
+stdin or by file and add `--message-json`. Letter text cannot be a
+process argument. `approval ID --json` exports the full
 snapshot below. The signer shows this exact snapshot, creates 32 random
 bytes, and chooses an expiry in whole UTC Unix seconds. The signer passes
 the signed approval object to `release ID --json` on stdin.
@@ -133,14 +143,14 @@ the signed approval object to `release ID --json` on stdin.
     "sender_line": "larch@fen#0123456789abcdefghjkmnpqrw",
     "receiver_line": "reed@cove#wvtsrqpnmkjhgfedcba9876540",
     "id": "0123456789abcdef",
-    "thread": "larch@fen/0123456789abcdef",
+    "thread": "0123456789abcdef",
     "subject": "Seed tray · east",
     "reply": null,
     "body": "Fen notes:\n\tKeep the seed tray warm.\n"
   },
   "nonce": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
   "expires_at": 1900000900,
-  "signature": "MEYCIQCRyR7Gj7/K8Be0dNrPjauEP8xv/sznKS9Y05+JDNOoqQIhAJXvsVSEGshR3Ax9JrWn9uLiBGkhEyINi0SPjEEkSHgW"
+  "signature": "MEUCIDkm+QTesX3PdnPci7G6V0033qAKPZBx/Wi3ff+5HIZyAiEArprESffL9vU9wEiWQYpgERIEAeE2SHTzYFZOVeATf+c="
 }
 ```
 
@@ -176,12 +186,15 @@ The human comparison code is separate from the per-letter signature.
 Order the two (line, public key) pairs lexicographically by full line.
 Hash the UTF-8 fields `morndo-post owner-pair`, first line, first public
 key (Base64 text), second line, second public key (Base64 text), each
-with the same length prefix. Display the first eight SHA-256 bytes as
-16 lowercase hex digits in groups of four.
+with the same length prefix. Display the first 16 SHA-256 bytes as
+32 lowercase hex digits in groups of four. The Mac can calculate the
+same result from its line and owner public key and the other house’s
+line and owner public key. [pair-code-v1.json](../crates/post/tests/pair-code-v1.json)
+contains both pairs and the expected code.
 
 `release` compares the signed fields to the saved draft and current
 lines. It verifies with the pinned local owner key. Expiry must be
-strictly after its current second and at most 24 hours ahead. Every
+strictly after its current second and at most one hour ahead. Every
 outbox attempt rechecks expiry. A permanent refusal retires the sealed
 envelope. A timed mailbox receipt reports `sent` before receiver checks.
 An untimed reply leaves the letter waiting for confirmation. A later
@@ -207,7 +220,30 @@ to `open`, `on_its_way`, `sent` or `not_sent`. `reason` and
 acceptance time in whole UTC Unix seconds. A temporary stop or mailbox
 outage carries a reason while the bridge can still try again. The card's
 `doneNote` carries the user-facing words. An unanswered letter stays in
-Done for 30 days after expiry, with the original detail still available.
+Done for 30 days after expiry, with the subject, lines, state and time still available. A temporary
+“Not sent” also shows `deliverable_until` as UTC Unix seconds. It becomes
+`null` after expiry, permanent discard or confirmed mailbox acceptance,
+and is `null` for letters that were never approved.
+
+The hub provides the title, remarks, recommendation and option words
+for letter questions. On a reply it serves unsigned `answers` with the
+prior letter’s subject and the first 200 characters of its opening
+after the privacy filter, or `null` when the parent is unavailable.
+The owner and the filing post bridge credential can read the stored
+decision snapshot. Once the outcome is final and the cutoff has passed
+or delivery has become impossible, the hub removes the body, excerpt
+and proof and returns `letterSummary` with `subject`, `sender_line`
+and `receiver_line`. The hub keeps the receipt and result. The bridge
+can reconcile an earlier acceptance with `morndo-post receipt ID --json`.
+An outgoing letter’s body is also omitted from the Letters page cache.
+
+A pre-upgrade updater copy or a database, WAL, volume or external
+backup taken before cleanup may still hold the original text and
+approval. Cleanup applies to the live hub database. A rollback to a hub
+below database floor 56 requires restoring the saved pre-update copy.
+Local post history, a recipient’s copy and earlier exported copies
+retain their own data. The incoming outside digest still follows its
+own retention.
 Run `node apps/cockpit-standin/src/main.ts --module dev --letters` for
 sample cards covering these states and refusal reasons.
 
@@ -215,8 +251,11 @@ The encrypted Olm payload carries the proof alongside its signed fields.
 The mailbox sees only its existing routing and sealed-envelope fields.
 After opening, the receiver checks its full line, the pinned sender line,
 the sender owner's pinned key, the signature and the nonce. The
-receiver's clock allows **five minutes** of difference at either end.
-The accepted window is `now - 300 <= expires_at <= now + 86_700`.
+receiver allows **five minutes** past the signed expiry for clock
+difference. The upper bound is one hour ahead of its own clock.
+Its accepted window is `now - 300 <= expires_at <= now + 3600`.
+A first letter has its own ID as its thread. A reply uses its parent’s
+thread, and the receiving home checks the match when it knows the parent.
 The receiver records the spent nonce in the same atomic state-file
 replacement as the letter, including when a valid letter must be held
 under the receiver’s daily limit. It retains the number through the last
@@ -243,16 +282,20 @@ The program refuses hidden and control characters before approval and
 after opening. The rule rejects Unicode Default_Ignorable_Code_Point,
 categories Control, Format, Line Separator and Paragraph Separator,
 and U+2800 and U+1D159. Body LF and TAB are allowed. The program leaves
-accepted text exactly as received. Refusal notices contain a reason and
-no letter text. `status --json` includes cumulative counts under
+accepted text exactly as received. The generated
+[refused-characters.json](../crates/post/tests/refused-characters.json)
+gives the inclusive ranges for subjects and reply references. A body
+uses those same ranges with the LF and TAB exceptions. Refusal notices
+give the reason without showing the letter text. `status --json` includes cumulative counts under
 `refused`, keyed by reason.
 
 An agent who can access the sender's home can read or change drafts,
 read existing mail, use its transport keys, submit sealed bytes and use
 the mailbox's quota. The agent can delay or prevent delivery or use an
-already signed approval once while it is valid. The receiver's verifier,
-pins, clock and state must be protected from the agent. The Mac owner
-key must stay under separate control.
+already signed approval once while it is valid. Run the receiving home
+under an OS user its agents cannot become. Otherwise an agent could
+change the verifier, substitute owner pins, move the clock or remove
+spent nonces, and thereby change which letters the home accepts. The Mac owner key must stay under separate control.
 
 ## Stop
 

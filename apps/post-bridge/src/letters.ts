@@ -173,10 +173,29 @@ export function brief(l: Pick<OpenLetter, "id" | "from" | "to" | "line" | "reply
   };
 }
 
-export function lettersPage(visibility: ReturnType<typeof guard>) {
+export type PinStatus = {
+  correspondents?: Record<string, { line: string; compare_code: string | null; pinned_at?: number | null }>;
+  pin_changes?: { id: number; time: number; name: string; old_code: string | null; new_code: string | null }[];
+};
+const validPairCode = (code: unknown): code is string =>
+  typeof code === "string" && /^(?:[a-f0-9]{4}-){7}[a-f0-9]{4}$/.test(code);
+
+export function lettersPage(visibility: ReturnType<typeof guard>, pins: PinStatus) {
   const entities: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;" };
   const escape = (value: string) => visibility.visible(value).replace(/[&<>]/g, c => entities[c]!);
-  const head = "<!doctype html><meta charset=utf-8><title>Letters</title><h1>Letters</h1>";
+  const day = (time: unknown) => typeof time === "number" && Number.isSafeInteger(time) && time > 0 && time <= 8.64e12
+    ? new Date(time * 1000).toISOString().slice(0, 10) : "pinning date unavailable";
+  const codeText = (code: unknown) => validPairCode(code) ? code : "none";
+  const correspondents = Object.values(pins.correspondents ?? {}).flatMap(peer => letterLine(peer?.line)
+    ? [`<li>${visibility.visibleLine(peer.line)} · ${codeText(peer.compare_code)} · ${day(peer.pinned_at)}</li>`] : []);
+  const pending = Array.isArray(pins.pin_changes) ? pins.pin_changes : [];
+  const changes = pending.slice(0, 128).flatMap(change =>
+    address(change?.name) && Number.isSafeInteger(change.id)
+      ? [`<li>${day(change.time)} · ${visibility.visibleLine(change.name)} · ${codeText(change.old_code)} → ${codeText(change.new_code)} · notice ${change.id}</li>`] : []);
+  const head = "<!doctype html><meta charset=utf-8><title>Letters</title><h1>Letters</h1>"
+    + (correspondents.length ? "<h2>Correspondents</h2><ul>" + correspondents.join("") + "</ul>" : "")
+    + (changes.length ? "<h2>Pin changes to review</h2><ul>" + changes.join("") + "</ul>" : "")
+    + (pending.length > 128 ? "<p>Use morndo-post status to see every pin change.</p>" : "");
   const rows: { html: string; bytes: number }[] = [];
   const cutoff = Date.now() - 30 * DAY;
   let bytes = Buffer.byteLength(head);
@@ -189,7 +208,8 @@ export function lettersPage(visibility: ReturnType<typeof guard>) {
         : delivery && delivery.state !== "open" ? letterNote(delivery)
         : l.state === "draft" ? "waits for the signature on the Mac"
           : external ? (l.state === "held" ? "held without release" : "sent without release") : l.state;
-      const words = l.text === null ? `[Unopened letter, ${l.bytes} bytes]` : escape(l.text);
+      const words = l.direction === "outgoing" ? "" :
+        l.text === null ? `[Unopened letter, ${l.bytes} bytes]` : escape(l.text);
       const subject = l.about === null ? "" : `Subject: ${escape(l.about)}\n`;
       const correspondent = letterLine(l.line) ? visibility.visibleLine(l.line) : null;
       const from = l.direction === "incoming" && correspondent ? correspondent : escape(l.from);

@@ -129,7 +129,12 @@ function decisionView(open: readonly EscalationView[], index: number, ask: Escal
   return {
     ...card, ...detail, ...(index >= 0 ? laterOffers(ask, now, zone) : {}), shortTitle: card.title, state: decisionState(ask),
     canDecide: card.canDecide && awaitsOwner(ask), doneNote: answerNote(ask),
-    ...(brief?.letter ? { letter: brief.letter, letterDelivery: ask.letterDelivery } : {}),
+    ...(ask.letterDelivery ? {
+      letterDelivery: ask.letterDelivery,
+      answers: brief?.answers ?? null,
+      ...(brief?.letter ? { letter: brief.letter } : {}),
+      ...(brief?.letterSummary ? { letterSummary: brief.letterSummary } : {}),
+    } : {}),
     position: { index: index + 1, of: open.length, open: open.length },
     ...body, contextKind: ask.brief ? "markdown" : ask.contextKind,
     blocks: ask.brief ? readableBlocks(ask.brief) : [], cardContext: ask.summary ?? ask.context ?? "",

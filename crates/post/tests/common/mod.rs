@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub mod approval;
 
@@ -150,8 +150,29 @@ impl Home {
             .env_remove("POST_CRASH_AT");
         c
     }
-    pub fn run(&self, args: &[&str]) -> Ran {
+    pub fn run_raw(&self, args: &[&str]) -> Ran {
         Ran::from(self.cmd(args).stdin(Stdio::null()).output().unwrap())
+    }
+    pub fn run(&self, args: &[&str]) -> Ran {
+        if args.first() == Some(&"send") && args.get(2).is_some_and(|arg| !arg.starts_with("--")) {
+            let mut command = vec![args[0], args[1], "--message-json"];
+            let mut subject = "";
+            let mut rest = args[3..].iter();
+            while let Some(&arg) = rest.next() {
+                if arg == "--about" {
+                    subject = rest.next().copied().unwrap();
+                } else {
+                    command.push(arg);
+                }
+            }
+            return Ran::from(approval::pipe(
+                self.cmd(&command),
+                json!({ "subject": subject, "body": args[2] })
+                    .to_string()
+                    .as_bytes(),
+            ));
+        }
+        self.run_raw(args)
     }
     pub fn crash(&self, point: &str, args: &[&str]) -> Ran {
         Ran::from(
@@ -207,7 +228,7 @@ impl Home {
                     .as_secs()
             })
             .max(self.state()["now"].as_u64().unwrap());
-        self.1.sign(letter, &approval::nonce(), now + 86_390)
+        self.1.sign(letter, &approval::nonce(), now + 3300)
     }
     pub fn release(&self, id: &str, proof: &Value) -> Ran {
         Ran::from(approval::pipe(

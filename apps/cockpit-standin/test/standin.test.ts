@@ -85,7 +85,20 @@ describe("cockpit stand-in", () => {
       })) {
         const card = await get(url, "/decisions/sample-letter-" + suffix);
         expect(card.status).toBe(200);
-        expect(card.body).toMatchObject({ doneNote, letter: { subject: "Seed trays", reply: null } });
+        const waiting = suffix === "stopped" || suffix === "mailbox-unreachable";
+        if (waiting) {
+          expect(card.body).toMatchObject({ letterDelivery: { deliverable_until: expect.any(Number) } });
+          const cutoff = (card.body.letterDelivery as { deliverable_until: number }).deliverable_until;
+          expect(card.body.doneNote).toBe(doneNote + " · Can still be delivered until " + new Date(cutoff * 1000).toISOString());
+        } else {
+          expect(card.body.doneNote).toBe(doneNote);
+        }
+        if (waiting || suffix === "open" || suffix === "on-its-way") {
+          expect(card.body).toMatchObject({ letter: { subject: "Seed trays", reply: null } });
+        } else {
+          expect(card.body).toMatchObject({ letterSummary: { subject: "Seed trays" }, letterDelivery: { deliverable_until: null } });
+          expect(card.body).not.toHaveProperty("letter");
+        }
         if (suffix === "sent") expect(card.body).toMatchObject({ letterDelivery: { accepted_at: expect.any(Number) } });
       }
       const decisionId = "sample-letter-open";

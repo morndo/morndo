@@ -54,12 +54,12 @@ function normalized(value: unknown, names: Variables): unknown {
     return mapped;
   }
   if (value !== null && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => {
+    return Object.fromEntries(Object.entries(value).filter(([key]) => !["pin_changes", "pinned_at"].includes(key)).map(([key, item]) => {
       if (key === "next" && item !== null) {
         assert.match(item, /^\d+\/[^/]+\/[a-f0-9]{16}$/);
         return [key, "$cursor"];
       }
-      if (key === "time" || (["unanswered_since", "accepted_at"].includes(key) && item !== null)) {
+      if (key === "time" || (["unanswered_since", "accepted_at", "pinned_at"].includes(key) && item !== null)) {
         assert(Number.isInteger(item) && item > 0);
         return [key, "$time"];
       }
@@ -101,7 +101,7 @@ async function sample(run: Program, names: Variables) {
     if (args[0] === "approval") {
       assert.deepEqual(value, {
         purpose: "letter-send", version: 1, sender_line: names.$ownLine, receiver_line: names.$line,
-        id: names.$draft, thread: names.$reply, subject, reply: names.$reply, body: outgoing,
+        id: names.$draft, thread: names.$incoming, subject, reply: names.$reply, body: outgoing,
       });
       proof = ourOwner.approve(value);
     }
@@ -145,12 +145,12 @@ async function sample(run: Program, names: Variables) {
 const dir = mkdtempSync(join(tmpdir(), "fern-fake-post-"));
 try {
   const names = { $incoming: "a".repeat(16), $draft: "b".repeat(16), $discard: "c".repeat(16),
-    $reply: receiver + "/" + "a".repeat(16), $line: fakeLine, $ownLine: fakeOwnLine, $discardThread: local + "/" + "c".repeat(16) };
+    $reply: receiver + "/" + "a".repeat(16), $line: fakeLine, $ownLine: fakeOwnLine, $discardThread: "c".repeat(16) };
   const time = Math.floor(Date.now() / 1000);
   const common = { time, interrupted: false, line: fakeLine };
   writeFileSync(join(dir, "post.json"), JSON.stringify({ ourLine: fakeOwnLine, theirLine: fakeLine, ourKey: ourOwner.key, theirKey: theirOwner.key, letters: [
-    { ...common, id: names.$incoming, thread: names.$reply, from: receiver, to: local, about: "", reply_to: null, text: incoming, direction: "incoming", state: "new", digest: null },
-    { ...common, id: names.$draft, thread: names.$reply, from: local, to: receiver, about: subject, reply_to: names.$reply, text: outgoing, direction: "outgoing", state: "draft", digest: digestOf(fakeLine, outgoing, names.$reply, subject) },
+    { ...common, id: names.$incoming, thread: names.$incoming, from: receiver, to: local, about: "", reply_to: null, text: incoming, direction: "incoming", state: "new", digest: null },
+    { ...common, id: names.$draft, thread: names.$incoming, from: local, to: receiver, about: subject, reply_to: names.$reply, text: outgoing, direction: "outgoing", state: "draft", digest: digestOf(fakeLine, outgoing, names.$reply, subject) },
     { ...common, id: names.$discard, thread: names.$discardThread, from: local, to: receiver, about: "", reply_to: null, text: "Save this for later.", direction: "outgoing", state: "draft", digest: digestOf(fakeLine, "Save this for later.", null, "") },
   ] }));
   const baseline = await sample((args, input) => post(process.execPath, dir, args, [fake], input), names);
@@ -171,7 +171,7 @@ try {
       const draftId = await id(ours(["send", receiver, outgoing, "--about", subject, "--reply", reply, "--json"]));
       const discardId = await id(ours(["send", receiver, "Save this for later.", "--json"]));
       return sample(ours, { $incoming: received, $draft: draftId, $discard: discardId, $reply: reply,
-        $line: theirLine, $ownLine: ourLine, $discardThread: local + "/" + discardId });
+        $line: theirLine, $ownLine: ourLine, $discardThread: discardId });
     }, ourOwner, theirOwner);
     assert.deepEqual(actual, baseline);
   }

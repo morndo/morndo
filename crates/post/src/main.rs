@@ -57,12 +57,18 @@ enum Command {
         #[arg(long)]
         mailbox: String,
     },
-    /// Save a letter as a draft. Omit text to use stdin.
+    /// Save a letter as a draft from stdin or a file.
     Send {
         to: String,
+        #[arg(hide = true)]
         text: Option<String>,
-        #[arg(long, default_value = "")]
-        about: String,
+        #[arg(long, hide = true)]
+        about: Option<String>,
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Read a JSON object with subject and body instead of a plain body.
+        #[arg(long)]
+        message_json: bool,
         #[arg(long)]
         reply: Option<String>,
         #[arg(long)]
@@ -123,6 +129,12 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Recover a prior mailbox acceptance without sending.
+    Receipt {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Discard a draft or cancel a queued letter.
     Discard { id: String },
     /// Stop letter activity at this home.
@@ -134,6 +146,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Mark pin notices through this record number as seen.
+    PinsSeen { id: u64 },
     /// Keep a mailbox.
     Mailbox {
         #[command(subcommand)]
@@ -184,9 +198,18 @@ fn run(command: Command) -> Result<()> {
             to,
             text,
             about,
+            file,
+            message_json,
             reply,
             json,
-        } => client::send(&to, text, &about, reply, json),
+        } => client::send(
+            &to,
+            text.is_some() || about.is_some(),
+            file.as_deref(),
+            message_json,
+            reply,
+            json,
+        ),
         Command::List { json, no_retry } => client::list(json, no_retry),
         Command::Read { id, json, no_retry } => client::read(id.as_deref(), json, no_retry),
         Command::Wait { seconds, json } => client::wait(seconds, json),
@@ -199,6 +222,8 @@ fn run(command: Command) -> Result<()> {
         Command::Drafts { json } => client::drafts(json),
         Command::Approval { id, json } => client::approval(&id, json),
         Command::Release { id, json } => client::release(&id, json),
+        Command::PinsSeen { id } => client::pins_seen(id),
+        Command::Receipt { id, json } => client::delivery_receipt(&id, json),
         Command::Discard { id } => client::discard(&id),
         Command::Stop => client::stop(true),
         Command::Start => client::stop(false),

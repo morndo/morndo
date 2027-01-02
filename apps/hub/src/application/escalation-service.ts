@@ -1,4 +1,4 @@
-import { OWNER_ID, isLetterApproval, LETTER_TOPIC, sameLetter, SIGN_LETTER, type LetterDelivery } from "@morndo/domain";
+import { OWNER_ID, letterQuestion, isLetterApproval, LETTER_TOPIC, sameLetter, SIGN_LETTER, type LetterDelivery } from "@morndo/domain";
 // Application service for the Escalation context (ADR-0006 addendum "Decisions"): gathers what waits for the principal
 // from its sources, keeps the Escalations aggregate current, and delivers his Decision to the asker.
 // Sources, each through its adapter: the manager's needs-you list (ledger), the manager's button messages and the taps
@@ -340,14 +340,17 @@ export class EscalationService {
   #forViewer(item: EscalationView, viewer: EndpointId): EscalationView {
     // This wire is shared by the phone and web. Their decision brief schema
     // stays the same, and a task's instructions already ride in details.
-    const wire = item.brief && isTaskBrief(item.brief) ? { ...item, brief: null } : item;
+    const privateLetter = item.letterDelivery && (this.#store.endpoint(viewer)?.personId ?? OWNER_ID) !== OWNER_ID;
+    const wire = privateLetter || item.brief && isTaskBrief(item.brief) ? { ...item, brief: null } : item;
     if (!item.decision) return wire;
-    const { briefVersion: _version, letterApproval: _approval, ...decision } = item.decision;
+    const { briefVersion: _version, letterApproval: _approval, letterApprovalRetired: _retired, ...decision } = item.decision;
     return { ...wire, decision: { ...decision, via: viaFor(item.decision, viewer) } };
   }
   // The board as one endpoint sees it.
   seenBy(viewer: EndpointId, b: Board = this.board()): Board {
-    return { ...b, items: b.items.map(i => this.#forViewer(i, viewer)) };
+    return { ...b, items: b.items
+      .filter(i => !i.letterDelivery || (this.#store.endpoint(viewer)?.personId ?? OWNER_ID) === OWNER_ID)
+      .map(i => this.#forViewer(i, viewer)) };
   }
   #view(id: string, viewer: EndpointId): EscalationView | null {
     const e = this.#x.get(id);
@@ -842,7 +845,8 @@ export class EscalationService {
   }
 
   #askFromBrief(b: BriefSighting): Ask {
-    const ask = askFromBrief(b.id, b.brief, b.asker, b.version, b.at);
+    const brief = b.letterDelivery ? letterQuestion(b.brief.topic, b.brief.due) : b.brief;
+    const ask = askFromBrief(b.id, brief, b.asker, b.version, b.at);
     return b.ref === null ? ask : { ...ask, messageId: `brief-v${b.version}`, tracking: "ledger" };
   }
 
@@ -1150,10 +1154,15 @@ export class EscalationService {
       this.#store.transaction(() => {
         this.#store.saveDecision(id, { ...ask.decision!, ...(proof ? { letterApproval: proof } : {}) });
         this.#store.record([{ ...accepted.value, ...wordsKept(choice) }]);
-        this.#store.setLetterDelivery(id, row.version, {
-          state: sends ? "on_its_way" : "not_sent", reason: sends ? null : "declined", accepted_at: null,
-        });
-        if (!sends) this.#store.setBriefState(id, row.version, "settled", null, now);
+        if (sends) {
+          this.#store.setLetterDelivery(id, row.version, {
+            state: "on_its_way", reason: null, accepted_at: null,
+            deliverable_until: proof && proof.expires_at * 1000 > now ? proof.expires_at : null,
+          });
+        } else {
+          this.#store.retireLetterContents(row, { state: "not_sent", reason: "declined", accepted_at: null, deliverable_until: null });
+          this.#store.setBriefState(id, row.version, "settled", null, now);
+        }
       });
     } catch (error) {
       Object.assign(ask, before);
