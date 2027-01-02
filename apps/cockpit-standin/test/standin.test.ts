@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { WebSocket as NodeSocket } from "ws";
 import { validate, type DecisionView } from "@morndo/cockpit-api";
+import { start } from "../src/main.ts";
 import { World } from "../src/world.ts";
 
 const BASE = "/api/cockpit";
@@ -121,6 +122,28 @@ describe("cockpit stand-in", () => {
       expect((await act(url, { type: "decision.choose", decisionId, option: "B" })).status).toBe(200);
       expect((await get(url, "/decisions/" + decisionId)).body).toMatchObject({ doneNote: "Not sent: owner chose not to send" });
     } finally { await stop(); }
+  });
+
+  it("retires the sample delivery windows when a letter can no longer arrive", async () => {
+    let now = Date.parse("2026-11-16T08:45:00+01:00");
+    const server = await start("dev", 0, () => new Date(now).toISOString(), undefined, { seedLetters: true });
+    const url = "http://127.0.0.1:" + server.port;
+    try {
+      const stopped = "/decisions/sample-letter-stopped";
+      const changed = "/decisions/sample-letter-still-deliverable";
+      const opened = await get(url, stopped);
+      const cutoff = (opened.body.letterDelivery as { deliverable_until: number }).deliverable_until;
+      now = (cutoff + 1) * 1000;
+      const expired = await get(url, stopped);
+      expect(expired.body).toMatchObject({
+        letterSummary: { subject: "Seed trays" }, answers: null,
+        letterDelivery: { state: "not_sent", reason: "signature_expired", deliverable_until: null },
+      });
+      expect(expired.body).not.toHaveProperty("letter");
+      expect((await get(url, changed)).body).toMatchObject({
+        letterDelivery: { state: "not_sent", reason: "draft_changed", deliverable_until: null },
+      });
+    } finally { await server.close(); }
   });
 
   it("serves the go-to-market mock and keeps one decision consistent", async () => {
