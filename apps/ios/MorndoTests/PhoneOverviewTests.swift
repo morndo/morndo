@@ -58,6 +58,7 @@ import Testing
         let store = try #require(UserDefaults(suiteName: suite))
         defer { store.removePersistentDomain(forName: suite) }
         let folds = PhoneFolds(office: "hill", store: store)
+        #expect(folds.open("Projects", quiet: true))
         for key in ["Projects", "Usage", "When your agents work", "Shipped since yesterday"] {
             #expect(!folds.open(key, quiet: false))
             folds.save(key, open: true)
@@ -65,7 +66,7 @@ import Testing
             #expect(!PhoneFolds(office: "lake", store: store).open(key, quiet: false))
             folds.save(key, open: false)
         }
-        #expect(folds.open("Projects", quiet: true))
+        #expect(!folds.open("Projects", quiet: true))
         #expect(!folds.open("Projects", quiet: false))
     }
 
@@ -114,19 +115,48 @@ import Testing
         await office.sceneChanged(.background)
         await office.sceneChanged(.active)
         #expect(await hub.reads == 3)
-        let data = Data(#"{"type":"overview.changed","seq":4,"at":"2026-12-30T00:00:00Z"}"#.utf8)
-        let frame = try JSONDecoder().decode(Cockpit.FeedFrame.self, from: data)
-        guard case .event(let event) = frame, case .overviewChanged = event.body else {
-            Issue.record("Expected an overview change")
-            return
-        }
-        hub.send(.frame(frame))
-        let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(3)
-        while await hub.reads < 4, clock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await hub.serve(Data(#"{"sheet":null}"#.utf8))
+        try await office.deliver("overview.changed")
         #expect(await hub.reads == 4)
+    }
+
+    @Test func onlySheetEventsReloadTheSheet() async throws {
+        let hub = SheetHub()
+        let office = PhoneWorkspace(hub: hub)
+        defer { office.retire() }
+        await hub.serve(Data(sample.utf8))
+        await office.sceneChanged(.active)
+        try await office.deliver("usage.changed")
+        try await office.deliver("brief.changed")
+        #expect(await hub.reads == 1)
+        #expect(await hub.briefs == 2)
+        try await office.deliver("overview.changed")
+        #expect(await hub.reads == 2)
+        #expect(await hub.briefs == 2)
+    }
+
+    @Test func oldHubWaitsForReentryOrPull() async throws {
+        let hub = SheetHub()
+        let office = PhoneWorkspace(hub: hub)
+        defer { office.retire() }
+        await office.sceneChanged(.active)
+        try await office.deliver("overview.changed")
+        try await office.deliver("brief.changed")
+        #expect(await hub.reads == 1)
+        await office.refresh()
+        #expect(await hub.reads == 2)
+        await office.sceneChanged(.background)
+        await office.sceneChanged(.active)
+        #expect(await hub.reads == 3)
+    }
+
+    @Test func answeredDetailWinsOverOpenBrief() async throws {
+        let hub = SheetHub()
+        let office = PhoneWorkspace(hub: hub)
+        defer { office.retire() }
+        await office.sceneChanged(.active)
+        #expect(office.brief.detail(for: "sample")?.state == .answered)
+        #expect(PhoneQueue(office.decisionRows, now: .now).quiet)
     }
 
     @Test func transportFailureThenSuccessThenOfflineAndWithdrawal() async throws {
@@ -188,6 +218,9 @@ import Testing
             return .init(failsOverTo: nil, lanes: 1, meters: meters, name: name, note: nil, state: .ok)
         }
         let rows = [account("Wren", nil), account("Owl", 0), account("Finch", 0.9)]
+        for name in ["Cursor · main (pc)", "Cursor · grok"] {
+            #expect(PhoneUsage.name(account(name, nil)) == name)
+        }
         #expect(PhoneUsage.ordered(rows).map(\.name) == ["Finch", "Owl", "Wren"])
         #expect(PhoneUsage.reading(rows[0]) == "No reading yet")
     }
@@ -204,12 +237,28 @@ import Testing
     }
 }
 
+@MainActor private extension PhoneWorkspace {
+    func deliver(_ tag: String) async throws {
+        let data = Data(#"{"type":"\#(tag)","seq":4,"at":"2026-12-30T00:00:00Z"}"#.utf8)
+        let frame = try JSONDecoder().decode(Cockpit.FeedFrame.self, from: data)
+        let next: HubConnection = connection == .offline ? .reconnecting : .offline
+        (hub as? SheetHub)?.send(.frame(frame))
+        (hub as? SheetHub)?.send(.state(next))
+        let deadline = ContinuousClock.now + .seconds(4)
+        while connection != next, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(connection == next)
+    }
+}
+
 private actor SheetHub: PhoneSheetSource {
     nonisolated let actionKeys = ActionKeys()
     nonisolated func clearToken() {}
     nonisolated func close() {}
     nonisolated var clockOffset: TimeInterval? { nil }
     private(set) var reads = 0
+    private(set) var briefs = 0
     private var response: Data?
     func serve(_ data: Data?) { response = data }
     nonisolated let signal = Mutex<(@Sendable (FeedSignal) -> Void)?>(nil)
@@ -219,6 +268,15 @@ private actor SheetHub: PhoneSheetSource {
     }
 
     func get(_ path: String) async throws -> Data {
+        if path == "/brief" {
+            briefs += 1
+            return PhoneHubFixtures.brief()
+        }
+        if path == "/decisions/sample" {
+            let fixture = TestHub()
+            await fixture.resolveAnswer(true)
+            return try await fixture.get(path)
+        }
         guard path == "/overview" else { throw HubFailure.unreachable("fixture") }
         reads += 1
         if let response { return response }

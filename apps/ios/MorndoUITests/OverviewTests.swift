@@ -37,8 +37,19 @@ import XCTest
         XCTAssertTrue(image.waitForExistence(timeout: 5))
         XCTAssertFalse(alt.isEmpty)
         XCTAssertEqual(image.label, alt)
+        let original = image.frame.width
         image.doubleTap()
+        let enlarged = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            MainActor.assumeIsolated { image.frame.width > original * 1.5 }
+        }, object: image)
+        XCTAssertEqual(XCTWaiter.wait(for: [enlarged], timeout: 5), .completed)
+        app.swipeDown()
+        XCTAssertTrue(close.exists)
         image.pinch(withScale: 0.5, velocity: -1)
+        let fitted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            MainActor.assumeIsolated { abs(image.frame.width - original) < 3 }
+        }, object: image)
+        XCTAssertEqual(XCTWaiter.wait(for: [fitted], timeout: 5), .completed)
         close.tap()
         XCTAssertTrue(picture.waitForExistence(timeout: 5))
         picture.tap()
