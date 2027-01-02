@@ -135,12 +135,15 @@ final class BriefModel {
 
     func approve(_ id: Cockpit.DecisionId, detail: Cockpit.DecisionView? = nil) async {
         #if os(macOS)
-        guard let (fresh, letter) = try? await LetterReview.read(hub: hub, id: id), letter == nil, fresh.letterSummary == nil else { return }
-        let current: Cockpit.DecisionView? = fresh
+        let row = view?.decisions.first { $0.id == id }
+        guard row?.approveLabel != "", detail?.letter == nil, detail?.letterSummary == nil,
+              detail?.letterDelivery == nil else { return }
+        let word = detail.flatMap(DecisionModel.completionWord)
+            ?? (row?.need == .task ? row?.doneLabel : nil)
         #else
-        let current = detail ?? details[id]
+        let word = (detail ?? details[id]).flatMap(DecisionModel.completionWord)
         #endif
-        if let detail = current, let word = DecisionModel.completionWord(for: detail) {
+        if let word {
             await run(.decisionChange(.init(decisionId: id, text: word)), at: .decision(id))
         } else {
             await run(.decisionApprove(.init(decisionId: id)), at: .decision(id))
