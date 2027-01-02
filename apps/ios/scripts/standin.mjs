@@ -1,3 +1,4 @@
+import { sampleOverview } from "../../cockpit-standin/src/sample.ts";
 import { cardOf } from "@morndo/domain";
 import { start } from "../../cockpit-standin/src/main.ts";
 import { artwork } from "../../cockpit-standin/src/artwork.ts";
@@ -380,11 +381,13 @@ const modeIndex = process.argv.indexOf("--overview");
 const mode = modeIndex < 0 ? undefined : process.argv[modeIndex + 1];
 
 function overview() {
-  if (mode === "none") return null;
-  // The interactive office and the design edition have separate fixture clocks.
-  const time = mode === "old" ? "2026-10-12T08:30:00Z" : new Date(Date.now() - 3600000).toISOString();
-  const day = time.slice(0, 10);
-  const names = ["Kite Works", "Copper Meadow", "Willow Press"];
+  if (mode === "none") return { sheet: null };
+  const time = new Date(Date.now() - (mode === "old" ? 27 : 1) * 3600000).toISOString();
+  const result = sampleOverview(time);
+  const sheet = result.sheet;
+  if (!mode) return result;
+  const first = sheet.projects[0];
+  const names = [first.name, "Copper Meadow", "Willow Press"];
   const longest = {
     40: "Waiting for a fresh roll of flying\u00a0paper",
     80: "Willow Press and the paper workshop for the first flight on the western\u00a0hillside",
@@ -393,44 +396,48 @@ function overview() {
       + "The last roll has paper left for two more test\u00a0flights.",
   };
   const fill = (text, size) => mode === "long" ? longest[size] : text.trim();
-  const projects = Array.from({ length: mode === "twenty" ? 20 : 3 }, (_, i) => ({
-    id: i === 0 ? "kite" : `studio-${i}`, name: fill(names[i] ?? `Paper mill ${i + 1}`, 80),
-    topicId: null, at: time, health: { state: i ? "ok" : "warn", word: fill(i ? "On time" : "Waiting", 40) },
-    line: fill("The first paper wings are ready for a flight. ", 240),
-    next: { day, word: fill("First flight", 40) }, counts: { live: 2, dated: 1, undated: 2 },
-    strip: [{ state: "live", share: 0.4 }, { state: "dated", share: 0.2 }, { state: "stuck", share: 0.1 }],
-    steps: ["Cut", "Fold", "Test"],
-    parts: ["Wing", "Tail", "Spool"].map((name, step) => ({
-      name: fill(name, 80), line: fill("Cut from one piece of paper. ", 240), step,
-      day: step ? day : null, word: fill(step ? "In the workshop" : "Waiting for paper", 40),
-      state: step ? "live" : "stuck",
-    })),
-    holds: [{ who: "Print shop", what: "The next roll of paper arrives tomorrow." }],
-    done: [{ what: "First pattern", line: "Both wings fit on the page.", at: time }],
-    numbers: [{ label: "Paper", value: "16 sheets", sub: "Left on the roll" }],
+  sheet.projects = Array.from({ length: mode === "twenty" ? 20 : 3 }, (_, i) => ({
+    ...first, id: i ? `studio-${i}` : first.id, name: fill(names[i] ?? `Paper mill ${i + 1}`, 80),
+    health: i ? { state: "ok", word: "On time" } : first.health,
+    line: fill(i ? "The first paper wings are ready for a flight." : first.line, 240),
+    next: { ...first.next, word: fill(first.next.word, 80) },
   }));
-  return {
-    at: time, lede: mode === "quiet" ? "Nothing needs you right now." : "The first flight is close.",
-    projects, burns: mode === "burn" ? [{ project: "kite", title: "The paper has torn.",
-      detail: "The print shop needs a new roll.", at: time }] : [],
-    shippedSince: time, shipped: [{ project: "kite", text: "The pattern is in the shop.", at: time }],
-    work: { zone: "UTC", providers: ["Wren", "Owl"].map((name, index) => ({ name,
-      days: Array.from({ length: 7 }, (_, offset) => ({
-        date: new Date(Date.parse(time) - (7 - offset) * 86400000).toISOString().slice(0, 10),
-        hours: Array.from({ length: 24 }, (_, hour) => hour === 4 ? null : hour < 8 ? 0 : (hour * (offset + index)) % 61),
-      })),
-    })) },
-  };
+  if (mode === "quiet") sheet.lede = "Nothing needs you right now.";
+  if (mode !== "burn") sheet.burns = [];
+  sheet.shippedSince = new Date(Date.parse(time) - 86400000).toISOString();
+  sheet.work.providers = ["Wren", "Owl"].map((provider, index) => ({ provider,
+    days: Array.from({ length: 7 }, (_, offset) => ({
+      date: new Date(Date.parse(time) - (7 - offset) * 86400000).toISOString().slice(0, 10),
+      hours: Array.from({ length: 24 }, (_, hour) => hour === 4 ? null : hour < 8 ? 0 : (hour * (offset + index)) % 101),
+    })),
+  }));
+  return result;
 }
 
 if (!plain && !process.argv.includes("--closed") && mode !== "404") {
-  fixture.overview = overview;
+  const page = overview();
+  fixture.overview = () => page;
+  if (mode === "usage") {
+    fixture.projectUsage = view => ({
+      ...view, missing: [], keys: [],
+      subscriptions: ["Wren", "Owl", "Finch", "Heron", "Robin", "Lark", "Swan", "Tern"].map((name, i) => ({
+        name, lanes: 1, state: "ok", failsOverTo: null, note: null,
+        meters: i === 1 ? [] : [{ what: "Week", used: [0.6, 0, 0.94, 0.15, 0.8, 0.91, 0.3, 0.7][i],
+          resetsAt: null, spend: null, cap: null, count: null, note: null }],
+      })),
+    });
+  }
   if (mode) {
     fixture.projectBrief = view => {
       const brief = projectBrief(view);
       return mode === "quiet" ? { ...brief, decisions: [], openCount: 0, minutes: 0 } : brief;
     };
-    fixture.seedDecision = seedDecision;
+    fixture.seedDecision = view => {
+      const row = seedDecision(view);
+      if (mode !== "picture" || view.id !== "d1") return row;
+      return { ...row, blocks: [{ kind: "picture", id: "folding-guide", width: 900, height: 2394,
+        alt: "Three steps for folding a kite", caption: "The folding guide" }] };
+    };
   }
 }
 const clock = design ? () => "2026-12-30T09:41:00+01:00" : plain ? () => at : undefined;

@@ -5473,6 +5473,19 @@
           "type": "object"
         },
         {
+          "description": "Re-read the overview after the Manager saves a sheet.",
+          "properties": {
+            "type": {
+              "const": "overview.changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
           "properties": {
             "pullId": {
               "$ref": "#/$defs/PullId"
@@ -6227,6 +6240,19 @@
           "required": [
             "type",
             "decisionId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Re-read the overview after the Manager saves a sheet.",
+          "properties": {
+            "type": {
+              "const": "overview.changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
           ],
           "type": "object"
         },
@@ -10676,6 +10702,612 @@
         "checks",
         "pullId",
         "sentOutside"
+      ],
+      "type": "object"
+    },
+    "OverviewBurn": {
+      "additionalProperties": false,
+      "description": "A project issue on the overview.",
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "maxLength": 40,
+          "pattern": "T.*(?:Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "detail": {
+          "maxLength": 600,
+          "type": "string"
+        },
+        "project": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 80,
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "title",
+        "detail",
+        "at"
+      ],
+      "type": "object"
+    },
+    "OverviewCounts": {
+      "additionalProperties": false,
+      "description": "Counts of work on a project.",
+      "properties": {
+        "dated": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "live": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "undated": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "live",
+        "dated",
+        "undated"
+      ],
+      "type": "object"
+    },
+    "OverviewDone": {
+      "additionalProperties": false,
+      "description": "Finished project work.",
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "maxLength": 40,
+          "pattern": "T.*(?:Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "line": {
+          "maxLength": 240,
+          "type": "string"
+        },
+        "what": {
+          "maxLength": 240,
+          "type": "string"
+        }
+      },
+      "required": [
+        "what",
+        "line",
+        "at"
+      ],
+      "type": "object"
+    },
+    "OverviewHealth": {
+      "additionalProperties": false,
+      "description": "Project health and its short label.",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/OverviewHealthState"
+        },
+        "word": {
+          "maxLength": 40,
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "word"
+      ],
+      "type": "object"
+    },
+    "OverviewHealthState": {
+      "$comment": "cockpit-reader:enum",
+      "description": "Project health state.",
+      "enum": [
+        "ok",
+        "warn",
+        "bad",
+        "idle"
+      ],
+      "type": "string"
+    },
+    "OverviewHold": {
+      "additionalProperties": false,
+      "description": "A dependency holding up some work.",
+      "properties": {
+        "what": {
+          "maxLength": 240,
+          "type": "string"
+        },
+        "who": {
+          "maxLength": 80,
+          "type": "string"
+        }
+      },
+      "required": [
+        "who",
+        "what"
+      ],
+      "type": "object"
+    },
+    "OverviewNext": {
+      "additionalProperties": false,
+      "description": "The next dated or undated project milestone.",
+      "properties": {
+        "day": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "word": {
+          "maxLength": 80,
+          "type": "string"
+        }
+      },
+      "required": [
+        "day",
+        "word"
+      ],
+      "type": "object"
+    },
+    "OverviewNumber": {
+      "additionalProperties": false,
+      "description": "A non-financial project metric.",
+      "properties": {
+        "label": {
+          "maxLength": 80,
+          "type": "string"
+        },
+        "sub": {
+          "maxLength": 240,
+          "type": "string"
+        },
+        "value": {
+          "maxLength": 40,
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "value",
+        "sub"
+      ],
+      "type": "object"
+    },
+    "OverviewPart": {
+      "additionalProperties": false,
+      "description": "A piece of project work.",
+      "properties": {
+        "day": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "line": {
+          "maxLength": 240,
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/OverviewPartState"
+        },
+        "step": {
+          "format": "uint64",
+          "maximum": 6,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "word": {
+          "maxLength": 40,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "line",
+        "step",
+        "day",
+        "word",
+        "state"
+      ],
+      "type": "object"
+    },
+    "OverviewPartState": {
+      "$comment": "cockpit-reader:enum",
+      "description": "State of a piece of project work.",
+      "enum": [
+        "live",
+        "day",
+        "none",
+        "stuck",
+        "you",
+        "calm"
+      ],
+      "type": "string"
+    },
+    "OverviewProject": {
+      "additionalProperties": false,
+      "description": "Project status as of the last Manager review.",
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "maxLength": 40,
+          "pattern": "T.*(?:Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "counts": {
+          "$ref": "#/$defs/OverviewCounts"
+        },
+        "done": {
+          "items": {
+            "$ref": "#/$defs/OverviewDone"
+          },
+          "maxItems": 10,
+          "type": "array"
+        },
+        "health": {
+          "$ref": "#/$defs/OverviewHealth"
+        },
+        "holds": {
+          "items": {
+            "$ref": "#/$defs/OverviewHold"
+          },
+          "maxItems": 6,
+          "type": "array"
+        },
+        "id": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "line": {
+          "maxLength": 240,
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "next": {
+          "$ref": "#/$defs/OverviewNext"
+        },
+        "numbers": {
+          "items": {
+            "$ref": "#/$defs/OverviewNumber"
+          },
+          "maxItems": 6,
+          "type": "array"
+        },
+        "parts": {
+          "items": {
+            "$ref": "#/$defs/OverviewPart"
+          },
+          "maxItems": 30,
+          "type": "array"
+        },
+        "steps": {
+          "items": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 6,
+          "type": "array"
+        },
+        "strip": {
+          "items": {
+            "$ref": "#/$defs/OverviewStrip"
+          },
+          "maxItems": 30,
+          "type": "array"
+        },
+        "topicId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TopicId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "topicId",
+        "at",
+        "health",
+        "line",
+        "next",
+        "counts",
+        "strip",
+        "steps",
+        "parts",
+        "holds",
+        "done",
+        "numbers"
+      ],
+      "type": "object"
+    },
+    "OverviewPut": {
+      "additionalProperties": false,
+      "description": "The complete replacement sheet and the current version, or zero for the first sheet.",
+      "properties": {
+        "expectedVersion": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sheet": {
+          "$ref": "#/$defs/OverviewSheet"
+        }
+      },
+      "required": [
+        "expectedVersion",
+        "sheet"
+      ],
+      "type": "object"
+    },
+    "OverviewSheet": {
+      "additionalProperties": false,
+      "description": "The Manager's overview sheet.",
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "maxLength": 40,
+          "pattern": "T.*(?:Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "burns": {
+          "items": {
+            "$ref": "#/$defs/OverviewBurn"
+          },
+          "maxItems": 60,
+          "type": "array"
+        },
+        "lede": {
+          "maxLength": 240,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "projects": {
+          "items": {
+            "$ref": "#/$defs/OverviewProject"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "shipped": {
+          "items": {
+            "$ref": "#/$defs/OverviewShipped"
+          },
+          "maxItems": 60,
+          "type": "array"
+        },
+        "shippedSince": {
+          "format": "date-time",
+          "maxLength": 40,
+          "pattern": "T.*(?:Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "work": {
+          "$ref": "#/$defs/OverviewWork"
+        }
+      },
+      "required": [
+        "at",
+        "lede",
+        "projects",
+        "burns",
+        "shippedSince",
+        "shipped",
+        "work"
+      ],
+      "type": "object"
+    },
+    "OverviewShipped": {
+      "additionalProperties": false,
+      "description": "Something a project shipped.",
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "maxLength": 40,
+          "pattern": "T.*(?:Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "project": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 240,
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "text",
+        "at"
+      ],
+      "type": "object"
+    },
+    "OverviewStrip": {
+      "additionalProperties": false,
+      "description": "A segment of the project strip, expressed as a fraction.",
+      "properties": {
+        "share": {
+          "format": "double",
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        "state": {
+          "$ref": "#/$defs/OverviewStripState"
+        }
+      },
+      "required": [
+        "state",
+        "share"
+      ],
+      "type": "object"
+    },
+    "OverviewStripState": {
+      "$comment": "cockpit-reader:enum",
+      "description": "Project strip segment state.",
+      "enum": [
+        "live",
+        "dated",
+        "open",
+        "stuck"
+      ],
+      "type": "string"
+    },
+    "OverviewVersion": {
+      "additionalProperties": false,
+      "description": "The version of the saved sheet, or the version a successful dry run would save.",
+      "properties": {
+        "version": {
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "type": "object"
+    },
+    "OverviewView": {
+      "description": "The current sheet as the caller may read it, with its version for whole-office readers.",
+      "properties": {
+        "sheet": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OverviewSheet"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version": {
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sheet"
+      ],
+      "type": "object"
+    },
+    "OverviewWork": {
+      "additionalProperties": false,
+      "description": "Hourly agent activity in one time zone, grouped by provider.",
+      "properties": {
+        "providers": {
+          "items": {
+            "$ref": "#/$defs/OverviewWorkProvider"
+          },
+          "maxItems": 6,
+          "type": "array"
+        },
+        "zone": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "zone",
+        "providers"
+      ],
+      "type": "object"
+    },
+    "OverviewWorkDay": {
+      "additionalProperties": false,
+      "description": "Hourly activity as a percentage of the provider's peak, in local clock order.\nAn unknown hour or day is null.",
+      "properties": {
+        "date": {
+          "format": "date",
+          "type": "string"
+        },
+        "hours": {
+          "anyOf": [
+            {
+              "items": {
+                "maximum": 100,
+                "minimum": 0,
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "maxItems": 24,
+              "minItems": 24,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "date",
+        "hours"
+      ],
+      "type": "object"
+    },
+    "OverviewWorkProvider": {
+      "additionalProperties": false,
+      "description": "Up to fourteen days of activity for a provider.",
+      "properties": {
+        "days": {
+          "items": {
+            "$ref": "#/$defs/OverviewWorkDay"
+          },
+          "maxItems": 14,
+          "type": "array"
+        },
+        "provider": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "days"
       ],
       "type": "object"
     },
@@ -15490,5 +16122,5 @@
   },
   "$id": "urn:morndo:cockpit-api:1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-contract-version": "1.24.0"
+  "x-contract-version": "1.25.0"
 }

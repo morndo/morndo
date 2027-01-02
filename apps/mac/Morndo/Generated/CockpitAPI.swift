@@ -2671,6 +2671,9 @@ extension Cockpit {
     struct EventReleaseChanged: Codable, Hashable, Sendable {
         var decisionId: DecisionId
     }
+    /// Re-read the overview after the Manager saves a sheet.
+    struct EventOverviewChanged: Codable, Hashable, Sendable {
+    }
     struct EventPullChanged: Codable, Hashable, Sendable {
         var pullId: PullId
     }
@@ -2763,6 +2766,7 @@ extension Cockpit {
         case guardrailBreached(EventGuardrailBreached)
         case usageChanged(EventUsageChanged)
         case releaseChanged(EventReleaseChanged)
+        case overviewChanged(EventOverviewChanged)
         case pullChanged(EventPullChanged)
         case handoverChanged(EventHandoverChanged)
         case skillsChanged(EventSkillsChanged)
@@ -2806,6 +2810,7 @@ extension Cockpit {
             case "guardrail.breached": self = .guardrailBreached(try EventGuardrailBreached(from: decoder))
             case "usage.changed": self = .usageChanged(try EventUsageChanged(from: decoder))
             case "release.changed": self = .releaseChanged(try EventReleaseChanged(from: decoder))
+            case "overview.changed": self = .overviewChanged(try EventOverviewChanged(from: decoder))
             case "pull.changed": self = .pullChanged(try EventPullChanged(from: decoder))
             case "handover.changed": self = .handoverChanged(try EventHandoverChanged(from: decoder))
             case "skills.changed": self = .skillsChanged(try EventSkillsChanged(from: decoder))
@@ -2887,6 +2892,9 @@ extension Cockpit {
                 try value.encode(to: encoder)
             case .releaseChanged(let value):
                 try container.encode("release.changed", forKey: .tag)
+                try value.encode(to: encoder)
+            case .overviewChanged(let value):
+                try container.encode("overview.changed", forKey: .tag)
                 try value.encode(to: encoder)
             case .pullChanged(let value):
                 try container.encode("pull.changed", forKey: .tag)
@@ -3045,6 +3053,9 @@ extension Cockpit {
     struct FeedEventBodyReleaseChanged: Codable, Hashable, Sendable {
         var decisionId: DecisionId
     }
+    /// Re-read the overview after the Manager saves a sheet.
+    struct FeedEventBodyOverviewChanged: Codable, Hashable, Sendable {
+    }
     struct FeedEventBodyPullChanged: Codable, Hashable, Sendable {
         var pullId: PullId
     }
@@ -3136,6 +3147,7 @@ extension Cockpit {
         case guardrailBreached(FeedEventBodyGuardrailBreached)
         case usageChanged(FeedEventBodyUsageChanged)
         case releaseChanged(FeedEventBodyReleaseChanged)
+        case overviewChanged(FeedEventBodyOverviewChanged)
         case pullChanged(FeedEventBodyPullChanged)
         case handoverChanged(FeedEventBodyHandoverChanged)
         case skillsChanged(FeedEventBodySkillsChanged)
@@ -3179,6 +3191,7 @@ extension Cockpit {
             case "guardrail.breached": self = .guardrailBreached(try FeedEventBodyGuardrailBreached(from: decoder))
             case "usage.changed": self = .usageChanged(try FeedEventBodyUsageChanged(from: decoder))
             case "release.changed": self = .releaseChanged(try FeedEventBodyReleaseChanged(from: decoder))
+            case "overview.changed": self = .overviewChanged(try FeedEventBodyOverviewChanged(from: decoder))
             case "pull.changed": self = .pullChanged(try FeedEventBodyPullChanged(from: decoder))
             case "handover.changed": self = .handoverChanged(try FeedEventBodyHandoverChanged(from: decoder))
             case "skills.changed": self = .skillsChanged(try FeedEventBodySkillsChanged(from: decoder))
@@ -3260,6 +3273,9 @@ extension Cockpit {
                 try value.encode(to: encoder)
             case .releaseChanged(let value):
                 try container.encode("release.changed", forKey: .tag)
+                try value.encode(to: encoder)
+            case .overviewChanged(let value):
+                try container.encode("overview.changed", forKey: .tag)
                 try value.encode(to: encoder)
             case .pullChanged(let value):
                 try container.encode("pull.changed", forKey: .tag)
@@ -5395,6 +5411,243 @@ extension Cockpit {
         @Present var rounds: Int64?
         /// Whether the action sent something outside the workspace. Such an action cannot be undone.
         var sentOutside: Bool
+    }
+
+    /// A project issue on the overview.
+    struct OverviewBurn: Codable, Hashable, Sendable {
+        var at: Timestamp
+        var detail: String
+        var project: String
+        var title: String
+    }
+
+    /// Counts of work on a project.
+    struct OverviewCounts: Codable, Hashable, Sendable {
+        var dated: UInt64
+        var live: UInt64
+        var undated: UInt64
+    }
+
+    /// Finished project work.
+    struct OverviewDone: Codable, Hashable, Sendable {
+        var at: Timestamp
+        var line: String
+        var what: String
+    }
+
+    /// Project health and its short label.
+    struct OverviewHealth: Codable, Hashable, Sendable {
+        var state: OverviewHealthState
+        var word: String
+    }
+
+    /// Project health state.
+    enum OverviewHealthState: Codable, Hashable, Sendable {
+        case ok
+        case warn
+        case bad
+        case idle
+        /// A value a newer hub sends that this reader does not know.
+        case unknown(String)
+
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            switch value {
+            case "ok": self = .ok
+            case "warn": self = .warn
+            case "bad": self = .bad
+            case "idle": self = .idle
+            default: self = .unknown(value)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .ok: try container.encode("ok")
+            case .warn: try container.encode("warn")
+            case .bad: try container.encode("bad")
+            case .idle: try container.encode("idle")
+            case .unknown(let value): try container.encode(value)
+            }
+        }
+    }
+
+    /// A dependency holding up some work.
+    struct OverviewHold: Codable, Hashable, Sendable {
+        var what: String
+        var who: String
+    }
+
+    /// The next dated or undated project milestone.
+    struct OverviewNext: Codable, Hashable, Sendable {
+        @Present var day: String?
+        var word: String
+    }
+
+    /// A non-financial project metric.
+    struct OverviewNumber: Codable, Hashable, Sendable {
+        var label: String
+        var sub: String
+        var value: String
+    }
+
+    /// A piece of project work.
+    struct OverviewPart: Codable, Hashable, Sendable {
+        @Present var day: String?
+        var line: String
+        var name: String
+        var state: OverviewPartState
+        var step: UInt64
+        var word: String
+    }
+
+    /// State of a piece of project work.
+    enum OverviewPartState: Codable, Hashable, Sendable {
+        case live
+        case day
+        case none_
+        case stuck
+        case you
+        case calm
+        /// A value a newer hub sends that this reader does not know.
+        case unknown(String)
+
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            switch value {
+            case "live": self = .live
+            case "day": self = .day
+            case "none": self = .none_
+            case "stuck": self = .stuck
+            case "you": self = .you
+            case "calm": self = .calm
+            default: self = .unknown(value)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .live: try container.encode("live")
+            case .day: try container.encode("day")
+            case .none_: try container.encode("none")
+            case .stuck: try container.encode("stuck")
+            case .you: try container.encode("you")
+            case .calm: try container.encode("calm")
+            case .unknown(let value): try container.encode(value)
+            }
+        }
+    }
+
+    /// Project status as of the last Manager review.
+    struct OverviewProject: Codable, Hashable, Sendable {
+        var id: String
+        var at: Timestamp
+        var counts: OverviewCounts
+        var done: [OverviewDone]
+        var health: OverviewHealth
+        var holds: [OverviewHold]
+        var line: String
+        var name: String
+        var next: OverviewNext
+        var numbers: [OverviewNumber]
+        var parts: [OverviewPart]
+        var steps: [String]
+        var strip: [OverviewStrip]
+        @Present var topicId: TopicId?
+    }
+
+    /// The complete replacement sheet and the current version, or zero for the first sheet.
+    struct OverviewPut: Codable, Hashable, Sendable {
+        var expectedVersion: UInt64
+        var sheet: OverviewSheet
+    }
+
+    /// The Manager's overview sheet.
+    struct OverviewSheet: Codable, Hashable, Sendable {
+        var at: Timestamp
+        var burns: [OverviewBurn]
+        @Present var lede: String?
+        var projects: [OverviewProject]
+        var shipped: [OverviewShipped]
+        var shippedSince: Timestamp
+        var work: OverviewWork
+    }
+
+    /// Something a project shipped.
+    struct OverviewShipped: Codable, Hashable, Sendable {
+        var at: Timestamp
+        var project: String
+        var text: String
+    }
+
+    /// A segment of the project strip, expressed as a fraction.
+    struct OverviewStrip: Codable, Hashable, Sendable {
+        var share: Double
+        var state: OverviewStripState
+    }
+
+    /// Project strip segment state.
+    enum OverviewStripState: Codable, Hashable, Sendable {
+        case live
+        case dated
+        case open
+        case stuck
+        /// A value a newer hub sends that this reader does not know.
+        case unknown(String)
+
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            switch value {
+            case "live": self = .live
+            case "dated": self = .dated
+            case "open": self = .open
+            case "stuck": self = .stuck
+            default: self = .unknown(value)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .live: try container.encode("live")
+            case .dated: try container.encode("dated")
+            case .open: try container.encode("open")
+            case .stuck: try container.encode("stuck")
+            case .unknown(let value): try container.encode(value)
+            }
+        }
+    }
+
+    /// The version of the saved sheet, or the version a successful dry run would save.
+    struct OverviewVersion: Codable, Hashable, Sendable {
+        var version: UInt64
+    }
+
+    /// The current sheet as the caller may read it, with its version for whole-office readers.
+    struct OverviewView: Codable, Hashable, Sendable {
+        @Present var sheet: OverviewSheet?
+        var version: UInt64? = nil
+    }
+
+    /// Hourly agent activity in one time zone, grouped by provider.
+    struct OverviewWork: Codable, Hashable, Sendable {
+        var providers: [OverviewWorkProvider]
+        var zone: String
+    }
+
+    /// Hourly activity as a percentage of the provider's peak, in local clock order.
+    /// An unknown hour or day is null.
+    struct OverviewWorkDay: Codable, Hashable, Sendable {
+        var date: String
+        @Present var hours: [Double?]?
+    }
+
+    /// Up to fourteen days of activity for a provider.
+    struct OverviewWorkProvider: Codable, Hashable, Sendable {
+        var days: [OverviewWorkDay]
+        var provider: String
     }
 
     /// Slug of an agent-written page.

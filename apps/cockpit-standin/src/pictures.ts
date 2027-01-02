@@ -61,6 +61,24 @@ function draw(steps: number) {
   });
 }
 
+function foldingGuide() {
+  return raster(900, 2394, rect => {
+    rect(0, 0, 900, 2394, [249, 246, 232]);
+    const ink = [30, 55, 62];
+    for (let step = 0; step < 3; step++) {
+      const top = 80 + step * 780;
+      for (let n = 0; n <= step; n++) rect(80 + 34 * n, top, 24, 24, ink);
+      for (let y = 0; y < 530; y++) {
+        const half = Math.floor(Math.min(y * 1.5, (530 - y) * 0.85));
+        rect(450 - half, top + 60 + y, half, 1, [42, 119, 105]);
+        rect(450, top + 60 + y, half, 1, step ? [216, 147, 80] : [98, 167, 146]);
+      }
+      for (let y = 0; y < 530; y += 16) rect(448, top + 60 + y, 4, 8, ink);
+      rect(80, top + 650, 740, 2, ink);
+    }
+  });
+}
+
 const one = draw(1), two = draw(2);
 export const phoneSignupSize = { width: 312, height: 344 };
 
@@ -73,6 +91,7 @@ export function pictureBytes(view: DecisionView, id?: string) {
     const parts = block.kind === "comparison" ? [block.today, block.after] : [block];
     for (const part of parts) {
       if (part.kind !== "picture" || part.id !== id) continue;
+      if (id === "folding-guide") return foldingGuide();
       if (id === "phone-signup-today") return signupToday;
       if (id === "phone-signup-after") return signupAfter;
       return id.endsWith("-today") ? two : one;
