@@ -725,7 +725,7 @@ private struct NeedsYouBox: View {
     /// The decision's buttons, each with its whole label: they stand in a row, or one under the other where the box is too
     /// narrow for the row.
     @ViewBuilder private func offers(_ decision: Cockpit.GoalDecision) -> some View {
-        switch topic.offer(decision) {
+        switch TopicWords.offer(decision) {
         case .undo(let id):
             // Approved: Undo takes it back (the mock-up's `data-undo-id`).
             Button { Task { await topic.undo(id) } } label: { Text("Undo").lineLimit(1).fixedSize() }
