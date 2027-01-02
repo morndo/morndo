@@ -52,7 +52,10 @@ fileprivate actor HistoryHub: Hub {
         let messages = (0..<count).map { index in
             let mine = question && index == (replacement ? 0 : count / 2)
             let sender = mine ? "person" : "agent"
-            let id = mine ? "target" : "sample-\(reads)-\(index)"
+            // The replacement shares the old last ID, so membership alone
+            // cannot prove that the original search still owns the history.
+            let page = replacement ? 0 : reads
+            let id = mine ? "target" : "sample-\(page)-\(replacement ? 0 : index)"
             return """
             {"id":"\(id)","at":"2026-03-04T\(earlier ? "09" : "10"):00:00Z",
              "actions":[],"addressee":null,"attachment":null,"decisionId":null,"model":null,"label":null,

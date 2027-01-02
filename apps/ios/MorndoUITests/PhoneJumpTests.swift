@@ -15,6 +15,7 @@ import XCTest
         app.launch()
         XCTAssertTrue(manager.waitForExistence(timeout: 20))
         manager.tap()
+        XCTAssertTrue(manager.wait(for: \.isSelected, toEqual: true, timeout: 8))
         XCTAssertTrue(field.waitForExistence(timeout: 10))
     }
 
@@ -95,9 +96,9 @@ import XCTest
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
     }
 
-    func testAnswerOnTabReturn() async throws {
+    func testVisibleAnswerOnTabReturn() async throws {
         open()
-        XCTAssertTrue(jump.waitForExistence(timeout: 8))
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
         if newest.exists { newest.tap() }
         app.buttons.matching(NSPredicate(format: "label == 'Brief'")).firstMatch.tap()
         try await post("Check the blue stock")
@@ -156,17 +157,22 @@ import XCTest
     func testNarrow() {
         open(["--capture-width", "320"])
         jump.tap()
-        XCTAssertTrue(newest.isHittable)
         _ = atTop("Which cover?")
+        XCTAssertTrue(newest.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        XCTAssertLessThanOrEqual(newest.frame.maxY, field.frame.minY)
         picture("narrow")
+        newest.tap()
+        XCTAssertTrue(newest.waitForNonExistence(timeout: 5))
     }
 
     func testLargest() {
         open(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         jump.tap()
-        XCTAssertTrue(newest.isHittable)
-        XCTAssertLessThanOrEqual(newest.frame.maxY, field.frame.minY)
         _ = atTop("Which cover?")
+        XCTAssertTrue(newest.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        XCTAssertLessThanOrEqual(newest.frame.maxY, field.frame.minY)
         picture("largest")
+        newest.tap()
+        XCTAssertTrue(newest.waitForNonExistence(timeout: 5))
     }
 }

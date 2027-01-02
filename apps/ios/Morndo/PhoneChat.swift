@@ -31,20 +31,26 @@ final class PhoneChat {
 
     // Shared by the tab and the Manager switch inside an agent's page.
     var openedTranscript = false
+    var awaitingRefresh = false
+    var inputFocused = false
+    var writing: Bool { inputFocused || !draft.isEmpty }
+    var searchID: UUID?
+    var inlineArrows = false
+    var navigationRequest: PhoneChatArrows.Request?
+    var refreshCount = 0
     var bookmark: Cockpit.MessageId?
 
     func readKey(for reader: Cockpit.PersonId, office: String) -> String? {
         guard let draftFile, let thread = chat.thread else { return nil }
-        return "phone.read." + PhoneDraftFile.digest(
-            [draftFile.url.deletingLastPathComponent().lastPathComponent, draftFile.url.lastPathComponent,
-             office, reader.rawValue, thread.id.rawValue].joined(separator: "\0")
-        )
+        let origin = draftFile.originDigest
+        let group = PhoneDraftFile.digest(office + "\0" + reader.rawValue)
+        return "phone.read." + origin + "." + group + ":" + PhoneDraftFile.digest(draftFile.url.lastPathComponent + "\0" + thread.id.rawValue)
     }
 
     var atBottom = true {
         didSet { chat.setNearBottom(atBottom) }
     }
-    var followNewest: Bool { chat.shouldFollowNewest(nearBottom: atBottom) }
+    var followNewest: Bool { !writing && chat.shouldFollowNewest(nearBottom: atBottom) }
     var canWrite: Bool { isAgent ? agentWindow : reference?.kind == .window }
     var messages: [Cockpit.Message] {
         guard isAgent, let failed = chat.failedReceipt, !chat.messages.contains(where: { $0.id == failed.id }) else {
@@ -101,6 +107,8 @@ final class PhoneChat {
 
     func releaseDraftFile() {
         flushDraft()
+        // The workspace releases its Manager once when the office disconnects.
+        if !isAgent, let draftFile { PhoneReadHistory.clear(originDigest: draftFile.originDigest) }
         draftFile = nil
     }
 
@@ -130,6 +138,7 @@ final class PhoneChat {
     }
 
     private func open() {
+        searchID = nil
         openedTranscript = false
         bookmark = nil
         chat.open(page)
@@ -151,8 +160,15 @@ final class PhoneChat {
     }
 
     func updateVisibility(_ value: Bool) {
+        if value && !visible {
+            openedTranscript = false
+            awaitingRefresh = true
+        }
         visible = value
-        if !value { flushDraft() }
+        if !value {
+            awaitingRefresh = true
+            flushDraft()
+        }
     }
 
     func setVisible(_ value: Bool) async {
@@ -166,7 +182,10 @@ final class PhoneChat {
         stale.formUnion(views.intersection(isAgent ? .thread : [.manager, .thread]))
         guard visible, canWrite, !reading else { return }
         reading = true
-        defer { reading = false }
+        defer {
+            reading = false
+            if visible && chat.readFailure == nil { awaitingRefresh = false }
+        }
         while visible && canWrite && !stale.isEmpty {
             if stale.contains(.manager) {
                 stale.remove(.manager)
@@ -180,6 +199,8 @@ final class PhoneChat {
             if visible && canWrite && stale.contains(.thread) {
                 stale.remove(.thread)
                 await chat.load()
+                refreshCount += 1
+                if visible && chat.readFailure == nil { awaitingRefresh = false }
             }
         }
     }
@@ -200,6 +221,7 @@ final class PhoneChat {
 
     func send(from source: Page? = nil) async -> Bool {
         guard canWrite, !posting else { return false }
+        searchID = nil
         let lastOwn = isAgent ? chat.messages.last { $0.author.kind == .person } : nil
         let attempted = chat.failedReceipt ?? lastOwn
         let text = chat.draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -224,6 +246,7 @@ final class PhoneChat {
     @discardableResult
     func retry(_ row: Cockpit.Message, from source: Page? = nil) async -> Bool {
         guard canWrite, !posting else { return false }
+        searchID = nil
         posting = true
         defer { posting = false }
         let usesDraft = chat.draftMatches(row)
