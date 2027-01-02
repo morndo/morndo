@@ -5625,7 +5625,7 @@ extension Cockpit {
         var version: UInt64
     }
 
-    /// The current sheet as the caller may read it, with its version when a sheet exists.
+    /// The current sheet as the caller may read it, with its version for whole-office readers.
     struct OverviewView: Codable, Hashable, Sendable {
         @Present var sheet: OverviewSheet?
         var version: UInt64? = nil

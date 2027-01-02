@@ -4,11 +4,12 @@ export const OVERVIEW_MAX_BYTES = 256 * 1024;
 
 /** Give a topic-scoped reader only the stories that belong to their topics. */
 export function overviewForTopics(view: OverviewView, canRead: (topicId: string) => boolean): OverviewView {
-  if (!view.sheet) return view;
+  if (!view.sheet) return { sheet: null };
   const { sheet } = view;
   const projects = sheet.projects.filter(project => project.topicId !== null && canRead(project.topicId));
+  if (projects.length === 0) return { sheet: null };
   const visible = new Set(projects.map(project => project.id));
-  return { ...view, sheet: {
+  return { sheet: {
     ...sheet,
     lede: null,
     projects,

@@ -21,3 +21,9 @@ it("leaves activity after the sample's local snapshot time unknown", () => {
   const view = validate<OverviewView>("OverviewView", reply.body);
   expect(view.ok && view.value.sheet?.work.providers[0]?.days[0]?.hours?.slice(9)).toEqual(Array(15).fill(null));
 });
+
+it("returns a null sheet to a topic reader when the sample project is unlinked", () => {
+  const world = new World("dev");
+  const viewer = { ...world.owner, id: "sample-reader" };
+  expect(world.read("OverviewView", undefined, new URLSearchParams(), viewer)).toEqual({ sheet: null });
+});

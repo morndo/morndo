@@ -929,8 +929,9 @@ export function startHttp(p: {
       });
     }
     // The frame carries no sheet details. Each signed-in reader fetches their own view.
-    publishOverviewChange(input.sheet.projects.flatMap(project => project.topicId === null ? [] : [project.topicId]));
-    return writeCockpitJson(res, headers, 200, saved);
+    const projects = [...(saved.previous?.projects ?? []), ...input.sheet.projects];
+    publishOverviewChange(projects.flatMap(project => project.topicId === null ? [] : [project.topicId]));
+    return writeCockpitJson(res, headers, 200, { version: saved.version });
   }
   const agentIdentity = (res: ServerResponse, who: NonNullable<ReturnType<typeof agentCaller>>) =>
     json(res, 200, { actor: who.actor, token: { id: who.token.id, name: who.token.name, role: who.token.role, scopes: who.token.scopes } });

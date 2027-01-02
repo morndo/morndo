@@ -24,15 +24,16 @@ export class OverviewStore {
     return row?.version ?? 0;
   }
 
-  put(expectedVersion: number, sheet: string): OverviewVersion | null {
+  put(expectedVersion: number, sheet: string): (OverviewVersion & { previous: OverviewView["sheet"] }) | null {
     const { db, seals } = this.#store;
     return db.transaction(() => {
       const current = this.version();
       if (current !== expectedVersion) return null;
+      const previous = this.read().sheet;
       const version = current + 1;
       db.prepare("INSERT INTO overview_sheets (version, sheet) VALUES (?, ?)").run(version, seals.seal(sheet, context(version)));
       db.prepare("DELETE FROM overview_sheets WHERE version <= ?").run(version - HISTORY_LIMIT);
-      return { version };
+      return { version, previous };
     }).immediate();
   }
 }

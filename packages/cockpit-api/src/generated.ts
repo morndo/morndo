@@ -8930,7 +8930,7 @@ export interface OverviewVersion {
   version: number;
 }
 /**
- * The current sheet as the caller may read it, with its version when a sheet exists.
+ * The current sheet as the caller may read it, with its version for whole-office readers.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
  * via the `definition` "OverviewView".

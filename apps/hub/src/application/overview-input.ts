@@ -3,11 +3,13 @@ import { zonedClock } from "@morndo/domain";
 import { redactViewValue } from "@morndo/protocol";
 
 const html = /<\/?[a-z][\w:-]*(?:\s+(?:[^<>"']|"[^"]*"|'[^']*')*)?\/?>/i;
-const links = /(?<![a-z0-9+.-])(?:[a-z][a-z0-9+.-]*:\/\/|(?:mailto|tel|sms|data|file|ftp|https?):|(?:javascript|vbscript):\s*)\S/i;
+// A data URL has a comma between its metadata and payload. "Data:3 rows" is a label.
+const links = /:\/\/|(?<![a-z0-9+.-])(?:(?:mailto|tel|sms|file|ftp|https?|javascript|vbscript|news):\S|data:[^\s,]*,)/i;
 const controls = /\p{Cc}/u;
 
 function badText(value: unknown, path = ""): FieldError | null {
   if (typeof value === "string") {
+    if (!value.isWellFormed()) return { path, message: "Use well-formed Unicode text." };
     if (controls.test(value)) return { path, message: "Leave control characters out of the overview." };
     if (html.test(value)) return { path, message: "Leave HTML tags out of the overview." };
     if (links.test(value)) return { path, message: "Leave URLs with a scheme out of the overview." };
@@ -26,8 +28,10 @@ function instant(value: string) {
   const match = /^(.*:)([0-9]{2})(?:\.([0-9]+))?(Z|[+-][0-9]{2}:[0-9]{2})$/.exec(value)!;
   const leap = Number(match[2] === "60");
   const second = Date.parse(`${match[1]}${leap ? "59" : match[2]}${match[4]}`);
-  const fraction = (match[3] ?? "").replace(/0+$/, "");
-  return { second, leap, fraction };
+  const fraction = match[3] ?? "";
+  let end = fraction.length;
+  while (end > 0 && fraction[end - 1] === "0") end--;
+  return { second, leap, fraction: fraction.slice(0, end) };
 }
 
 function before(at: string, since: ReturnType<typeof instant>): boolean {
@@ -73,6 +77,7 @@ export function overviewInput(input: unknown): OverviewInput {
     if (before(row.at, since)) return refuse(`/shipped/${index}/at`, "Use a timestamp at or after shippedSince.");
   }
   let local: ReturnType<typeof zonedClock>;
+  if (!/[a-z]/i.test(sheet.work.zone)) return refuse("/work/zone", "Use an IANA time zone.");
   try {
     local = zonedClock(instant(sheet.at).second, sheet.work.zone);
   } catch {

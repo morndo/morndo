@@ -5,7 +5,8 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import type { OverviewProject, OverviewPut, OverviewSheet } from "@morndo/cockpit-api";
 import { createValidator, validateWith } from "../../../packages/cockpit-api/src/validate.ts";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { CockpitFeed } from "../src/application/cockpit-feed.ts";
 import { GrantTables } from "../src/adapters/grant-tables.ts";
 import { MIGRATIONS, migrate } from "../src/adapters/migrations.ts";
 import { openFeed, readCockpit } from "./helpers/cockpit.ts";
@@ -105,6 +106,20 @@ it("accepts only the unscoped Manager agent token", async () => {
   expect(await put()).toEqual({ status: 200, body: { version: 1 } });
 });
 
+it("refuses agent overview reads from worker, scoped, outside, and revoked tokens", async () => {
+  const worker = hub.agents.issue("Sample Lane", "worker");
+  const scoped = hub.agents.issue("Sample Pool", "manager", ["usage-pool"]);
+  const outside = hub.agents.issue("Sample Outside", "manager", ["outside"]);
+  const revoked = hub.agents.issue("Sample Revoked", "manager");
+  hub.agents.revoke(revoked.token.id);
+  expect((await put()).status).toBe(200);
+  for (const [token, status] of [[worker, 403], [scoped, 403], [outside, 403], [revoked, 401]] as const) {
+    expect(await readCockpit(hub, AGENT_ROUTE, null, { headers: {
+      authorization: `Bearer ${token.secret}`, "x-morndo-lane": "sample-lane",
+    } })).toMatchObject({ status, body: { status } });
+  }
+});
+
 it("filters by current topic grants and changes the ETag when access is withdrawn", async () => {
   const otherTopic = "paper-workshop";
   addTopic(TOPIC_ID);
@@ -117,28 +132,34 @@ it("filters by current topic grants and changes the ETag when access is withdraw
     whole.burns.push({ project: entry.id, title: "Sample issue", detail: "A sample detail", at: AT });
     whole.shipped.push({ project: entry.id, text: "Sample delivery", at: AT });
   }
-  expect((await put({ expectedVersion: 0, sheet: whole })).status).toBe(200);
-  expect(await readCockpit(hub, ROUTE, owner)).toEqual({ status: 200, body: { version: 1, sheet: whole } });
-  expect(await readAsManager()).toEqual({ status: 200, body: { version: 1, sheet: whole } });
-  const guestView = { ...whole, lede: null, projects: [], burns: [], shipped: [], work: { zone: "UTC", providers: [] } };
-  expect(await readCockpit(hub, ROUTE, guest.cookie)).toEqual({ status: 200, body: { version: 1, sheet: guestView } });
-
-  const grants = new GrantTables(hub.store);
-  grants.set(TOPIC_ID, PERSON.id, "view", "owner", 0);
   const read = (etag?: string) => fetch(hub.base + ROUTE, { headers: {
     cookie: `__Host-morndo=${guest.cookie}`, ...(etag ? { "if-none-match": etag } : {}),
   } });
+  const empty = await read();
+  const emptyEtag = empty.headers.get("etag")!;
+  expect(await empty.json()).toEqual({ sheet: null });
+  expect((await put({ expectedVersion: 0, sheet: whole })).status).toBe(200);
+  expect(await readCockpit(hub, ROUTE, owner)).toEqual({ status: 200, body: { version: 1, sheet: whole } });
+  expect(await readAsManager()).toEqual({ status: 200, body: { version: 1, sheet: whole } });
+  expect((await read(emptyEtag)).status).toBe(304);
+
+  const guestView = { ...whole, lede: null, work: { zone: "UTC", providers: [] } };
+  const grants = new GrantTables(hub.store);
+  grants.set(TOPIC_ID, PERSON.id, "view", "owner", 0);
   const response = await read();
   const etag = response.headers.get("etag")!;
   expect(etag).toBeTruthy();
-  expect(await response.json()).toEqual({ version: 1, sheet: {
+  expect(await response.json()).toEqual({ sheet: {
     ...guestView, projects: [whole.projects[0], whole.projects[3]],
     burns: [whole.burns[0], whole.burns[3]], shipped: [whole.shipped[0], whole.shipped[3]],
   } });
+  whole.lede = "The paper workshop has a new plan.";
+  whole.projects[1]!.line = "The tower held its shape.";
+  expect(await put({ expectedVersion: 1, sheet: whole })).toEqual({ status: 200, body: { version: 2 } });
   expect((await read(etag)).status).toBe(304);
   grants.set(otherTopic, PERSON.id, "all", "owner", 1);
   const allTopics = await readCockpit(hub, ROUTE, guest.cookie);
-  expect(allTopics.body).toEqual({ version: 1, sheet: {
+  expect(allTopics.body).toEqual({ sheet: {
     ...guestView, projects: [whole.projects[0], whole.projects[1], whole.projects[3]],
     burns: [whole.burns[0], whole.burns[1], whole.burns[3]],
     shipped: [whole.shipped[0], whole.shipped[1], whole.shipped[3]],
@@ -147,8 +168,8 @@ it("filters by current topic grants and changes the ETag when access is withdraw
   grants.set(TOPIC_ID, PERSON.id, "none", "owner", 2);
   const after = await read(etag);
   expect(after.status).toBe(200);
-  expect(after.headers.get("etag")).not.toBe(etag);
-  expect(await after.json()).toEqual({ version: 1, sheet: guestView });
+  expect(after.headers.get("etag")).toBe(emptyEtag);
+  expect(await after.json()).toEqual({ sheet: null });
 });
 
 it("does not overwrite the latest sheet when writes race or a version is stale", async () => {
@@ -226,6 +247,22 @@ async function refusedAt(path: string, value: unknown): Promise<void> {
   expect(await put(withField(path, value))).toMatchObject({ status: 422, body: { errors: [{ path }] } });
 }
 
+it.each([["/sheet/lede", "\ud800"], ["/sheet/projects/0/steps/0", "\udfff"]])(
+  "refuses an unpaired surrogate at %s", async (path, text) => {
+    await refusedAt(path, text);
+  },
+);
+
+it("preserves a paired surrogate through the overview read", async () => {
+  const body = withField("/sheet/lede", "The first kite flew. \ud83e\ude81");
+  expect(await put(body)).toEqual({ status: 200, body: { version: 1 } });
+  expect(await readAsManager()).toEqual({ status: 200, body: { version: 1, sheet: body.sheet } });
+});
+
+it.each(["+05:00", "-0430"])("refuses the offset %s as a work zone", async zone => {
+  await refusedAt("/sheet/work/zone", zone);
+});
+
 it("allows six providers, 24 nullable hours per day, and values from zero to one hundred", async () => {
   const work = "/sheet/work/providers";
   const hours = work + "/0/days/0/hours";
@@ -291,6 +328,19 @@ it("orders an ISO leap second between the adjacent whole seconds", async () => {
   expect((await put({ expectedVersion: 0, sheet: leap }, manager, null, true)).status).toBe(200);
 });
 
+it("limits timestamps to 40 characters and compares fractions with trailing zeros", async () => {
+  const at = "/sheet/shipped/0/at";
+  const body = withField("/sheet/shippedSince", "2026-10-04T11:00:00.1234Z");
+  const timestamp = "2026-10-04T11:00:00.1234" + "0".repeat(15);
+  replace(body, at, timestamp + "Z");
+  expect((await put(body, manager, null, true)).status).toBe(200);
+  replace(body, "/sheet/shippedSince", timestamp + "Z");
+  replace(body, at, "2026-10-04T11:00:00.1234Z");
+  expect((await put(body, manager, null, true)).status).toBe(200);
+  replace(body, at, timestamp + "0Z");
+  expect(await put(body)).toMatchObject({ status: 422, body: { errors: [{ path: at }] } });
+});
+
 it("rejects duplicate project IDs and unknown references in both row lists", async () => {
   const whole = sheet();
   whole.projects.push(project("paper-towers", null));
@@ -327,11 +377,11 @@ it.each(textFields)("limits %s to %d Unicode characters", async (field, limit) =
   await refusedAt(path, text + "🪁");
 });
 
-it("refuses URLs with a scheme", async () => {
-  const path = "/sheet/projects/0/line";
-  for (const text of ["See https://example.test/kit", "See _https://example.test_", "See sample+kit://example.test", "See mailto:desk@example.test"]) {
-    await refusedAt(path, text);
-  }
+it.each([
+  "See https://example.test/kit", "See _https://example.test_", "See sample+kit://example.test", "See ://",
+  "See news:sample.group", "See mailto:desk@example.test", "See data:text/plain,kites",
+])("refuses a link in %s", async text => {
+  await refusedAt("/sheet/projects/0/line", text);
 });
 
 it.each([
@@ -346,6 +396,10 @@ it.each([
   "Checks read &amp;, <!>, and 7 > 3.",
   "The kit is listed at //example.test/kit",
   "Data: ready. The count stayed < 12.",
+  "Data: 3 rows",
+  "Data:3 rows",
+  "news: soon",
+  "javascript: sample notes",
 ])("preserves plain project text %s", async (line) => {
   const body = withField("/sheet/projects/0/line", line);
   expect(await put(body)).toEqual({ status: 200, body: { version: 1 } });
@@ -375,6 +429,16 @@ it("caps the sheet in UTF-8 bytes and leaves the version untouched", async () =>
   expect((await readAsManager()).body).toMatchObject({ version: 1 });
 });
 
+it("refuses requests above the 1 KiB envelope allowance before parsing JSON", async () => {
+  const response = await readCockpit(hub, ROUTE, null, {
+    method: "PUT",
+    headers: { authorization: `Bearer ${manager}`, "content-type": "application/json" },
+    body: "[".repeat(256 * 1024 + 1024 + 1),
+  });
+  expect(response).toMatchObject({ status: 413, body: { code: "payloadTooLarge" } });
+  expect(await readAsManager()).toEqual({ status: 200, body: { sheet: null } });
+});
+
 it("keeps the released Brief readable and sends a content-free overview feed frame after save", async () => {
   const owner = await hub.cookie();
   const guest = await makeFixtureMember(hub, "active");
@@ -384,9 +448,11 @@ it("keeps the released Brief readable and sends a content-free overview feed fra
   const oldSchema: unknown = JSON.parse(readFileSync(new URL("../../../packages/cockpit-api/schema/released/1.json", import.meta.url), "utf8"));
   const oldReader = createValidator(oldSchema);
   const feedPath = "/api/cockpit/feed";
+  using resume = vi.spyOn(CockpitFeed.prototype, "resume");
   const full = await openFeed(hub, feedPath, owner);
   const scoped = await openFeed(hub, feedPath, guest.cookie);
-  const frames = (feed: typeof full) => feed.messages.map(line => JSON.parse(line) as { type: string });
+  const { epoch } = resume.mock.contexts[0] as CockpitFeed;
+  const frames = (feed: typeof full) => feed.messages.map(line => JSON.parse(line) as { type: string; seq: number });
   const changes = (feed: typeof full) => frames(feed).filter(frame => frame.type === "overview.changed");
   const drain = async (feed: typeof full) => {
     const pong = once(feed.ws, "pong");
@@ -408,14 +474,24 @@ it("keeps the released Brief readable and sends a content-free overview feed fra
 
   const unlinked = sheet();
   unlinked.projects[0]!.topicId = null;
+  const afterLinked = changes(scoped)[0]!.seq;
   expect((await put({ expectedVersion: 2, sheet: unlinked })).status).toBe(200);
   await drain(scoped);
-  expect(changes(scoped)).toEqual([contentFree]);
+  expect(changes(scoped)).toEqual([contentFree, contentFree]);
+  expect(await readCockpit(hub, ROUTE, guest.cookie)).toEqual({ status: 200, body: { sheet: null } });
+  const replayPath = `${feedPath}?after=${afterLinked}&epoch=${epoch}`;
+  const replay = await openFeed(hub, replayPath, guest.cookie);
+  await drain(replay);
+  expect(changes(replay)).toEqual([changes(scoped)[1]]);
 
   grants.set(TOPIC_ID, PERSON.id, "none", "owner", 1);
   expect((await put({ expectedVersion: 3, sheet: sheet() })).status).toBe(200);
   await drain(scoped);
-  expect(changes(scoped)).toEqual([contentFree]);
+  expect(changes(scoped)).toEqual([contentFree, contentFree]);
+  const afterRevocation = await openFeed(hub, replayPath, guest.cookie);
+  await drain(afterRevocation);
+  expect(frames(afterRevocation).some(frame => frame.type === "feed.reset")).toBe(false);
+  expect(changes(afterRevocation)).toEqual([]);
   const after = await readCockpit(hub, briefPath, owner);
   expect(after).toEqual(before);
   expect(after.status).toBe(200);
@@ -442,6 +518,20 @@ it("on the 51st write drops only the oldest version", async () => {
   })).toEqual(
     Array.from({ length: 50 }, (_, index) => [index + 2, `Kite update ${index + 2}.`]),
   );
+});
+
+it("rolls back the 51st insert when pruning fails", async () => {
+  for (let latest = 0; latest < 50; latest++) {
+    expect(await put({ expectedVersion: latest, sheet: sheet() })).toEqual({ status: 200, body: { version: latest + 1 } });
+  }
+  hub.store.db.exec(`CREATE TEMP TRIGGER fail_overview_prune BEFORE DELETE ON overview_sheets
+    BEGIN SELECT RAISE(FAIL, 'Sample pruning failure'); END`);
+  expect((await put({ expectedVersion: 50, sheet: sheet() })).status).toBe(500);
+  expect(await readAsManager()).toEqual({ status: 200, body: { version: 50, sheet: sheet() } });
+  const versions = hub.store.db.prepare("SELECT version FROM overview_sheets ORDER BY version").pluck();
+  expect(versions.all()).toEqual(Array.from({ length: 50 }, (_, index) => index + 1));
+  hub.store.db.exec("DROP TRIGGER fail_overview_prune");
+  expect(await put({ expectedVersion: 50, sheet: sheet() })).toEqual({ status: 200, body: { version: 51 } });
 });
 
 it("migrates an existing database additively and preserves its data", () => {

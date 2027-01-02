@@ -279,6 +279,19 @@ export const valuesOf = (argv: readonly string[], name: string): string[] => fla
 const ATTESTED_FLAG_KIND: Record<string, string> = { test: "tests", manual: "manual", ui: "ui", data: "data", infra: "infra" };
 
 class Usage extends Error {}
+
+function checkOverviewNumbers(sheet: unknown): void {
+  const pending: [unknown, string][] = [[sheet, "/sheet"]];
+  while (pending.length > 0) {
+    const [value, path] = pending.pop()!;
+    if (typeof value === "number" && !Number.isFinite(value)) throw new Usage(`${path}: Use a finite number.`);
+    if (value !== null && typeof value === "object") {
+      for (const [key, child] of Object.entries(value)) {
+        pending.push([child, `${path}/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`]);
+      }
+    }
+  }
+}
 class Refused extends Error {
   readonly status: number;
   constructor(message: string, status: number) { super(message); this.name = "Refused"; this.status = status; }
@@ -332,12 +345,13 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
     const token = env.MORNDO_AGENT_TOKEN ?? "";
     if (!hub || !token) throw new Usage("set MORNDO_HUB (the hub's address) and MORNDO_AGENT_TOKEN (from `morndo agent-token new`)");
     const lane = outside || cmd === "overview" ? null : env.MORNDO_LANE?.trim() || (await io.lane());
-    const call = async (method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown, markdown?: string): Promise<Record<string, unknown>> => {
+    const call = async (method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown,
+      encoded?: { text: string; contentType: string }): Promise<Record<string, unknown>> => {
       let res: Response;
       try {
         res = await io.fetch(`${hub}${path}`, {
-          method, headers: { authorization: `Bearer ${token}`, ...(lane ? { "x-morndo-lane": lane } : {}), ...(path === USAGE_PATH && env.MORNDO_ACCOUNT ? { "x-morndo-account": env.MORNDO_ACCOUNT } : {}), ...(markdown !== undefined ? { "content-type": "text/markdown" } : body === undefined ? {} : { "content-type": "application/json" }) },
-          ...(markdown !== undefined ? { body: markdown } : body === undefined ? {} : { body: JSON.stringify(body) }),
+          method, headers: { authorization: `Bearer ${token}`, ...(lane ? { "x-morndo-lane": lane } : {}), ...(path === USAGE_PATH && env.MORNDO_ACCOUNT ? { "x-morndo-account": env.MORNDO_ACCOUNT } : {}), ...(encoded !== undefined ? { "content-type": encoded.contentType } : body === undefined ? {} : { "content-type": "application/json" }) },
+          ...(encoded !== undefined ? { body: encoded.text } : body === undefined ? {} : { body: JSON.stringify(body) }),
         });
       } catch (e) {
         throw new Unreachable(outside ? "can't reach the hub" : `can't reach the hub at ${hub}: ${(e as Error).message}`);
@@ -507,9 +521,12 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
         if (Buffer.byteLength(raw) > OVERVIEW_MAX_BYTES) throw new Usage(tooLarge);
         let sheet: unknown;
         try { sheet = JSON.parse(raw); } catch { throw new Usage("the overview file is not JSON"); }
+        checkOverviewNumbers(sheet);
         const before = dry ? null : await current();
         const expectedVersion = before?.sheet == null ? 0 : before.version;
-        const result = await call("PUT", COCKPIT_OVERVIEW + (dry ? "?dry=1" : ""), { expectedVersion, sheet });
+        const result = await call("PUT", COCKPIT_OVERVIEW + (dry ? "?dry=1" : ""), undefined, {
+          contentType: "application/json", text: `{"expectedVersion":${JSON.stringify(expectedVersion)},"sheet":${raw}}`,
+        });
         if (typeof result.version !== "number" || !Number.isSafeInteger(result.version) || result.version < 1) {
           throw new Unreachable("the hub didn't confirm an overview version");
         }
@@ -795,7 +812,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
           }
           if (file !== undefined && !io.readFile) throw new Usage("cannot read the Markdown file");
           const d = await call(action === "facts" ? "GET" : "POST", `/api/agent/brief/${action}`, undefined,
-            file === undefined ? undefined : await io.readFile!(file));
+            file === undefined ? undefined : { contentType: "text/markdown", text: await io.readFile!(file) });
           if (asJson) io.out(JSON.stringify(d));
           else if (action === "facts") {
             if (typeof d.since === "string") io.out(`Since ${d.since}`);

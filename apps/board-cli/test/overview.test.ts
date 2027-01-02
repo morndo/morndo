@@ -14,6 +14,7 @@ const cockpitPath = "/api/cockpit/overview";
 
 function cli(args: string[], replies: Response[], input = JSON.stringify(sheet)) {
   const calls: { method?: string; path: string; body: unknown }[] = [];
+  const bodies: string[] = [];
   const files: string[] = [];
   const output: string[] = [];
   const errors: string[] = [];
@@ -22,6 +23,7 @@ function cli(args: string[], replies: Response[], input = JSON.stringify(sheet))
     readFile: async path => { files.push(path); return input; },
     fetch: async (url, init) => {
       const target = typeof url === "string" ? new URL(url) : url instanceof URL ? url : new URL(url.url);
+      if (typeof init?.body === "string") bodies.push(init.body);
       calls.push({
         ...(init?.method !== undefined ? { method: init.method } : {}),
         path: target.pathname + target.search,
@@ -31,7 +33,7 @@ function cli(args: string[], replies: Response[], input = JSON.stringify(sheet))
     },
     out: line => output.push(line), err: line => errors.push(line),
   });
-  return { done, calls, files, output, errors };
+  return { done, calls, bodies, files, output, errors };
 }
 
 it("reads the current version and sends the whole file using PUT", async () => {
@@ -56,6 +58,23 @@ it("validates stdin in dry mode and prints the current sheet as JSON on show", a
   const show = cli(["show"], [Response.json({ sheet: null })]);
   expect(await show.done).toBe(0);
   expect(JSON.parse(show.output[0]!)).toEqual({ sheet: null });
+});
+
+it.each([false, true])("refuses a non-finite sheet number before any request (dry=%s)", async dry => {
+  const input = JSON.stringify(sheet).replace("[100,0,", "[1e400,0,");
+  const { done, calls, errors } = cli(["push", "-", ...(dry ? ["--dry"] : [])],
+    [Response.json({ sheet: null, version: 1 }), Response.json({ version: 1 })], input);
+  expect(await done).toBe(2);
+  expect(calls).toEqual([]);
+  expect(errors.join(" ")).toContain("/sheet/work/providers/0/days/0/hours/0");
+});
+
+it("preserves finite numbers in the request body", async () => {
+  const numbers = "[0.100000000000000001,-0,";
+  const input = JSON.stringify(sheet).replace("[100,0,", numbers);
+  const { done, bodies } = cli(["push", "-", "--dry"], [Response.json({ version: 1 })], input);
+  expect(await done).toBe(0);
+  expect(bodies[0]).toContain(numbers);
 });
 
 it("prints the server's field pointer and refuses a stale write without retrying", async () => {

@@ -12,9 +12,9 @@ morndo-board overview push overview.json
 
 ## What to write
 
-Start with `at` (an ISO timestamp with an offset or `Z`) and a one-sentence `lede` or `null`. Include `projects`, `burns`, `shipped`, and `work` even when empty. Set `shippedSince` to an ISO timestamp with an offset or `Z` for the Shipped heading.
+Start with `at` (an ISO timestamp with an offset or `Z`) and a one-sentence `lede` or `null`. Include `projects`, `burns`, `shipped`, and `work` even when empty. Set `shippedSince` to an ISO timestamp with an offset or `Z` for the Shipped heading. Timestamps can be up to 40 characters.
 
-The phone shows status lines as plain text without making links. Bare hostnames, file names, list markers, underscores, asterisks, backticks, and characters such as `&`, `<`, and `>` appear as typed. The hub rejects control characters, HTML tags, URLs with a scheme, and credentials.
+The phone shows status lines as plain text without making links. Bare hostnames, file names, labels such as `Data:3 rows`, list markers, underscores, asterisks, backticks, and characters such as `&`, `<`, and `>` appear as typed. The hub rejects malformed Unicode, control characters, HTML tags, links such as `https://example.test` or `mailto:desk@example.test`, and credentials.
 
 The validator accepts currency symbols and amounts as text. Keep money, decisions, and orders out of the sheet as a writing rule. Use the normal decision and task workflows for items that need action.
 
@@ -28,11 +28,12 @@ List projects in the order you want readers to see them. Each project needs a un
 Use the project’s sheet ID in each burn’s `{project, title, detail, at}` and each shipped row’s `{project, text, at}`. Each shipped row’s `at` must be at or after `shippedSince`. The sheet can hold up to 20 projects and 60 rows in each of `burns` and `shipped`.
 
 For work, use `{"zone":"UTC","providers":[]}` when there is no activity data. Use an IANA zone such as `Europe/Paris`. List up to six providers with a `provider` name and up to 14 `days` each. A day has a `date` and `hours`. Set `hours` to `null` if the day is unknown. Otherwise give exactly 24 values in local hour order. Use 0 to 100 for the percentage of that provider’s busiest hour in the sheet, and `null` for any unknown hour or hour that starts after the sheet’s `at` in the work zone.
+For daylight-saving changes, use `null` for a skipped hour and combine both occurrences of a repeated hour in one slot capped at 100.
 
 Text limits are measured in Unicode characters. Names, step names, provider names, `who`, `title`, and `label` allow 80 characters. Health and part words and metric `value` allow 40. Lines, the lede, `what`, `sub`, and shipped `text` allow 240. A burn’s `detail` allows 600. Project IDs, row project references, and the work zone allow 80.
 
 ## Who can read it
 
-Link a project to its cockpit topic to share it with that topic’s readers. They can see that project’s details, burns, and shipped rows. Unlinked projects, the office lede, and aggregate work activity are visible to whole-office readers, including the owner and Manager. Keep each shared project’s text about that project. When a sheet changes, open apps receive a content-free notification for readers who can see something in the saved sheet.
+Link a project to its cockpit topic to share it with that topic’s readers. They can see that project’s details, burns, and shipped rows. Unlinked projects, the office lede, aggregate work activity, and the sheet version are visible to whole-office readers, including the owner and Manager. A topic reader’s ETag follows their visible view, and their response is `{"sheet":null}` when they can see no projects. Keep each shared project’s text about that project. When a sheet changes, open apps receive a content-free notification for readers who can see the new sheet or could see the sheet it replaced. The hub rechecks topic access when replaying notifications.
 
 The sheet limit is 256 KiB of UTF-8 JSON. If the hub rejects a field, the command prints a JSON Pointer such as `/sheet/projects/0/next/day`. Fix that field and run the dry check again.

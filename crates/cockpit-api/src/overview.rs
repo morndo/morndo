@@ -28,6 +28,7 @@ fn timestamp(_: &mut SchemaGenerator) -> Schema {
     json_schema!({
         "type": "string",
         "format": "date-time",
+        "maxLength": 40,
         "pattern": "T.*(?:Z|[+-][0-9]{2}:[0-9]{2})$"
     })
 }
@@ -36,7 +37,7 @@ fn version(_: &mut SchemaGenerator) -> Schema {
     json_schema!({ "type": "integer", "format": "uint64", "minimum": 1 })
 }
 
-/// The current sheet as the caller may read it, with its version when a sheet exists.
+/// The current sheet as the caller may read it, with its version for whole-office readers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct OverviewView {
     pub sheet: Present<OverviewSheet>,
