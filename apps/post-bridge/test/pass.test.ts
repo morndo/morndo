@@ -377,6 +377,8 @@ it.skipIf(!realBin)("runs both directions with the real post and mailbox", async
   await good();
   expect(await messages()).toEqual([expect.objectContaining({ text: "The sample shed is open.", level: "later" })]);
   const [request] = await requests();
+  const exportedDraft = JSON.parse((await ours(["approval", id, "--json"])).stdout);
+  expect(await show(request!.id)).toMatchObject({ letter: exportedDraft, letterDelivery: { state: "open" } });
   await action(request!.id, "decision.choose", { option: "A" });
   await good();
   expect(JSON.parse((await theirs(["read", "--json"])).stdout).letter).toBeNull();
