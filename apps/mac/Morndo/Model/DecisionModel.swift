@@ -42,9 +42,14 @@ final class QueueModel {
         let requestedAt = Date.now
         do {
             let loaded = try await hub.read(Cockpit.DecisionQueueView.self, "/decisions")
-            details = await DecisionModel.readDetails(
-                for: loaded.items.filter { $0.state == .open && $0.laterUntil == nil && $0.canDecide }.map(\.id), hub: hub
-            )
+            let active = loaded.items.filter { $0.state == .open && $0.laterUntil == nil && $0.canDecide }
+            #if os(macOS)
+            // Only tasks need their detailed Later offers. Decisions carry their inline label on the row.
+            let ids = active.filter { $0.need == .task && $0.letterDelivery == nil }.map(\.id)
+            #else
+            let ids = active.map(\.id)
+            #endif
+            details = await DecisionModel.readDetails(for: ids, hub: hub)
             view = loaded
             offersReadAt = hub.now(at: requestedAt) ?? requestedAt
             failure = nil
@@ -75,7 +80,9 @@ final class QueueModel {
 
     func approveLabel(for id: Cockpit.DecisionId) -> String {
         #if os(macOS)
-        guard items.first(where: { $0.id == id })?.letterDelivery == nil else { return "" }
+        guard let row = items.first(where: { $0.id == id }), row.letterDelivery == nil,
+              row.state == .open, row.laterUntil == nil, row.canDecide else { return "" }
+        if let label = row.approveLabel { return label }
         #endif
         guard let detail = details[id] else { return "" }
         return DecisionModel.inlineLabel(for: detail)

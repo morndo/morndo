@@ -49,6 +49,7 @@ export const parts = [
     "DecisionReplyTests",
     "LaneGrantAndModelTests",
     "LaneWindowTests",
+    "LetterDecisionUITests",
     "NewLaneTests",
     "OwnPagesUITests",
     "PaletteChatTests",

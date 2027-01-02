@@ -1462,6 +1462,12 @@ export class World {
     seed("sample-letter-future-format", cases.length + 2, cases[0], 2);
   }
 
+  private inlineApprovalLabel(decision: DecisionView): string {
+    if (decision.letter || decision.letterSummary || decision.letterDelivery || decision.state !== "open") return "";
+    if (decision.need === "task" && !decision.options?.length) return decision.doneLabel ?? "Done";
+    return decision.blocks?.length ? "" : decision.approveLabel;
+  }
+
   private queue(viewer: Actor): DecisionQueueView {
     const owner = viewer.id === this.owner.id;
     const items = [...this.decisions.values()].filter(d => this.fullTopic(d.topicId, viewer)).map(d => ({
@@ -1469,6 +1475,7 @@ export class World {
       canDecide: this.hasDecisionRight(d, viewer) && (!d.letterDelivery || d.state === "open"),
       ...(d.letterDelivery && owner ? { letterDelivery: d.letterDelivery } : {}), need: d.need ?? "decision" as const,
       laterUntil: owner ? d.laterUntil ?? null : null, doneLabel: d.doneLabel ?? null,
+      approveLabel: this.inlineApprovalLabel(d),
       dueAt: d.dueAt, minutes: d.minutes, ifNoAnswer: d.ifNoAnswer,
     }));
     const group = (item: typeof items[number]) =>
@@ -1516,6 +1523,7 @@ export class World {
       id: d.id, topicId: d.topicId, topicName: d.topicName, title: d.title, dueAt: d.dueAt, whyYours: d.whyYours ?? "",
       context: this.decisionDetail(d, viewer, d.cardContext), minutes: d.minutes, doneNote: d.doneNote, laneId: d.laneId, state: d.state, rule: d.rule, proposer: d.proposer,
       canDecide: true, need: d.need ?? "decision", laterUntil: null, doneLabel: d.doneLabel ?? null,
+      approveLabel: this.inlineApprovalLabel(d),
     }));
     const open = view.decisions.filter(d => d.state === "open");
     view.openCount = open.length;
@@ -1815,7 +1823,7 @@ export class World {
       const decision = goal.decision?.decisionId && this.decisions.get(goal.decision.decisionId);
       // As the decision's own page says it: the owner always may, a teammate through a decision right.
       if (goal.decision) goal.decision.canDecide = decision ? this.hasDecisionRight(decision, viewer) : viewer.id === this.owner.id;
-      if (goal.decision && decision && (decision.state !== "open" || !this.hasDecisionRight(decision, viewer))) {
+      if (goal.decision && decision && (decision.state !== "open" || decision.letter || decision.letterSummary || decision.letterDelivery || !this.hasDecisionRight(decision, viewer))) {
         goal.decision.approveLabel = null;
       }
       if (goal.decision && decision && decision.state === "approved") {

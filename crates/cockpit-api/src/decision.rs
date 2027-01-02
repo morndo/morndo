@@ -165,6 +165,10 @@ pub struct Provenance {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueItem {
+    /// Inline approval or completion label. An empty label requires opening the question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approve_label: Option<String>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub letter_delivery: Option<LetterDelivery>,
 

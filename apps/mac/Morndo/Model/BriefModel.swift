@@ -29,9 +29,11 @@ final class BriefModel {
             let loaded = try await hub.read(Cockpit.BriefView.self, "/brief")
             let receivedAt = Date()
             onReadDecisions(loaded.decisions)
+            #if !os(macOS)
             details = await DecisionModel.readDetails(
-                for: loaded.decisions.filter { $0.state == .open && $0.canDecide && (Self.reviewEveryDecision || $0.rule == nil) }.map(\.id), hub: hub
+                for: loaded.decisions.filter { $0.state == .open && $0.canDecide && $0.rule == nil }.map(\.id), hub: hub
             )
+            #endif
             let writtenChanged = view?.written != loaded.written
             view = loaded
             readAt = receivedAt
@@ -44,19 +46,16 @@ final class BriefModel {
 
     func detail(for id: Cockpit.DecisionId) -> Cockpit.DecisionView? { details[id] }
 
-    private static let reviewEveryDecision = {
-        #if os(macOS)
-        true
-        #else
-        false
-        #endif
-    }()
-
     var lede: String { view?.lede ?? "" }
     func approveLabel(for id: Cockpit.DecisionId) -> String {
+        #if os(macOS)
+        guard let row = view?.decisions.first(where: { $0.id == id }), row.state == .open, row.canDecide else { return "" }
+        return row.approveLabel ?? (row.rule == nil ? "" : "Approve")
+        #else
         if let detail = details[id] { return DecisionModel.inlineLabel(for: detail) }
-        if Self.reviewEveryDecision || view?.decisions.contains(where: { $0.id == id && $0.rule == nil }) == true { return "" }
+        if view?.decisions.contains(where: { $0.id == id && $0.rule == nil }) == true { return "" }
         return "Approve"
+        #endif
     }
 
     /// Whether the hub sent a picture for the day.

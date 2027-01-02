@@ -81,6 +81,14 @@ function openCard(ask: EscalationView, until: number | null) {
   };
 }
 
+function inlineApprovalLabel(ask: EscalationView, doneLabel: string | null): string {
+  if (ask.letterDelivery || ask.brief && !isTaskBrief(ask.brief) && (ask.brief.letter || ask.brief.letterSummary)) return "";
+  if (doneLabel) return doneLabel;
+  const brief = ask.brief && !isTaskBrief(ask.brief) ? ask.brief : null;
+  if (brief && readableBlocks(brief).length) return "";
+  return cardOf({ ...ask, brief }).quickAnswers.length ? recommendedOption(ask)?.label ?? "" : "";
+}
+
 function cardDetails(ask: EscalationView) {
   return {
     topicId: "owner-asks",
@@ -98,6 +106,7 @@ export function decisionsView(asks: readonly EscalationView[], later: LaterFor =
   const items = [...open, ...asks.filter(ask => ask.letterDelivery && ask.letterDelivery.state !== "open")].map(ask => {
     const card = openCard(ask, awaitsOwner(ask) ? later(ask) : null);
     return { ...card, state: decisionState(ask), canDecide: card.canDecide && awaitsOwner(ask),
+      approveLabel: awaitsOwner(ask) ? inlineApprovalLabel(ask, card.doneLabel) : "",
       ...(ask.letterDelivery ? { letterDelivery: ask.letterDelivery } : {}),
       dueAt: ask.deadline === null ? null : stamp(ask.deadline), minutes: ask.minutes, ifNoAnswer: ask.ifNoAnswer,
       target: { kind: "decision" as const, id: card.id }, goalChange: null };
@@ -106,7 +115,11 @@ export function decisionsView(asks: readonly EscalationView[], later: LaterFor =
 }
 
 export function briefDecisions(asks: readonly EscalationView[], later: LaterFor = noLater): BriefDecision[] {
-  return orderedOpen(asks.filter(ask => later(ask) === null), noLater).map(ask => ({ ...openCard(ask, null), ...cardDetails(ask), doneNote: "", context: ask.summary ?? ask.context ?? "" }));
+  return orderedOpen(asks.filter(ask => later(ask) === null), noLater).map(ask => {
+    const card = openCard(ask, null);
+    return { ...card, ...cardDetails(ask), approveLabel: inlineApprovalLabel(ask, card.doneLabel),
+      doneNote: "", context: ask.summary ?? ask.context ?? "" };
+  });
 }
 
 const numberText = (text: string) => stripInlineMarkdown(text).replaceAll("\\|", "|");

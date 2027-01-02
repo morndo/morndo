@@ -80,6 +80,11 @@ private final class ObservedApprovalVault: LetterVault, Sendable {
         let queue = QueueModel(hub: hub)
         await queue.load()
         #expect(queue.approveLabel(for: "d1").isEmpty)
+        hub.reply(Path.brief, fixture: "brief") { brief in
+            var decisions = brief["decisions"] as! [[String: Any]]
+            decisions[0]["approveLabel"] = ""
+            brief["decisions"] = decisions
+        }
         let brief = BriefModel(hub: hub)
         await brief.load()
         #expect(brief.approveLabel(for: "d1").isEmpty)
