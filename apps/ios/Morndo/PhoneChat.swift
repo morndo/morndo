@@ -29,6 +29,18 @@ final class PhoneChat {
         chat.newestIsMine(me: me) || followNewest
     }
 
+    // Shared by the tab and the Manager switch inside an agent's page.
+    var openedTranscript = false
+    var bookmark: Cockpit.MessageId?
+
+    func readKey(for reader: Cockpit.PersonId, office: String) -> String? {
+        guard let draftFile, let thread = chat.thread else { return nil }
+        return "phone.read." + PhoneDraftFile.digest(
+            [draftFile.url.deletingLastPathComponent().lastPathComponent, draftFile.url.lastPathComponent,
+             office, reader.rawValue, thread.id.rawValue].joined(separator: "\0")
+        )
+    }
+
     var atBottom = true {
         didSet { chat.setNearBottom(atBottom) }
     }
@@ -118,6 +130,8 @@ final class PhoneChat {
     }
 
     private func open() {
+        openedTranscript = false
+        bookmark = nil
         chat.open(page)
         if let draftFile, chat.draft.isEmpty, chat.draftAttempt == nil {
             do {

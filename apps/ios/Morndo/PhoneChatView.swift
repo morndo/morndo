@@ -5,6 +5,7 @@ struct PhoneChatView<Header: View, Footer: View>: View {
     let conversation: PhoneChat
     let zone: TimeZone
     let me: Cockpit.PersonId?
+    var office: String = ""
     var capture: Int? = nil
     var selected = true
     var topRequest = 0
@@ -16,6 +17,53 @@ struct PhoneChatView<Header: View, Footer: View>: View {
     @State private var position = ScrollPosition()
     @State private var preview = PhoneChatPreview()
     @State private var showsRecords = true
+
+    private typealias ID = Cockpit.MessageId
+    private var jump: ID? {
+        get { conversation.bookmark }
+        nonmutating set { conversation.bookmark = newValue }
+    }
+    @State private var search: UUID?
+    @State private var origins: [ID: CGFloat] = [:]
+    @State private var viewport = CGRect.zero
+    @State private var height: CGFloat = 0
+    @State private var seekingEnd = true
+    @State private var scrollHeight: CGFloat = 0
+    @AccessibilityFocusState private var focus: ID?
+    @Environment(\.scenePhase) private var phase
+
+    private var jumps: PhoneJumps { PhoneJumps(conversation.messages, me: me) }
+    private var active: Bool { selected && phase == .active }
+    private var readKey: String? { me.flatMap { conversation.readKey(for: $0, office: office) } }
+
+    // A short answer still needs enough room to put the question at the top.
+    private var tail: CGFloat {
+        guard let jump, let start = origins[jump] else { return 0 }
+        return max(0, viewport.height - (height - start))
+    }
+
+    private struct Layout: Equatable {
+        let viewport: CGRect
+        let height: CGFloat
+    }
+
+    private struct Destination: Equatable {
+        let id: ID?
+        let y: CGFloat
+        let window: CGFloat
+    }
+
+    // During a prepend, or when adding room under a short answer, the row
+    // can exist before the scroll view accepts its new range of offsets.
+    private var destination: Destination? {
+        guard selected, viewport.height > 0, search == nil else { return nil }
+        if let jump, let y = origins[jump] {
+            guard scrollHeight >= y + viewport.height - 1 else { return nil }
+            return Destination(id: jump, y: y, window: viewport.height)
+        }
+        guard conversation.followNewest, jump == nil else { return nil }
+        return Destination(id: nil, y: height, window: viewport.height)
+    }
 
     private var chat: ChatModel { conversation.chat }
     private var managerPage: Bool { source == nil }
@@ -34,46 +82,210 @@ struct PhoneChatView<Header: View, Footer: View>: View {
                     .padding(.horizontal, 20)
                     .padding(.vertical, 16)
                     .phoneCaptureReady(capture)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
                     Color.clear.frame(height: 0).id("conversation-end")
+                    Color.clear.frame(height: tail)
+                }
+                .coordinateSpace(name: "transcript")
+                .onPreferenceChange(RowOrigins.self) { values in
+                    origins = values
                 }
             }
             .scrollPosition($position)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(.top, for: .alignment)
             .defaultScrollAnchor(conversation.followNewest ? .bottom : nil, for: .sizeChanges)
-            .onScrollGeometryChange(for: Bool.self) { scroll in
-                scroll.visibleRect.maxY >= scroll.contentSize.height - 24
-            } action: { _, near in
-                if selected { conversation.atBottom = near }
+            .onScrollGeometryChange(for: Layout.self) {
+                Layout(viewport: $0.visibleRect, height: $0.contentSize.height)
+            } action: { _, layout in
+                viewport = layout.viewport
+                scrollHeight = layout.height
+                updateBottom()
             }
-            .onChange(of: conversation.messages.last?.id) { _, last in
-                guard last != nil, conversation.followsLastRow(me: me) else { return }
-                scrollToEnd()
+            .onScrollPhaseChange { _, next in
+                if next == .tracking || next == .interacting {
+                    stopSearch()
+                    seekingEnd = false
+                    jump = nil
+                }
             }
+            // The first pass can still have the loading row's bounds. Wait for
+            // the scroll view to adopt the new rows and any short-answer space.
+            .task(id: destination) {
+                guard let destination else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                if let id = destination.id {
+                    position.scrollTo(y: destination.y)
+                    focus = id
+                } else {
+                    scrollToEnd()
+                }
+            }
+            .onChange(of: active, initial: true) {
+                if active { openConversation() } else { stopSearch() }
+            }
+            .onChange(of: jumps, initial: true) {
+                if active { openConversation() }
+            }
+            .onChange(of: readKey) { if active { openConversation() } }
             .onChange(of: conversation.arrivedSend) { _, id in
-                guard let id else { return }
+                guard selected, let id else { return }
+                jump = nil
                 if id == conversation.messages.last?.id {
                     scrollToEnd()
                 } else {
                     position.scrollTo(id: id, anchor: .bottom)
                 }
             }
-            .onChange(of: selected) {
-                if selected && conversation.followNewest { scrollToEnd() }
-            }
             .onChange(of: topRequest) {
-                if selected { position.scrollTo(edge: .top) }
+                if selected {
+                    stopSearch()
+                    seekingEnd = false
+                    jump = nil
+                    position.scrollTo(edge: .top)
+                }
             }
             .refreshable { await refresh() }
             .quickLookPreview($preview.url)
             .onChange(of: preview.url) { old, _ in preview.remove(old) }
-            .onDisappear { preview.dismiss() }
+            .onDisappear {
+                stopSearch()
+                preview.dismiss()
+            }
+            if conversation.canWrite { navigation }
         }
         .foregroundStyle(PhoneColor.text)
     }
 
+    private var above: Bool {
+        guard let first = jumps.own.first, let y = origins[first] else { return chat.nextCursor != nil }
+        return y < viewport.minY - 1
+    }
+
+    @ViewBuilder private var navigation: some View {
+        let up = above || !conversation.atBottom || jump != nil || search != nil
+        if up {
+            HStack(spacing: 8) {
+                if search != nil {
+                    ProgressView().accessibilityLabel("Reading earlier messages")
+                } else if !jumps.own.isEmpty || chat.nextCursor != nil {
+                    let label = jump == nil ? "Jump to your last message" : "Jump to your message before that"
+                    control(label, icon: "arrow.up") { findQuestion() }
+                }
+                if !conversation.atBottom {
+                    control("Newest message", icon: "arrow.down") {
+                        stopSearch()
+                        jump = nil
+                        conversation.atBottom = true
+                        scrollToEnd()
+                        focus = conversation.messages.last?.id
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 4)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func control(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 18, weight: .medium))
+                .frame(width: 44, height: 44)
+                .background(PhoneColor.field, in: Circle())
+                .overlay(Circle().strokeBorder(PhoneColor.rim))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+    }
+
+    private func updateBottom() {
+        guard selected, search == nil, height > 0, viewport.height > 0 else { return }
+        let bottom = viewport.maxY >= height - 2
+        guard jump == nil else { return }
+        if bottom { seekingEnd = false }
+        if seekingEnd && !bottom && conversation.atBottom { return }
+        if conversation.atBottom != bottom { conversation.atBottom = bottom }
+        if bottom && active && conversation.openedTranscript { remember() }
+    }
+
+    private func remember() {
+        guard let readKey else { return }
+        let defaults = UserDefaults.standard
+        let mark = jumps.mark
+        if defaults.string(forKey: readKey) != mark { defaults.set(mark, forKey: readKey) }
+    }
+
+    private func openConversation() {
+        guard chat.thread != nil, !office.isEmpty, let readKey, !conversation.messages.isEmpty else { return }
+        if !conversation.openedTranscript {
+            conversation.openedTranscript = true
+            let seen = UserDefaults.standard.string(forKey: readKey)
+            if let target = jumps.unread(since: seen) {
+                move(to: target)
+                return
+            }
+            if let seen, seen != jumps.mark && jumps.own.isEmpty && jumps.answer != nil && chat.nextCursor != nil {
+                findQuestion(unread: seen)
+                return
+            }
+        }
+        if conversation.atBottom && jump == nil && search == nil {
+            remember()
+            scrollToEnd()
+        }
+    }
+
+    private func stopSearch() {
+        // Let the shared page read finish. Cancelling its network request
+        // would show a read failure to somebody who simply started scrolling.
+        search = nil
+    }
+
+    private func findQuestion(unread: String? = nil) {
+        let current = jump
+        if let target = jumps.previous(current) {
+            move(to: target)
+            return
+        }
+        guard chat.nextCursor != nil, search == nil else { return }
+        conversation.atBottom = false
+        let request = UUID()
+        search = request
+        Task {
+            defer { if search == request { search = nil } }
+            while search == request, let cursor = chat.nextCursor {
+                await chat.loadEarlier()
+                guard search == request, chat.nextCursor != cursor else { return }
+                if let target = jumps.previous(current) {
+                    if let unread, jumps.unread(since: unread) == nil {
+                        scrollToEnd()
+                    } else {
+                        move(to: target)
+                    }
+                    return
+                }
+            }
+        }
+    }
+
+    private func move(to id: ID) {
+        conversation.atBottom = false
+        jump = id
+        focus = nil
+        if let destination {
+            position.scrollTo(y: destination.y)
+            focus = id
+        }
+    }
+
     private func scrollToEnd() {
         // A bound bottom edge counts the keyboard inset twice. Target the mark below the suggestions.
+        seekingEnd = true
         position.scrollTo(id: "conversation-end", anchor: .bottom)
     }
 
@@ -98,10 +310,18 @@ struct PhoneChatView<Header: View, Footer: View>: View {
             .frame(minHeight: 44)
         }
         let newest = conversation.messages.last { $0.author.kind == .person }?.id
-        LazyVStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 18) {
             ForEach(conversation.messages, id: \.id) { message in
                 PhoneChatRow(conversation: conversation, message: message, newestOwn: newest, zone: zone,
                              preview: preview, source: source, refresh: refresh)
+                    .accessibilityFocused($focus, equals: message.id)
+                    .background {
+                        GeometryReader { proxy in
+                            Color.clear.preference(key: RowOrigins.self, value: [
+                                message.id: proxy.frame(in: .named("transcript")).minY
+                            ])
+                        }
+                    }
             }
         }
         .scrollTargetLayout()
@@ -316,5 +536,13 @@ private final class PhoneChatPreview {
     func remove(_ file: URL?) {
         guard let file else { return }
         try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+    }
+}
+
+private struct RowOrigins: PreferenceKey {
+    static let defaultValue: [Cockpit.MessageId: CGFloat] = [:]
+
+    static func reduce(value: inout [Cockpit.MessageId: CGFloat], nextValue: () -> [Cockpit.MessageId: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, next in next })
     }
 }
