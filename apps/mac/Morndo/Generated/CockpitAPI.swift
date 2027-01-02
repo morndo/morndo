@@ -770,6 +770,8 @@ extension Cockpit {
     struct BriefDecision: Codable, Hashable, Sendable {
         /// Stable identifier for this record.
         var id: DecisionId
+        /// Inline approval or completion label. An empty label requires opening the question.
+        var approveLabel: String? = nil
         /// Whether this reader may decide. The owner always may. A reader with full topic access may
         /// decide through a decision right assigned to them for this rule, except on a goal change.
         /// When false, show the decision and name who decides, and hide Approve, Decline and Undo.
@@ -6039,6 +6041,8 @@ extension Cockpit {
     struct QueueItem: Codable, Hashable, Sendable {
         /// Stable identifier for this record.
         var id: DecisionId
+        /// Inline approval or completion label. An empty label requires opening the question.
+        var approveLabel: String? = nil
         /// Whether this reader may decide. The owner always may. A reader with full topic access may
         /// decide through a decision right assigned to them for this rule, except on a goal change.
         /// When false, show the decision and name who decides, and hide Approve, Decline and Undo.

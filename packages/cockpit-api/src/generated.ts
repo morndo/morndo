@@ -3800,6 +3800,10 @@ export interface WrittenBriefBlock {
  */
 export interface BriefDecision {
   /**
+   * Inline approval or completion label. An empty label requires opening the question.
+   */
+  approveLabel?: string | null;
+  /**
    * Whether this reader may decide. The owner always may. A reader with full topic access may
    * decide through a decision right assigned to them for this rule, except on a goal change.
    * When false, show the decision and name who decides, and hide Approve, Decline and Undo.
@@ -5760,6 +5764,10 @@ export interface DecisionQueueView {
  * via the `definition` "QueueItem".
  */
 export interface QueueItem {
+  /**
+   * Inline approval or completion label. An empty label requires opening the question.
+   */
+  approveLabel?: string | null;
   /**
    * Whether this reader may decide. The owner always may. A reader with full topic access may
    * decide through a decision right assigned to them for this rule, except on a goal change.

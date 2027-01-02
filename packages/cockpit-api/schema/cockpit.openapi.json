@@ -1397,6 +1397,13 @@
       "BriefDecision": {
         "description": "Brief decision for the cockpit.",
         "properties": {
+          "approveLabel": {
+            "description": "Inline approval or completion label. An empty label requires opening the question.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "canDecide": {
             "description": "Whether this reader may decide. The owner always may. A reader with full topic access may\ndecide through a decision right assigned to them for this rule, except on a goal change.\nWhen false, show the decision and name who decides, and hide Approve, Decline and Undo.",
             "type": "boolean"
@@ -12165,6 +12172,13 @@
       "QueueItem": {
         "description": "Queue item for the cockpit.",
         "properties": {
+          "approveLabel": {
+            "description": "Inline approval or completion label. An empty label requires opening the question.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "canDecide": {
             "description": "Whether this reader may decide. The owner always may. A reader with full topic access may\ndecide through a decision right assigned to them for this rule, except on a goal change.\nWhen false, show the decision and name who decides, and hide Approve, Decline and Undo.",
             "type": "boolean"

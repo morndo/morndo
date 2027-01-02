@@ -68,6 +68,11 @@ it("stores the complete letter and refuses edits, malformed fields and unsigned 
   expect((await x.file(token, { ...drafted(Date.now()), letter: { ...letter, body: "a".repeat(8193) } })).status).toBe(422);
   const { id, card } = await x.open(token);
   expect((await x.view(card)).body).toMatchObject({ letter, letterDelivery: { state: "open" } });
+  const cookie = await x.cookie();
+  const brief = await readCockpit(hub, "/api/cockpit/brief", cookie);
+  const queue = await readCockpit(hub, "/api/cockpit/decisions", cookie);
+  expect(brief.body).toMatchObject({ decisions: expect.arrayContaining([expect.objectContaining({ id: card, approveLabel: "" })]) });
+  expect(queue.body).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ id: card, approveLabel: "" })]) });
   expect((await x.agent(token, "/" + id, "PUT", drafted(Date.now()))).status).toBe(409);
   expect((await x.action(card, {})).body).toMatchObject({ code: "letter_signature_required", detail: "This letter needs the next version of Morndo for Mac. Nothing was sent." });
   const signed = testOwner().approve(letter);
