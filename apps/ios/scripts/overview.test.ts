@@ -8,7 +8,7 @@ const route = "/api/cockpit/overview";
 const at = "2026-10-04T11:00:00Z";
 
 // Both tests share this response. Only the JSON body goes in the app fixtures.
-test("the phone fixture matches the office overview read through the hub", async t => {
+await test("the phone fixture matches the office overview read through the hub", async t => {
   const hub = await startInProcessHub({ now: () => Date.parse(at) });
   t.after(() => hub.close());
   const headers = { cookie: `__Host-morndo=${await hub.cookie()}` };
