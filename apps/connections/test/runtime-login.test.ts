@@ -132,9 +132,8 @@ describe("subscription login", () => {
   });
 
   it.each([
-    ["a tick", "  ✓  Logged in (unable to fetch user details)\n"],
+    ["a tick", "  ✓  LOGGED IN (UNABLE TO FETCH USER DETAILS)\n"],
     ["a login banner", "✓ Login successful!\nLogged in (unable to fetch user details)\n"],
-    ["an empty identity", "✓ Logged in as \n"],
   ])("launches Cursor when status has %s and no user details", async (_name, stdout) => {
     const dir = mkdtempSync(join(tmpdir(), "morndo-login-"));
     dirs.push(dir);
@@ -147,6 +146,22 @@ describe("subscription login", () => {
     };
     expect(await cursor.loginStatus(dir)).toBe("ok");
     await expect(cursor.execute(plan, [])).resolves.toMatchObject({ status: 0 });
+  });
+
+  it.each([
+    ["an expired session", "Logged in (session expired; please log in again)\n"],
+    ["an API key in brackets", "Logged in (API key)\n"],
+    ["a suffix on the fallback status", "Logged in (unable to fetch user details) (expired)\n"],
+    ["an empty identity", "✓ Logged in as \n"],
+    ["an email and an API key on stdout", "Logged in as demo@example.com\nUsing an API key\n"],
+    ["fallback status and an API key on stderr", "Login successful!\nLogged in (unable to fetch user details)\n", "WARNING: API_KEY mode\n"],
+    ["a JSON method and an API key on stderr", '{"authMethod":"cursor.com"}\n', "Using an API key\n"],
+  ] as const)("refuses Cursor subscription status with %s", async (_name, stdout, stderr: string = "") => {
+    const dir = mkdtempSync(join(tmpdir(), "morndo-login-"));
+    dirs.push(dir);
+    const bin = join(dir, "agent.mjs");
+    writeFileSync(bin, `process.stdout.write(${JSON.stringify(stdout)});\nprocess.stderr.write(${JSON.stringify(stderr)});\n`);
+    await expect(assertSubscription(bin, ["status"], {}, "cursor")).rejects.toThrow("not the subscription");
   });
 
   it("names a denied or killed status check instead of a missing binary or a sign-out", async () => {

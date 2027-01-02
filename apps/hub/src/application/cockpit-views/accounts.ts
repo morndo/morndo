@@ -252,9 +252,25 @@ export function accountViews(input: {
     if (account.kind !== "claude" || nextByNode.has(account.node)) continue;
     nextByNode.set(account.node, nextLaneAccount(forLanes, account.node, input.now));
   }
-  const available = [...accounts, ...usageOnly].filter(account => account.state === "signedIn" || account.state === "limit"
+  const candidates = [...accounts, ...usageOnly].filter(account => account.state === "signedIn" || account.state === "limit"
     || (account.state === "unknown" && (account.kind === "codex" || account.kind === "cursor" || account.kind === "claude")
       && (account.meters.length > 0 || atLimit(usageByLogin.get(account.id), account.meters)))).sort(order);
+  // A shared reading needs at most one unknown login to show it. Prefer the node with a good read, then the current order.
+  const signedInReadings = new Set<string>();
+  const unknownByReading = new Map<string, { account: AccountItem; reportedByNode: boolean }>();
+  for (const account of candidates) {
+    const usage = usageByLogin.get(account.id);
+    if (!usage) continue;
+    if (account.state !== "unknown") {
+      signedInReadings.add(usage.account);
+      continue;
+    }
+    const reportedByNode = usage.sources?.some(source => source.asOf !== null && source.node === account.node) ?? false;
+    const previous = unknownByReading.get(usage.account);
+    if (!previous || (reportedByNode && !previous.reportedByNode)) unknownByReading.set(usage.account, { account, reportedByNode });
+  }
+  const unknownRows = new Set([...unknownByReading].filter(([name]) => !signedInReadings.has(name)).map(([, { account }]) => account));
+  const available = candidates.filter(account => account.state !== "unknown" || unknownRows.has(account));
   const keyLabels = new Map<string, number>();
   for (const account of available) {
     if (account.kind !== "apiKey") continue;

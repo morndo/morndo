@@ -589,6 +589,26 @@ const rowsOf = async (rig: Awaited<ReturnType<typeof start>>) => {
     .map(({ name, state, meters }) => [name, state, meters.map(meter => [meter.what, meter.used])]);
 };
 
+it.each([
+  ["the reporting node when both logins are unknown", "unknown", true, "south"],
+  ["the first node when the reading has no node", "unknown", false, "north"],
+  ["the signed-in node even when the other node reported", "ok", true, "north"],
+] as const)("shows one Cursor Usage row for %s", async (_name, signedIn, namesNode, expectedNode) => {
+  const unknown: AccountRow = { name: "main", signedIn: "unknown", retired: false, email: null, plan: null };
+  const rig = await start({
+    north: { cursor: [signedIn === "ok" ? row("main", "editor@example.com", "Birch") : unknown] },
+    south: { cursor: [unknown] },
+  });
+  if (namesNode) {
+    await rig.reading("cursor", [{ id: "Cursor models (weekly)", used_percent: 60, resets_at: WEEK_RESET / 1_000 }], "south", "cli-screen");
+  } else {
+    await statusLine(rig, "cursor", { limits: cursorWindows(60, 8).limits.slice(0, 1) });
+  }
+  expect(await rowsOf(rig)).toEqual([
+    [`Cursor · main (${expectedNode})`, "standingBy", [["Cursor models (weekly)", 0.6]]],
+  ]);
+});
+
 it("Codex and Cursor logins have the numbers that came as a status line", async () => {
   const rig = await start({ north: {
     claude: [row("a1", "kite@example.com", "max")],

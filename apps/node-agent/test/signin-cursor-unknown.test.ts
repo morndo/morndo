@@ -26,8 +26,8 @@ describe("sign-in cursor status unreadable", () => {
     });
   });
 
-  function writeStatus(stdout: string): void {
-    writeFileSync(cursor, `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(stdout)});\n`);
+  function writeStatus(stdout: string, stderr = ""): void {
+    writeFileSync(cursor, `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(stdout)});\nprocess.stderr.write(${JSON.stringify(stderr)});\n`);
     chmodSync(cursor, 0o755);
   }
 
@@ -38,13 +38,20 @@ describe("sign-in cursor status unreadable", () => {
 
   it.each([
     ["login without user details", "✓ Login successful!\nLogged in (unable to fetch user details)\n", "ok", null],
-    ["login with an indented tick", "  ✓  Logged in (sample notice: Logged in as demo@example.com)\n", "ok", null],
+    ["login with an indented tick", "  ✓  LOGGED IN (UNABLE TO FETCH USER DETAILS)\n", "ok", null],
     ["login with email", "✓ Logged in as demo@example.com\n", "ok", "demo@example.com"],
+    ["an expired session", "Logged in (session expired; please log in again)\n", "unknown", null],
+    ["an API key in brackets", "Logged in (API key)\n", "unknown", null],
+    ["an email inside other bracket text", "Logged in (sample notice: Logged in as demo@example.com)\n", "unknown", null],
+    ["a suffix on the fallback status", "Logged in (unable to fetch user details) (expired)\n", "unknown", null],
+    ["an empty identity", "Logged in as \n", "unknown", null],
+    ["an email and an API key on stdout", "Logged in as demo@example.com\nUsing an API key\n", "unknown", null],
+    ["fallback status and an API key on stderr", "Logged in (unable to fetch user details)\n", "unknown", null, "WARNING: API_KEY mode\n"],
     ["signed out", "Not logged in. Run agent login\n", "missing", null],
     ["status words inside a line", "Expected output: Logged in as demo@example.com\n", "unknown", null],
     ["bare status words", "Logged in\n", "unknown", null],
-  ])("reads Cursor status for %s", async (_name, stdout, signedIn, email) => {
-    writeStatus(stdout);
+  ] as const)("reads Cursor status for %s", async (_name, stdout, signedIn, email, stderr: string = "") => {
+    writeStatus(stdout, stderr);
     expect(await runner.accounts({ runtime: "cursor" })).toMatchObject({
       ok: true, result: { accounts: [{ name: "main", signedIn, email, retired: false, plan: null }] },
     });
