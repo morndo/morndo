@@ -354,6 +354,25 @@ function seedManager(thread) {
   const sent = { ...question, ...base, at: "2026-12-30T09:38:00+01:00", text: "What is still open on the price page?" };
   const reply = { ...answer, ...base, at: "2026-12-30T09:39:00+01:00",
     text: "One thing: your OK. The test is finished and the brief is written.\n\nSite builder leads it. Without your answer by 18:00 nothing changes." };
+  if (process.argv.includes("--jump")) {
+    const messages = [];
+    for (const [index, topic] of ["fold", "paper", "cover"].entries()) {
+      const time = offset => new Date(Date.parse("2020-03-03T08:00:00Z") - (6 - index * 2 - offset) * 60000).toISOString();
+      messages.push(
+        { ...sent, id: `m${81000 + index * 2}`, at: time(0), text: `Which ${topic}?` },
+        { ...reply, id: `m${81001 + index * 2}`, at: time(1), text: [
+          "The sample booklet is ready. Here is what I found on the first print run.",
+          "The wider margin gives the drawings more room. Even on the smallest sheet, the captions sit clear of the seam.",
+          "I also tried the blue stock. The ink dried evenly overnight, and the lines stayed sharp along the crease.",
+          "For the next batch I would keep the same spacing and ask for a proof before printing.",
+          "The print shop can send a sample on Friday. We have time to review it before the workshop opens.",
+          "I saved the measurements with the order so the next run will match.",
+          "The proof is ready.",
+        ].join("\n\n") },
+      );
+    }
+    return { ...thread, messages, scope: "manager", since: null, suggestions: [] };
+  }
   const messages = plain ? [
     { ...notes, ...base, at },
     { ...sent, at, text: "Check the labels.", delivery: { state: "uncertain", at: null, reason: null, echoId: null } },
