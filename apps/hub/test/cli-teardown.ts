@@ -99,6 +99,35 @@ export function spawnHubSync(args: readonly string[], options: SpawnSyncOptions 
   return result;
 }
 
+export function runHub(args: readonly string[], options: { env: NodeJS.ProcessEnv; timeout: number }):
+  Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawnHub(args, { env: options.env, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "", stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+
+    let timedOut = false;
+    const guard = setTimeout(() => {
+      timedOut = true;
+      if (child.pid !== undefined) killGroup(child.pid);
+    }, options.timeout);
+    child.once("error", error => {
+      clearTimeout(guard);
+      if (child.pid !== undefined) killGroup(child.pid);
+      reject(error);
+    });
+    child.once("exit", (_status, signal) => {
+      if (signal !== null && !timedOut && child.pid !== undefined) killGroup(child.pid);
+    });
+    child.once("close", status => {
+      clearTimeout(guard);
+      if (timedOut) reject(new Error(`hub CLI timed out after ${options.timeout} ms`));
+      else resolve({ status, stdout, stderr });
+    });
+  });
+}
+
 // A shell in front of the CLI (a real pipe). The caller starts it detached; the node inside still has the parent watch.
 export function trackHub(child: ChildProcess): ChildProcess {
   return track(child);
