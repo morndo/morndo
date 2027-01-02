@@ -25,6 +25,7 @@ import { statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { Isolation } from "@morndo/domain";
+import { parseCursorStatus } from "@morndo/node-ops";
 import { BUILTIN_FIRST_PARTY_HOST } from "@morndo/protocol";
 import type { RunHandle, RunPlan, Runtime } from "../application/ports.ts";
 import { PLACEHOLDER_MODELS } from "./models.ts";
@@ -156,17 +157,19 @@ export function readAuth(
       else {
         const stdout = Buffer.concat(out).toString("utf8");
         const stderr = Buffer.concat(err).toString("utf8");
+        if (runtime === "cursor") {
+          const signedIn = parseCursorStatus(stdout, stderr).status === "ok";
+          finish({ signedIn, method: signedIn ? "cursor.com" : null });
+          return;
+        }
         const output = `${stdout}\n${stderr}`;
-        const method = runtime === "cursor" && CURSOR_API_KEY.test(output) ? "api_key" : authMethod(stdout, stderr);
+        const method = authMethod(stdout, stderr);
         if (signedOutLine(output)) finish({ signedIn: false, method });
         else finish({ signedIn: true, method });
       }
     });
   });
 }
-
-const CURSOR_SIGNED_IN = /^[ \t]*(?:✓[ \t]*)?Logged in (?:as[ \t]+[^\s@()]+@[^\s@()]+|\(unable to fetch user details\)[ \t]*\r?$)/i;
-const CURSOR_API_KEY = /api[ \t_-]*key/i;
 
 export function authMethod(stdout: string, stderr = ""): string | null {
   for (const text of [stdout, stderr]) {
@@ -178,10 +181,8 @@ export function authMethod(stdout: string, stderr = ""): string | null {
       if (typeof body.authMethod === "string" && body.authMethod !== "") return body.authMethod;
     } catch { /* a status line, not JSON */ }
   }
-  const [first, second] = `${stdout}\n${stderr}`.split("\n").map(row => row.trimStart())
-    .filter(row => row.trim() !== "" && !row.startsWith("WARNING:"));
-  if (first && /^(?:✓[ \t]*)?Login successful!\s*$/i.test(first) && second && CURSOR_SIGNED_IN.test(second)) return second;
-  if (first && CURSOR_SIGNED_IN.test(first)) return first;
+  const first = `${stdout}\n${stderr}`.split("\n").map(row => row.trimStart())
+    .find(row => row.trim() !== "" && !row.startsWith("WARNING:"));
   return first?.trimEnd() ?? null;
 }
 
@@ -193,8 +194,7 @@ export function acceptsSubscription(runtime: "claude" | "codex" | "cursor", meth
   if (signedOutLine(method)) return false;
   if (runtime === "claude") return method === "claude.ai";
   if (runtime === "codex") return /chatgpt/i.test(method);
-  if (CURSOR_API_KEY.test(method)) return false;
-  return method.replace(/^✓\s*/, "").trim() === "cursor.com" || CURSOR_SIGNED_IN.test(method);
+  return parseCursorStatus(method).status === "ok";
 }
 
 function signedOutLine(method: string | null): boolean {

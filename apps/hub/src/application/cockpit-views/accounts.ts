@@ -140,6 +140,14 @@ export function accountViews(input: {
     byName.set(usage.account, usage);
     usageByKind.set(kind, byName);
   }
+  // A source's last good read and the time of a status line carrying a window are reading times.
+  const readAt = (usage: AccountUsage | undefined): number => {
+    if (!usage) return -Infinity;
+    const line = input.statusLineUsage(usage.account);
+    const lineAt = line && (line.fiveHour || line.sevenDay || line.limits?.length) ? usage.reportedAt || -Infinity : -Infinity;
+    const reads = (usage.sources ?? []).filter(source => source.source !== "status-line").map(source => source.asOf ?? -Infinity);
+    return Math.max(lineAt, ...reads);
+  };
   const logins = new Map<string, AccountItem[]>();
   const groups = new Map<string, AccountItem[]>();
   const groupByLogin = new Map<string, AccountItem[]>();
@@ -174,8 +182,14 @@ export function accountViews(input: {
       const matchesLogin = (candidate: AccountUsage | undefined) =>
         candidate && (candidate.profile?.email ? candidate.profile.email.toLowerCase() === email
           : emailByUsageName.get(accountKey(kind, candidate.account)) !== null);
-      const usage = names.map(name => byName?.get(name)).find(matchesLogin);
+      let usage: AccountUsage | undefined;
+      for (const name of names) {
+        const candidate = byName?.get(name);
+        if (matchesLogin(candidate) && (usage === undefined || readAt(candidate) > readAt(usage))) usage = candidate;
+      }
       const meters = usageMeters(usage);
+      const limit = meters.length === 0 && !atLimit(usage, meters)
+        ? names.map(name => limitsWithoutMeters.get(accountKey(kind, name))).find(matchesLogin) : undefined;
       let id = targetKey({ node, runtime: kind, account: row.name });
       const hint = keyRow?.hint;
       if (keyRow) {
@@ -193,11 +207,9 @@ export function accountViews(input: {
         email: row.email ?? null, org: profile?.org ?? null, plan: row.plan ?? profile?.plan ?? null,
         ...(hint === undefined ? {} : { hint }),
         state: row.retired ? "retired" : row.signedIn === "unknown" ? "unknown" : row.signedIn === "missing" ? "signedOut"
-          : atLimit(usage, meters) ? "limit" : "signedIn",
+          : atLimit(limit ?? usage, meters) ? "limit" : "signedIn",
         meters, lanes: 0, sameAs: [],
       };
-      const limit = account.state === "unknown" && meters.length === 0 && !atLimit(usage, meters)
-        ? names.map(name => limitsWithoutMeters.get(accountKey(kind, name))).find(matchesLogin) : undefined;
       usageByLogin.set(id, limit ?? usage);
       // Accounts omits the Cursor placeholder. Its reported usage still has the login's normal label.
       if (runtime === "cursor" && row.name === "main" && row.signedIn === "unknown" && !row.email) {
@@ -289,15 +301,6 @@ export function accountViews(input: {
     keys.push(item);
   }
   const availableIds = new Set(available.map(account => account.id));
-  // When a login's numbers were read: its sources' last good reads, and its status line only when that line carried a
-  // window. A merged account keeps the status line's own time, and a line without a window says nothing new.
-  const readAt = (usage: AccountUsage | undefined): number => {
-    if (!usage) return -Infinity;
-    const line = input.statusLineUsage(usage.account);
-    const lineAt = line && (line.fiveHour || line.sevenDay || line.limits?.length) ? usage.reportedAt : -Infinity;
-    const reads = (usage.sources ?? []).filter(source => source.source !== "status-line").map(source => source.asOf ?? -Infinity);
-    return Math.max(lineAt, ...reads);
-  };
   const subscriptionGroups = new Map<string, AccountItem[]>();
   for (const account of available) {
     if (account.kind === "apiKey") continue;
