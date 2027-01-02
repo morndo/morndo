@@ -94,7 +94,7 @@ const overnight = [
 
 function projectBrief(view) {
   const rows = view.decisions.filter(row => decisions.has(row.id) && row.state === "open").map(row => ({
-    ...row, title: decisions.get(row.id).cardTitle, laneId: row.id === "d1" ? siteId : row.id === "d2" ? offerId : null,
+    ...row, need: row.id === "d3" ? "task" : "decision", title: decisions.get(row.id).cardTitle, laneId: row.id === "d1" ? siteId : row.id === "d2" ? offerId : null,
   }));
   const count = ["No", "One", "Two", "Three"][rows.length];
   const waiting = rows.length === 1 ? "decision needs" : "decisions need";
@@ -375,6 +375,56 @@ const fixture = process.argv.includes("--closed") ? closed : plain ? { ...plainF
     phoneFiles: new Map(offerFiles.map(file => [`/api/cockpit/files/${file.id}`, file.contents])),
   }),
 };
+// --overview start|quiet|burn|twenty|long|none|old|404
+const modeIndex = process.argv.indexOf("--overview");
+const mode = modeIndex < 0 ? undefined : process.argv[modeIndex + 1];
+
+function overview() {
+  if (mode === "none") return null;
+  const time = new Date(Date.now() - (mode === "old" ? 36 : 1) * 3600000).toISOString();
+  const day = time.slice(0, 10);
+  const names = ["Kite Works", "Copper Meadow", "Willow Press"];
+  const fill = (text, size) => mode === "long" ? text.repeat(Math.ceil(size / text.length)).slice(0, size) : text;
+  const projects = Array.from({ length: mode === "twenty" ? 20 : 3 }, (_, i) => ({
+    id: i === 0 ? "kite" : `studio-${i}`, name: fill(names[i] ?? `Paper mill ${i + 1}`, 80),
+    topicId: null, at: time, health: { state: i ? "ok" : "warn", word: fill(i ? "On time" : "Waiting", 40) },
+    line: fill("The first paper wings are ready for a flight. ", 240),
+    next: { day, word: fill("First flight", 40) }, counts: { live: 2, dated: 1, undated: 2 },
+    strip: [{ state: "live", share: 0.4 }, { state: "dated", share: 0.2 }, { state: "stuck", share: 0.1 }],
+    steps: ["Cut", "Fold", "Test"],
+    parts: ["Wing", "Tail", "Spool"].map((name, step) => ({
+      name: fill(name, 80), line: fill("Cut from one piece of paper. ", 240), step,
+      day: step ? day : null, word: fill(step ? "In the workshop" : "Waiting for paper", 40),
+      state: step ? "live" : "stuck",
+    })),
+    holds: [{ who: "Print shop", what: "The next roll of paper arrives tomorrow." }],
+    done: [{ what: "First pattern", line: "Both wings fit on the page.", at: time }],
+    numbers: [{ label: "Paper", value: "16 sheets", sub: "Left on the roll" }],
+  }));
+  return {
+    at: time, lede: mode === "quiet" ? "Nothing needs you right now." : "The first flight is close.",
+    projects, burns: mode === "burn" ? [{ project: "kite", title: "The paper has torn.",
+      detail: "The print shop needs a new roll.", at: time }] : [],
+    shippedSince: time, shipped: [{ project: "kite", text: "The pattern is in the shop.", at: time }],
+    work: { zone: "UTC", providers: ["Wren", "Owl"].map((name, index) => ({ name,
+      days: Array.from({ length: 7 }, (_, offset) => ({
+        date: new Date(Date.parse(time) - (7 - offset) * 86400000).toISOString().slice(0, 10),
+        hours: Array.from({ length: 24 }, (_, hour) => hour === 4 ? null : hour < 8 ? 0 : (hour * (offset + index)) % 61),
+      })),
+    })) },
+  };
+}
+
+if (!plain && !process.argv.includes("--closed") && mode !== "404") {
+  fixture.overview = overview;
+  if (mode) {
+    fixture.projectBrief = view => {
+      const brief = projectBrief(view);
+      return mode === "quiet" ? { ...brief, decisions: [], openCount: 0, minutes: 0 } : brief;
+    };
+    fixture.seedDecision = seedDecision;
+  }
+}
 const clock = design ? () => "2026-12-30T09:41:00+01:00" : plain ? () => at : undefined;
 const { port, close } = await start("gtm", requestedPort, clock, undefined, { ...fixture, projectManager, seedManager });
 process.stdout.write(`http://127.0.0.1:${port}\n`);

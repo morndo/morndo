@@ -116,6 +116,7 @@ export async function start(
     auth?: boolean;
     managerSession?: string;
     seedDecision?: (decision: DecisionView) => DecisionView;
+    overview?: () => unknown;
     projectBrief?: (brief: BriefView) => BriefView;
     projectSidebar?: (view: SidebarView) => SidebarView;
     projectManager?: (view: ManagerView) => ManagerView;
@@ -224,6 +225,14 @@ export async function start(
       }
       if (auth && await auth.serve(req, res, url)) return;
       const session = auth && (url.pathname === BASE || url.pathname.startsWith(`${BASE}/`)) ? auth.require(req) : undefined;
+      if (options?.overview && req.method === "GET" && url.pathname === BASE + "/overview") {
+        res.writeHead(200, {
+          "content-type": "application/json; charset=utf-8", "cache-control": "no-store",
+          "cockpit-contract": contractVersion,
+        });
+        res.end(JSON.stringify({ sheet: options.overview() }));
+        return;
+      }
       // The phone's read-only samples use the hub's chat file download path.
       const phoneFile = options?.phoneFiles?.get(url.pathname);
       if (phoneFile !== undefined && (req.method === "GET" || req.method === "HEAD")) {
