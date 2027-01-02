@@ -77,9 +77,19 @@ private final class ObservedApprovalVault: LetterVault, Sendable {
         #expect(decision.options.isEmpty)
         await decision.approve()
         await decision.choose(try #require(view.options?.first))
-        let queue = QueueModel(hub: hub)
-        await queue.load()
-        #expect(queue.approveLabel(for: "d1").isEmpty)
+        // A letter's row says so in two ways, and each alone keeps the quick button away.
+        let delivery: [String: Any] = ["state": "open", "reason": NSNull(), "accepted_at": NSNull()]
+        let rows: [[String: Any]] = [["approveLabel": ""], ["approveLabel": "Send it", "letterDelivery": delivery]]
+        for row in rows {
+            hub.reply(Path.decisions, fixture: "decisions") { queue in
+                var items = queue["items"] as! [[String: Any]]
+                items[0].merge(row) { $1 }
+                queue["items"] = items
+            }
+            let queue = QueueModel(hub: hub)
+            await queue.load()
+            #expect(queue.approveLabel(for: "d1").isEmpty)
+        }
         hub.reply(Path.brief, fixture: "brief") { brief in
             var decisions = brief["decisions"] as! [[String: Any]]
             decisions[0]["approveLabel"] = ""
