@@ -307,15 +307,14 @@ it("keeps the arrival deadline when a failed report retires an approved draft", 
   const x = await setup();
   const token = x.bridge();
   const { card, id } = await x.open(token);
-  const proof = testOwner().approve(letter, 2_000_000_000);
-  x.advance((proof.expires_at - 600) * 1000 - x.now());
+  const proof = testOwner().approve(letter, Math.floor(x.now() / 1000) + 600);
   expect((await x.action(card, { letterApproval: proof })).status).toBe(200);
   const report = (state: string, reason: string, accepted_at: number | null = null) =>
     x.agent(token, "/" + id + "/letter-delivery", "POST", { version: 1, state, reason, accepted_at });
   const delivery = async () => {
     const queue = await readCockpit(hub, "/api/cockpit/decisions", await x.cookie());
     expect(queue.status).toBe(200);
-    const { items } = queue.body as { items: { id: string; letterDelivery: unknown }[] };
+    const { items } = queue.body as { items: { id: string; letterDelivery: { deliverable_until: number | null } }[] };
     return items.find(item => item.id === card)?.letterDelivery;
   };
   const underway = await delivery();
@@ -324,8 +323,13 @@ it("keeps the arrival deadline when a failed report retires an approved draft", 
   expect((await report("not_sent", "draft_changed")).status).toBe(200);
   const failed = await delivery();
   const fixtures = { underway, stopped, failed };
+  // Rebase the hub's timestamps so the same fixture can be replayed on the Mac.
+  const replay = Object.fromEntries(Object.entries(fixtures).map(([key, value]) => [key, value && {
+    ...value, deliverable_until: value.deliverable_until === null
+      ? null : 2_000_000_000 + value.deliverable_until - proof.expires_at,
+  }]));
   if (process.env.MORNDO_LETTER_FIXTURE_OUTPUT) {
-    writeFileSync(process.env.MORNDO_LETTER_FIXTURE_OUTPUT, JSON.stringify(fixtures, null, 2) + "\n");
+    writeFileSync(process.env.MORNDO_LETTER_FIXTURE_OUTPUT, JSON.stringify(replay, null, 2) + "\n");
   }
   expect(fixtures).toEqual({
     underway: { state: "on_its_way", reason: null, accepted_at: null, deliverable_until: proof.expires_at + 300 },
@@ -336,11 +340,11 @@ it("keeps the arrival deadline when a failed report retires an approved draft", 
   expect(detail.body).toMatchObject({ letterDelivery: failed, letterSummary: { subject: letter.subject } });
   expect(detail.body).not.toHaveProperty("letter");
   expect(hub.store.decision(id)).not.toHaveProperty("letterApproval");
-  x.advance(899_999);
+  x.advance((proof.expires_at + 300) * 1000 - x.now() - 1);
   expect(await delivery()).toEqual(failed);
   x.advance(1_001);
   hub.escalations.poll();
   expect(await delivery()).toMatchObject({ state: "not_sent", reason: "draft_changed", deliverable_until: null });
   const fixture = new URL("../../mac/MorndoTests/Fixtures/letter-delivery-hub.json", import.meta.url);
-  if (!process.env.MORNDO_LETTER_FIXTURE_OUTPUT) expect(fixtures).toEqual(JSON.parse(readFileSync(fixture, "utf8")));
+  if (!process.env.MORNDO_LETTER_FIXTURE_OUTPUT) expect(replay).toEqual(JSON.parse(readFileSync(fixture, "utf8")));
 });

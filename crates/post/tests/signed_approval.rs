@@ -916,3 +916,19 @@ fn security_send_rejects_body_in_process_arguments() {
         assert!(!result.err.contains(BODY));
     }
 }
+
+#[test]
+fn sender_and_receiver_can_be_five_minutes_behind_the_mac() {
+    let f = Fixture::new();
+    let draft = f.a.json(&["draft", "reed@cove", BODY, "--about", "Seed tray"]);
+    let id = draft["id"].as_str().unwrap();
+    let letter = f.a.json(&["approval", id]);
+    let mac_now = NOW + 300;
+    let approval = f.signer.sign(letter, &nonce(), mac_now + 3300);
+    let output = pipe(
+        f.a.cmd(&["release", id, "--json"]),
+        &serde_json::to_vec(&approval).unwrap(),
+    );
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(f.b.json(&["read"])["letter"]["text"], BODY);
+}
