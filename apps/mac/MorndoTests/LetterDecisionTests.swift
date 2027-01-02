@@ -227,6 +227,16 @@ private final class ObservedApprovalVault: LetterVault, Sendable {
         #expect(decision.didReadLetter == false)
     }
 
+    @Test func scrollGeometryRoundingDoesNotEraseReadCoverage() {
+        let decision = DecisionModel(hub: MockHub.gtm(), id: "d1")
+        decision.showLetterRange(0...280, height: 800, width: 500, viewport: CGSize(width: 520, height: 280))
+        decision.showLetterRange(260...540, height: 800, width: 500, viewport: CGSize(width: 520, height: 280.1))
+        decision.showLetterRange(520...800, height: 800, width: 500, viewport: CGSize(width: 520, height: 279.9))
+        #expect(decision.didReadLetter)
+        decision.showLetterRange(520...800, height: 800, width: 500, viewport: CGSize(width: 520, height: 259))
+        #expect(!decision.didReadLetter)
+    }
+
     @Test func signingWithUnreadTextDoesNotAskForAFingerprint() async throws {
         let hub = MockHub.gtm()
         reply(hub, letter: letter())

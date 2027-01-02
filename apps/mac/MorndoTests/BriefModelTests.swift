@@ -33,6 +33,60 @@ import Testing
         #expect(model.doneNote(d2) == "Approved. The first 60 emails go out at 10:00.")
     }
 
+    @Test func quickLabelsAndTaskActionsMatchMain() async throws {
+        let hub = MockHub.gtm()
+        let rows: [(String, Bool, String, String, String?)] = [
+            ("plain", false, "Keep blue", "Keep blue", nil),
+            ("ruled", true, "Approve", "Keep blue", nil),
+            ("blocked", false, "", "", nil),
+            ("ruled-blocked", true, "Approve", "", nil),
+            ("words", false, "", "", nil),
+            ("ruled-words", true, "Approve", "", nil),
+            ("task", false, "Called", "Called", "Called"),
+            ("ruled-task", true, "Approve", "Called", "Called"),
+            ("task-options", false, "Keep blue", "Keep blue", nil),
+            ("letter", true, "", "", nil),
+        ]
+        hub.reply(Path.brief, fixture: "brief") { brief in
+            let template = (brief["decisions"] as! [[String: Any]])[0]
+            brief["decisions"] = rows.map { id, ruled, label, _, completion in
+                var row = template
+                row["id"] = id
+                row["approveLabel"] = label
+                row["rule"] = ruled ? "overWeeklyCap" : NSNull()
+                row["need"] = completion == nil ? "decision" : "task"
+                row["doneLabel"] = completion
+                return row
+            }
+        }
+        hub.reply(Path.decisions, fixture: "decisions") { queue in
+            let template = (queue["items"] as! [[String: Any]])[0]
+            queue["items"] = rows.map { id, _, _, label, completion in
+                var row = template
+                row["id"] = id
+                row["approveLabel"] = label
+                row["need"] = completion == nil ? "decision" : "task"
+                row["doneLabel"] = completion
+                if id == "letter" { row["letterDelivery"] = ["state": "open", "reason": NSNull(), "accepted_at": NSNull()] }
+                return row
+            }
+        }
+        let brief = BriefModel(hub: hub)
+        let queue = QueueModel(hub: hub)
+        await brief.load()
+        await queue.load()
+        for (id, _, briefLabel, queueLabel, _) in rows {
+            let key = Cockpit.DecisionId(id)
+            #expect(brief.approveLabel(for: key) == briefLabel, "Brief: \(id)")
+            #expect(queue.approveLabel(for: key) == queueLabel, "Decide: \(id)")
+        }
+        await brief.approve("ruled-task")
+        await brief.approve("task")
+        await brief.approve("letter")
+        #expect(hub.sent.map { $0["type"] as? String } == ["decision.approve", "decision.change"])
+        #expect(hub.sent.last?["text"] as? String == "Called")
+    }
+
     @Test func undoSendsDecisionUndo() async {
         let hub = MockHub.gtm()
         hub.reply(Path.brief, "brief-d2-approved", "brief")
