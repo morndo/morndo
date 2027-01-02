@@ -108,7 +108,6 @@ final class DecisionModel {
     private var coverage: [ClosedRange<CGFloat>] = []
     private var readingSize: CGSize = .zero
     private var readingViewport: CGSize = .zero
-    private(set) var letterMetadata = LetterReview.Metadata(json: [:])
     private(set) var approvalWarning: Date?
     var inspectsLetter = false {
         didSet { if inspectsLetter != oldValue { showLetterVisibility(nil) } }
@@ -169,7 +168,7 @@ final class DecisionModel {
     }
 
     var letterExpiry: Date? {
-        guard view?.state == .open else { return letterMetadata.deliverableUntil }
+        guard view?.state == .open else { return view?.letterDelivery?.retryDeadline }
         guard letterReview != nil else { return nil }
         return [view?.dueAt.date, outbox[id]?.expiry].compactMap { $0 }.min()
     }
@@ -177,7 +176,7 @@ final class DecisionModel {
 
     var letterDeliverableUntil: Date? {
         _ = letterClockTick
-        guard let date = letterMetadata.deliverableUntil, date > hubNow(at: .now) else { return nil }
+        guard let date = view?.letterDelivery?.retryDeadline, date > hubNow(at: .now) else { return nil }
         return date
     }
 
@@ -293,7 +292,7 @@ final class DecisionModel {
 
     var isLetter: Bool {
         #if os(macOS)
-        letterReview != nil || letterMetadata.summary != nil || view?.letterDelivery != nil
+        letterReview != nil || view?.letterSummary != nil || view?.letterDelivery != nil
         #else
         false
         #endif
@@ -305,8 +304,8 @@ final class DecisionModel {
         let requestedAt = Date.now
         do {
             #if os(macOS)
-            let (loaded, review, metadata) = try await LetterReview.read(hub: hub, id: id)
-            accept(loaded, review: review, metadata: metadata)
+            let (loaded, review) = try await LetterReview.read(hub: hub, id: id)
+            accept(loaded, review: review)
             #else
             let loaded = try await hub.read(Cockpit.DecisionView.self, "/decisions/\(id)")
             view = loaded
@@ -525,16 +524,15 @@ final class DecisionModel {
     func undo() async { await run(.decisionUndo(.init(decisionId: id))) }
 
     #if os(macOS)
-    private func accept(_ loaded: Cockpit.DecisionView, review: LetterReview?, metadata: LetterReview.Metadata) {
+    private func accept(_ loaded: Cockpit.DecisionView, review: LetterReview?) {
         let wasOpen = view?.state == .open
         view = loaded
-        letterMetadata = metadata
-        letterRemoved = letterReview != nil && review == nil && metadata.summary == nil
-        if review != nil || metadata.summary != nil || loaded.letterDelivery != nil {
+        letterRemoved = letterReview != nil && review == nil && loaded.letterSummary == nil
+        if review != nil || loaded.letterSummary != nil || loaded.letterDelivery != nil {
             if outbox.hasScope {
                 do {
                     try outbox.prepare()
-                    if loaded.letterDelivery?.state == "not_sent", let until = metadata.deliverableUntil {
+                    if loaded.letterDelivery?.state == "not_sent", let until = loaded.letterDelivery?.retryDeadline {
                         try outbox.noteDeliveryWindow(until)
                     }
                     letterStoreError = nil
@@ -570,7 +568,7 @@ final class DecisionModel {
             } else {
                 letterReview = review
             }
-        } else if metadata.summary != nil {
+        } else if loaded.letterSummary != nil {
             letterReview = nil
             supersededLetter = nil
             supersededApproval = false
@@ -596,9 +594,8 @@ final class DecisionModel {
     private func currentLetter(matching frozen: LetterReview) async throws -> LetterSnapshot {
         let loaded: Cockpit.DecisionView
         let review: LetterReview?
-        let metadata: LetterReview.Metadata
         do {
-            (loaded, review, metadata) = try await LetterReview.read(hub: hub, id: id)
+            (loaded, review) = try await LetterReview.read(hub: hub, id: id)
         } catch let error as HubFailure where error.isNotFound {
             letterRemoved = true
             discardPending()
@@ -610,7 +607,7 @@ final class DecisionModel {
         guard loaded.id == id, supersededLetter == nil else { throw ReviewEnded.changed }
         guard !letterRemoved else { throw ReviewEnded.missing }
         if view?.state != .open { throw ReviewEnded.answered }
-        accept(loaded, review: review, metadata: metadata)
+        accept(loaded, review: review)
         if loaded.letterDelivery?.reason == "unanswered" || loaded.state == .expired { throw ReviewEnded.expired }
         guard loaded.state == .open, loaded.canDecide else { throw ReviewEnded.answered }
         guard !letterExpired else { throw ReviewEnded.expired }
@@ -632,7 +629,7 @@ final class DecisionModel {
             try outbox.prepare()
             let partner = try owner.partner(for: snapshot.letter)
             let ownerPublicKey = try owner.publicKey()
-            let until = try await LetterReview.Metadata.recentDeliveryWindow(hub: hub)
+            let until = try await LetterReview.recentDeliveryWindow(hub: hub)
             guard outbox.scope == scope else { throw CancellationError() }
             try outbox.replaceDeliveryWindow(until)
             if let until = outbox.deliveryWindow, warning != until {

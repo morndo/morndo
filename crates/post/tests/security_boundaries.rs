@@ -40,6 +40,9 @@ fn signed_home_is_fenced_from_old_formats() {
     let home = Home::new();
     home.key("reed@fen", true);
     let state = home.state();
-    assert_eq!(state["name"], serde_json::json!({"floor": 1, "line": "reed@fen"}));
+    assert_eq!(
+        state["name"],
+        serde_json::json!({"floor": 1, "line": "reed@fen"})
+    );
     assert_eq!(state["owner_key"], home.owner_key());
 }

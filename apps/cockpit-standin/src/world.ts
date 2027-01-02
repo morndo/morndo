@@ -1454,6 +1454,9 @@ export class World {
     cases.forEach((delivery, index) => {
       seed("sample-letter-" + (delivery.reason ?? delivery.state).replaceAll("_", "-"), index, delivery);
     });
+    seed("sample-letter-still-deliverable", cases.length + 3, {
+      state: "not_sent", reason: "draft_changed", accepted_at: null, deliverable_until: cutoff,
+    });
     seed("sample-letter-long", cases.length, cases[0], 1, true);
     seed("sample-letter-older-hub", cases.length + 1, undefined);
     seed("sample-letter-future-format", cases.length + 2, cases[0], 2);

@@ -2384,6 +2384,7 @@ extension Cockpit {
     struct DecisionView: Codable, Hashable, Sendable {
         /// Stable identifier for this record.
         var id: DecisionId
+        var answers: LetterAnswerContext? = nil
         /// Approve label for this record.
         var approveLabel: String
         /// Literal examples, in filing order, directly after Context. Added in 1.16.0.
@@ -2426,6 +2427,7 @@ extension Cockpit {
         var laterUntil: Timestamp? = nil
         var letter: Letter? = nil
         var letterDelivery: LetterDelivery? = nil
+        var letterSummary: LetterSummary? = nil
         /// Minutes for this record.
         var minutes: Int64
         /// Older hubs had one queue of decisions.
@@ -4755,6 +4757,12 @@ extension Cockpit {
         var version: UInt32
     }
 
+    /// A short, unsigned excerpt of the letter being answered.
+    struct LetterAnswerContext: Codable, Hashable, Sendable {
+        var opening: String
+        var subject: String
+    }
+
     /// The hub binds this proof to the filed letter. Post verifies the signature.
     struct LetterApproval: Codable, Hashable, Sendable {
         var expires_at: UInt64
@@ -4767,8 +4775,17 @@ extension Cockpit {
     struct LetterDelivery: Codable, Hashable, Sendable {
         /// UTC Unix seconds from the mailbox receipt.
         @Present var accepted_at: UInt64?
+        /// UTC Unix seconds through which a retry is still allowed.
+        var deliverable_until: UInt64? = nil
         @Present var reason: String?
         var state: String
+    }
+
+    /// Details the hub keeps after removing the body and approval.
+    struct LetterSummary: Codable, Hashable, Sendable {
+        var receiver_line: String
+        var sender_line: String
+        var subject: String
     }
 
     /// Made item for the cockpit.

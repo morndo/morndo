@@ -280,7 +280,7 @@ retry requires the original, still-valid proof for the sealed letter.
 
 The program refuses hidden and control characters before approval and
 after opening. The rule rejects Unicode Default_Ignorable_Code_Point,
-categories Control, Format, Line Separator and Paragraph Separator,
+categories Control, Format, Private Use, Line Separator and Paragraph Separator,
 and U+2800 and U+1D159. Body LF and TAB are allowed. The program leaves
 accepted text exactly as received. The generated
 [refused-characters.json](../crates/post/tests/refused-characters.json)
@@ -296,6 +296,17 @@ already signed approval once while it is valid. Run the receiving home
 under an OS user its agents cannot become. Otherwise an agent could
 change the verifier, substitute owner pins, move the clock or remove
 spent nonces, and thereby change which letters the home accepts. The Mac owner key must stay under separate control.
+
+The current program upgrades a home file on first use. Its format floor
+makes older programs refuse the file before saving. Keep a protected
+pre-update backup for rollback. Restoring it also restores the old pins
+and replay ledger and loses later changes. An agent who can restore a
+home backup can roll back those records, so keep backup access under
+the receiving home's separate OS user.
+
+Run the release build for a real home. The adjustable clock is available
+only in the separate debug test fixture. The shipping program uses the
+system clock even when the test clock variable is set.
 
 ## Stop
 

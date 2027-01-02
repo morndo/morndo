@@ -94,13 +94,23 @@ describe("cockpit stand-in", () => {
           expect(card.body.doneNote).toBe(doneNote);
         }
         if (waiting || suffix === "open" || suffix === "on-its-way") {
-          expect(card.body).toMatchObject({ letter: { subject: "Seed trays", reply: null } });
+          expect(card.body).toMatchObject({
+            letter: { subject: "Seed trays", reply: "reed@cove/aaaaaaaaaaaaaaaa" },
+            answers: { subject: "Collecting the trays", opening: "When will the trays be ready?" },
+          });
         } else {
           expect(card.body).toMatchObject({ letterSummary: { subject: "Seed trays" }, letterDelivery: { deliverable_until: null } });
           expect(card.body).not.toHaveProperty("letter");
         }
         if (suffix === "sent") expect(card.body).toMatchObject({ letterDelivery: { accepted_at: expect.any(Number) } });
       }
+      const long = await get(url, "/decisions/sample-letter-long");
+      expect(long.body).toMatchObject({ letter: { reply: null, thread: expect.any(String) } });
+      expect((long.body.letter as { thread: string; id: string }).thread)
+        .toBe((long.body.letter as { id: string }).id);
+      expect((await get(url, "/decisions/sample-letter-still-deliverable")).body).toMatchObject({
+        letter: { subject: "Seed trays" }, letterDelivery: { state: "not_sent", deliverable_until: expect.any(Number) },
+      });
       const decisionId = "sample-letter-open";
       const unsigned = await act(url, { type: "decision.choose", decisionId, option: "A" });
       expect(unsigned.body).toMatchObject({ code: "letter_signature_required", detail: "This letter needs the next version of Morndo for Mac. Nothing was sent." });

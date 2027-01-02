@@ -57,7 +57,7 @@ private struct LetterDocument: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.sp8) {
-            if let words = review?.words ?? decision.letterMetadata.summary {
+            if let words = review?.words ?? decision.view?.letterSummary.map(LetterReview.summary) {
                 let obscured = decision.inspectsLetter || model.chatOpen && !model.chatDocked
                 letter(words)
                     .onGeometryChange(for: LetterVisibility?.self) { [bar, id = ObjectIdentifier(decision)] proxy in
@@ -69,7 +69,7 @@ private struct LetterDocument: View {
                     } action: { decision.showLetterVisibility($0) }
                     .id(decision.letterEpoch)
             }
-            if review?.words.reply != nil, let answers = decision.letterMetadata.answers { answeredLetter(answers) }
+            if review?.words.reply != nil, let answers = decision.view?.answers { answeredLetter(answers) }
             if let view = decision.view, view.context?.isEmpty == false || view.sections?.isEmpty == false {
                 remarks(view)
             }
@@ -151,7 +151,7 @@ private struct LetterDocument: View {
             .accessibilityIdentifier(id)
     }
 
-    private func answeredLetter(_ answers: LetterReview.Metadata.Answers) -> some View {
+    private func answeredLetter(_ answers: Cockpit.LetterAnswerContext) -> some View {
         VStack(alignment: .leading, spacing: Tokens.Space.sp2) {
             Text(verbatim: "Answers: " + answers.subject).style(Styles.itemTitle)
                 .accessibilityAddTraits(.isHeader)

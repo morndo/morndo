@@ -278,7 +278,10 @@ import Testing
         reply(hub, letter: letter())
         let until = UInt64(Date.now.timeIntervalSince1970) + 600
         hub.reply("/decisions", fixture: "decisions") {
-            $0["items"] = [["letterDelivery": ["state": "not_sent", "deliverable_until": until]]]
+            var items = $0["items"] as? [[String: Any]] ?? []
+            items[0]["letterDelivery"] = ["state": "not_sent", "deliverable_until": until,
+                                           "reason": NSNull(), "accepted_at": NSNull()]
+            $0["items"] = items
         }
         let signer = SoftwareLetterDevice()
         let owner = OwnerKey(device: signer)

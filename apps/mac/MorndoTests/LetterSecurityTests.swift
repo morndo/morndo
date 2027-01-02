@@ -98,16 +98,20 @@ import Testing
         #expect(LetterOutbox(storage: signedOut) { scope }["draft"] == nil)
     }
 
-    @Test func unsignedReplyAndPossibleDeliveryRemainReadable() throws {
-        let detail = LetterReview.Metadata(json: [
-            "answers": ["subject": "Earlier trays", "opening": "A made-up opening."],
-            "letterDelivery": ["deliverable_until": 1_900_000_000],
-        ])
+    @Test func unsignedReplyAndPossibleDeliveryRemainReadable() async throws {
+        let hub = MockHub.gtm()
+        hub.reply(Path.decision("d1"), fixture: "decision-d1") {
+            $0["answers"] = ["subject": "Earlier trays", "opening": "A made-up opening."]
+            $0["letterDelivery"] = ["state": "not_sent", "reason": NSNull(), "accepted_at": NSNull(),
+                                    "deliverable_until": 1_900_000_000]
+            $0["letterSummary"] = ["subject": "Seed trays", "sender_line": ownLine, "receiver_line": partnerLine]
+        }
+        let (detail, review) = try await LetterReview.read(hub: hub, id: "d1")
+        #expect(review == nil)
         #expect(detail.answers?.subject == "Earlier trays")
         #expect(detail.answers?.opening == "A made-up opening.")
-        #expect(detail.deliverableUntil == Date(timeIntervalSince1970: 1_900_000_000))
-        #expect(LetterReview.Metadata.deadline(["deliverable_until": true]) == nil)
-        #expect(LetterReview.Metadata.deadline(["deliverable_until": 2.5]) == nil)
+        #expect(detail.letterSummary?.subject == "Seed trays")
+        #expect(detail.letterDelivery?.retryDeadline == Date(timeIntervalSince1970: 1_900_000_000))
     }
 
     @Test func hiddenWhitespaceCanBeInspectedWithoutChangingTheText() {

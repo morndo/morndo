@@ -1,4 +1,3 @@
-import CoreFoundation
 import Foundation
 import Observation
 
@@ -15,53 +14,17 @@ struct LetterReview {
         var thread: String? = nil
     }
 
-    struct Metadata {
-        struct Answers {
-            let subject: String
-            let opening: String
-        }
+    static func summary(_ letter: Cockpit.LetterSummary) -> Words {
+        Words(recipient: letter.receiver_line, sender: letter.sender_line, subject: letter.subject,
+              reply: nil, body: "")
+    }
 
-        let answers: Answers?
-        let deliverableUntil: Date?
-        let summary: Words?
-
-        init(json: [String: Any]) {
-            if let parent = json["answers"] as? [String: Any],
-               let subject = parent["subject"] as? String, let opening = parent["opening"] as? String {
-                answers = Answers(subject: subject, opening: opening)
-            } else {
-                answers = nil
-            }
-            deliverableUntil = Self.deadline(json["letterDelivery"])
-            if let item = json["letterSummary"] as? [String: Any],
-               let subject = item["subject"] as? String, let sender = item["sender_line"] as? String,
-               let recipient = item["receiver_line"] as? String {
-                summary = Words(recipient: recipient, sender: sender, subject: subject, reply: nil, body: "")
-            } else {
-                summary = nil
-            }
-        }
-
-        static func deadline(_ value: Any?) -> Date? {
-            guard let delivery = value as? [String: Any],
-                  let number = delivery["deliverable_until"] as? NSNumber,
-                  CFGetTypeID(number) != CFBooleanGetTypeID(),
-                  let seconds = UInt64(number.stringValue), seconds > 0 else { return nil }
-            return Date(timeIntervalSince1970: TimeInterval(seconds))
-        }
-
-        static func recentDeliveryWindow(hub: any Hub) async throws -> Date? {
-            let data = try await hub.get("/decisions")
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let items = json["items"] as? [[String: Any]] else {
-                throw HubFailure.undecodable("The decisions could not be read.")
-            }
-            return items.compactMap { row -> Date? in
-                guard let delivery = row["letterDelivery"] as? [String: Any],
-                      delivery["state"] as? String == "not_sent" else { return nil }
-                return deadline(delivery)
-            }.max()
-        }
+    static func recentDeliveryWindow(hub: any Hub) async throws -> Date? {
+        let queue = try await hub.read(Cockpit.DecisionQueueView.self, "/decisions")
+        return queue.items.compactMap { row -> Date? in
+            guard let delivery = row.letterDelivery, delivery.state == "not_sent" else { return nil }
+            return delivery.retryDeadline
+        }.max()
     }
 
     let words: Words
@@ -105,22 +68,21 @@ struct LetterReview {
         return (String(line[..<separator]), "#" + groups)
     }
 
-    static func read(hub: any Hub, id: Cockpit.DecisionId) async throws -> (Cockpit.DecisionView, Self?, Metadata) {
+    static func read(hub: any Hub, id: Cockpit.DecisionId) async throws -> (Cockpit.DecisionView, Self?) {
         let bytes = try await hub.get("/decisions/\(id)")
         do {
             let decoder = JSONDecoder()
             guard var object = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
                 throw SignerError.unsupportedLetter
             }
-            let metadata = Metadata(json: object)
             guard let letter = object["letter"], !(letter is NSNull) else {
-                return (try decoder.decode(Cockpit.DecisionView.self, from: bytes), nil, metadata)
+                return (try decoder.decode(Cockpit.DecisionView.self, from: bytes), nil)
             }
             let review = try Self(letter, digest: object["letterDigest"] as? String)
             // Future formats may change the shape of the letter itself.
-            if let view = try? decoder.decode(Cockpit.DecisionView.self, from: bytes) { return (view, review, metadata) }
+            if let view = try? decoder.decode(Cockpit.DecisionView.self, from: bytes) { return (view, review) }
             object.removeValue(forKey: "letter")
-            return (try decoder.decode(Cockpit.DecisionView.self, from: JSONSerialization.data(withJSONObject: object)), review, metadata)
+            return (try decoder.decode(Cockpit.DecisionView.self, from: JSONSerialization.data(withJSONObject: object)), review)
         } catch {
             throw HubFailure.undecodable("The decision could not be read.")
         }
@@ -141,6 +103,13 @@ struct LetterVisibility: Equatable {
         let range = !visible.isNull && visible.height > 0 && visible.width >= frame.width - 0.5
             ? (visible.minY - frame.minY)...(visible.maxY - frame.minY) : nil
         return Self(range: range, size: frame.size, viewport: bounds)
+    }
+}
+
+extension Cockpit.LetterDelivery {
+    var retryDeadline: Date? {
+        guard let seconds = deliverable_until, seconds > 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(seconds))
     }
 }
 
