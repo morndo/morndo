@@ -13,9 +13,14 @@ struct PhoneUsage: View {
         UsageWords.state(account) ?? (account.meters.isEmpty ? "No reading yet" : nil)
     }
 
-    /// Accounts with a reading first; each group keeps the hub's order.
     static func ordered(_ accounts: [Cockpit.UsageAccount]) -> [Cockpit.UsageAccount] {
-        accounts.filter { !$0.meters.isEmpty } + accounts.filter(\.meters.isEmpty)
+        accounts.sorted { left, right in
+            (left.meters.map(\.used).max() ?? -1) > (right.meters.map(\.used).max() ?? -1)
+        }
+    }
+
+    static func ordered(_ usage: Cockpit.UsageView) -> [Cockpit.UsageAccount] {
+        ordered(usage.subscriptions + usage.keys)
     }
 
     static func missing(_ kinds: [String]) -> [String] {
@@ -108,7 +113,7 @@ struct PhoneUsage: View {
         let unread = item.meters.isEmpty
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(item.name).phoneSans(17, weight: 600).foregroundStyle(PhoneColor.white).phoneWrap()
+                Text(verbatim: item.name).phoneSans(17, weight: 600).foregroundStyle(PhoneColor.white).phoneWrap()
                 Spacer(minLength: 0)
                 Text(Self.agents(item)).phoneSans(14).foregroundStyle(PhoneColor.secondary).phoneWrap()
             }
