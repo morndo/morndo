@@ -168,17 +168,17 @@ final class PhoneWorkspace {
         return "\(failure.words(record: "brief")) Questions from the brief may be missing."
     }
 
-    var decisionRows: [Cockpit.BriefDecision] {
-        // The hub reads open details after producing the brief. Keep the
-        // original row for receipts, but use the later state in the queue.
-        var rows = (brief.view?.decisions ?? []).map { row in
-            var latest = row
-            if row.state == .open, let detail = brief.detail(for: row.id) {
-                latest.state = detail.state
-                latest.canDecide = detail.canDecide
-            }
-            return latest
+    /// Detail reads follow the brief. Hide a closed answer from the
+    /// preview while the question path still owns its original position.
+    var previewRows: [Cockpit.BriefDecision] {
+        decisionRows.filter { row in
+            guard let detail = brief.detail(for: row.id) else { return true }
+            return detail.state == .open && detail.canDecide
         }
+    }
+
+    var decisionRows: [Cockpit.BriefDecision] {
+        var rows = brief.view?.decisions ?? []
         for answer in quickAnswers.values.sorted(by: { ($0.index, $0.row.id.rawValue) < ($1.index, $1.row.id.rawValue) }) {
             if let index = rows.firstIndex(where: { $0.id == answer.row.id }) {
                 if answer.pending == nil { rows[index] = answer.display }

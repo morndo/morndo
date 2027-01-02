@@ -107,6 +107,7 @@ import Testing
     @Test func openingPullingReturningAndFeedRefresh() async throws {
         let hub = SheetHub()
         let office = PhoneWorkspace(hub: hub)
+        await hub.serve(Data(#"{"sheet":null}"#.utf8))
         await office.sceneChanged(.active)
         defer { office.retire() }
         #expect(await hub.reads == 1)
@@ -115,7 +116,6 @@ import Testing
         await office.sceneChanged(.background)
         await office.sceneChanged(.active)
         #expect(await hub.reads == 3)
-        await hub.serve(Data(#"{"sheet":null}"#.utf8))
         try await office.deliver("overview.changed")
         #expect(await hub.reads == 4)
     }
@@ -162,7 +162,8 @@ import Testing
         defer { office.retire() }
         await office.sceneChanged(.active)
         #expect(office.brief.detail(for: "sample")?.state == .answered)
-        #expect(PhoneQueue(office.decisionRows, now: .now).quiet)
+        #expect(office.decisionRows.map(\.id) == ["sample"])
+        #expect(PhoneQueue(office.previewRows, now: .now).quiet)
     }
 
     @Test func transportFailureThenSuccessThenOfflineAndWithdrawal() async throws {
