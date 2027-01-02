@@ -86,7 +86,8 @@ function typeOf(shape: Shape, where: string): { type: string; nullable: boolean 
   }
   if (shape.type === "array") {
     if (!shape.items) throw new Error(`${where}: array without items`);
-    return { type: `[${typeOf(shape.items, where).type}]`, nullable: false };
+    const item = typeOf(shape.items, where);
+    return { type: `[${item.type}${item.nullable ? "?" : ""}]`, nullable: false };
   }
   return { type: scalar(shape, where), nullable: false };
 }

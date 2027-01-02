@@ -101,6 +101,9 @@ pub enum Event {
     UsageChanged {},
     #[serde(rename = "release.changed")]
     ReleaseChanged { decision_id: DecisionId },
+    /// Re-read the overview after the Manager saves a sheet.
+    #[serde(rename = "overview.changed")]
+    OverviewChanged {},
     #[serde(rename = "pull.changed")]
     PullChanged { pull_id: crate::PullId },
     #[serde(rename = "handover.changed")]

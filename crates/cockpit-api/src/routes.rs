@@ -26,6 +26,9 @@ const STEP: &[u16] = &[400, 401, 429, 500];
 const SIGN_OUT: &[u16] = &[400, 401, 403, 500];
 const IDENTITY: &[u16] = &[400, 429, 500];
 const SHEET: &[u16] = &[400, 403, 409, 429, 500, 503];
+const OVERVIEW_READ: &[u16] = &[400, 401, 403, 405, 429, 500];
+const OVERVIEW_WRITE: &[u16] = &[400, 401, 403, 405, 409, 413, 415, 422, 429, 500, 503];
+const AGENT_OVERVIEW: &str = "/api/agent/overview";
 
 fn parameter(name: &str, location: &str, schema: Value) -> Value {
     json!({"name": name, "in": location, "required": location == "path", "schema": schema})
@@ -48,6 +51,10 @@ fn device_id() -> Value {
         "deviceId",
         json!({"type": "string", "minLength": 1, "maxLength": 200}),
     )
+}
+
+fn overview_cache_tag() -> Value {
+    parameter("If-None-Match", "header", json!({"type": "string"}))
 }
 
 fn page() -> Vec<Value> {
@@ -74,6 +81,24 @@ pub const ROUTES: &[Route] = &[
     read!("/api-keys", ApiKeyRules),
     read!("/usage", UsageView),
     read!("/brief", BriefView),
+    Route {
+        errors: OVERVIEW_READ,
+        ..read!("/overview", OverviewView, overview_cache_tag())
+    },
+    Route {
+        method: "put",
+        path: "/overview",
+        response: Some("OverviewVersion"),
+        errors: OVERVIEW_WRITE,
+        parameters: || vec![query("dry", json!({"type": "string", "const": "1"}))],
+    },
+    Route {
+        method: "get",
+        path: AGENT_OVERVIEW,
+        response: Some("OverviewView"),
+        errors: OVERVIEW_READ,
+        parameters: || vec![overview_cache_tag()],
+    },
     read!("/briefs", BriefArchive),
     read!(
         "/briefs/{slot}",
@@ -292,7 +317,9 @@ pub fn openapi_paths() -> Value {
     let mut paths = json!({});
     for route in ROUTES {
         let mut parameters = (route.parameters)();
-        parameters.push(query("as", reference("PersonId")));
+        if route.path != AGENT_OVERVIEW && route.method != "put" {
+            parameters.push(query("as", reference("PersonId")));
+        }
         let feed = route.path == "/feed";
         let relay = route.path == "/sessions";
         let mut responses = json!({});
@@ -338,6 +365,13 @@ pub fn openapi_paths() -> Value {
                 "headers": response_headers(*status == 405)
             });
         }
+        if route.response == Some("OverviewView") {
+            responses["200"]["headers"]["ETag"] = json!({"schema": {"type": "string"}});
+            responses["304"] = json!({
+                "description": "This representation is current.",
+                "headers": responses["200"]["headers"]
+            });
+        }
         let mut operation = json!({"parameters": parameters, "responses": responses});
         if feed {
             operation["x-websocket-message"] = reference("FeedFrame");
@@ -360,7 +394,18 @@ pub fn openapi_paths() -> Value {
                 "The Mac registers its sign-in without a token and without an Origin (403 with one: a page's script cannot register a challenge). The answer's page carries only the flow; its options, and the code the person's passkey approves there, are bound to this challenge, name and install id. 409 `limitReached` when no seat is free; it lives five minutes, and its first code spends it."
             );
         }
-        if route.path == "/auth/sign-out" {
+        if route.path == AGENT_OVERVIEW {
+            operation["description"] =
+                json!("Read the whole sheet using the Manager's agent bearer token.");
+        } else if route.path == "/overview" && route.method == "put" {
+            operation["description"] = json!(
+                "Replace the sheet using an unscoped Manager agent bearer token. A stale expectedVersion returns 409. Invalid fields return 422 with JSON Pointers. An upload exceeds the limit at more than 256 KiB. With dry=1, validate without saving or publishing."
+            );
+            operation["requestBody"] = json!({
+                "required": true,
+                "content": {"application/json": {"schema": reference("OverviewPut")}}
+            });
+        } else if route.path == "/auth/sign-out" {
             // The bearer names the session to end; there is no body.
             operation["description"] = json!(
                 "Ends the calling Mac's own device session (the bearer; a cookie is refused) as a revocation: the hub journals it, closes the session's sockets with 4401 and stops listing the Mac as an active device. A session that already ended answers the same."
@@ -380,10 +425,15 @@ pub fn openapi_paths() -> Value {
                 "content": {"application/json": {"schema": reference(schema)}}
             });
         }
-        let mut methods = json!({ route.method: operation });
+        let path = if route.path == AGENT_OVERVIEW {
+            route.path.to_owned()
+        } else {
+            format!("{BASE}{}", route.path)
+        };
+        paths[&path][route.method] = operation;
         if route.path == "/decisions/{id}/pictures/{picture}" {
-            methods["head"] = methods["get"].clone();
-            for response in methods["head"]["responses"]
+            paths[&path]["head"] = paths[&path]["get"].clone();
+            for response in paths[&path]["head"]["responses"]
                 .as_object_mut()
                 .unwrap()
                 .values_mut()
@@ -391,7 +441,6 @@ pub fn openapi_paths() -> Value {
                 response.as_object_mut().unwrap().remove("content");
             }
         }
-        paths[format!("{BASE}{}", route.path)] = methods;
     }
     paths
 }
