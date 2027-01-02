@@ -1,4 +1,5 @@
 import Synchronization
+import SwiftUI
 import Foundation
 import Testing
 @testable import Morndo
@@ -26,6 +27,10 @@ import Testing
         tabs.path = ["kite"]
         tabs.showBriefList()
         #expect(tabs.inBrief)
+        let before = tabs.topRequest
+        tabs.select(.brief, readingList: true)
+        #expect(tabs.inBrief)
+        #expect(tabs.topRequest == before + 1)
     }
 
     @Test func previewsTasksAndLater() throws {
@@ -38,7 +43,7 @@ import Testing
         rows[0].need = .task
         rows[1].canDecide = false
         rows[2].laterUntil = "2026-12-31T12:00:00Z"
-        rows[3].need = .decision
+        rows[3].need = .unknown("future")
         let queue = PhoneQueue(rows, now: try #require(brief.at.date))
         #expect(queue.tasks == [rows[0]])
         #expect(queue.preview == Array(rows[3...5]))
@@ -65,7 +70,7 @@ import Testing
     }
 
     @Test func unknownStatesTextBurnAndHours() throws {
-        let sheet = try #require(PhoneSheet.decode(Data(sample.utf8)))
+        let sheet = try #require(try PhoneOverviewSheet.decode(Data(sample.utf8)))
         #expect(sheet.lede == "**Literal**")
         let project = try #require(sheet.project(for: sheet.burns[0].project))
         #expect(project.parts.first?.state == "new")
@@ -84,14 +89,14 @@ import Testing
         read.failed()
         #expect(read.sheet == nil)
         #expect(!read.saved)
-        read.sheet = try PhoneSheet.decode(Data(sample.utf8))
+        read.sheet = try PhoneOverviewSheet.decode(Data(sample.utf8))
         let at = try #require(read.sheet?.at.date)
         #expect(!read.old(at.addingTimeInterval(86400)))
         #expect(read.old(at.addingTimeInterval(86401)))
         read.failed()
         #expect(read.saved)
         #expect(read.sheet?.projects.first?.name == "Kite")
-        read.sheet = try PhoneSheet.decode(Data(#"{"sheet":null}"#.utf8))
+        read.sheet = try PhoneOverviewSheet.decode(Data(#"{"sheet":null}"#.utf8))
         #expect(read.sheet == nil)
         #expect(!read.saved)
     }
@@ -108,8 +113,45 @@ import Testing
         await office.sceneChanged(.active)
         #expect(await hub.reads == 3)
         hub.send(.unreadable)
-        try await Task.sleep(for: .milliseconds(200))
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(3)
+        while await hub.reads < 4, clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(await hub.reads == 4)
+    }
+
+    @Test func transportFailureThenSuccessThenOfflineAndWithdrawal() async throws {
+        let hub = SheetHub()
+        let office = PhoneWorkspace(hub: hub)
+        defer { office.retire() }
+        await office.sceneChanged(.active)
+        #expect(office.sheetRead.sheet == nil)
+        #expect(!office.sheetRead.saved)
+        await hub.serve(Data(sample.utf8))
+        await office.refresh()
+        #expect(office.sheetRead.sheet?.projects.count == 1)
+        await hub.serve(nil)
+        await office.refresh()
+        #expect(office.sheetRead.saved)
+        #expect(office.sheetRead.sheet?.burns.first?.project == "kite")
+        await hub.serve(Data(#"{"sheet":null}"#.utf8))
+        await office.refresh()
+        #expect(office.sheetRead.sheet == nil)
+        #expect(!office.sheetRead.saved)
+    }
+
+    @Test func projectOrderAndUnknownDay() throws {
+        let sheet = try #require(try PhoneOverviewSheet.decode(Data(sample.utf8)))
+        #expect(sheet.project(for: "missing") == nil)
+        #expect(sheet.projects.map(\.id) == ["kite"])
+        #expect(sheet.projects.first?.parts.first?.day == nil)
+        #expect(sheet.projects.first?.steps == ["Fold"])
+        #expect(sheet.projects.first?.numbers.isEmpty == true)
+        let day = PhoneOverviewSheet.Day(date: "2026-12-29", hours: nil)
+        #expect(day.minutes(0) == nil)
+        #expect(day.spoken == "2026-12-29, not known")
+        #expect(PhoneWeek.summary([nil]).contains("not known"))
     }
 
     @Test func weekThresholdCountsEachAccountOnce() {
@@ -124,14 +166,24 @@ import Testing
     }
 }
 
-private actor SheetHub: Hub {
+private actor SheetHub: PhoneSheetSource {
+    nonisolated let actionKeys = ActionKeys()
+    nonisolated func clearToken() {}
+    nonisolated func close() {}
     nonisolated var clockOffset: TimeInterval? { nil }
     private(set) var reads = 0
+    private var response: Data?
+    func serve(_ data: Data?) { response = data }
     nonisolated let signal = Mutex<(@Sendable (FeedSignal) -> Void)?>(nil)
+
+    func act(_ command: Data, key: String) async throws -> Data {
+        throw HubFailure.unreachable("fixture")
+    }
 
     func get(_ path: String) async throws -> Data {
         guard path == "/overview" else { throw HubFailure.unreachable("fixture") }
         reads += 1
+        if let response { return response }
         throw HubFailure.http(status: 404, problem: nil)
     }
 

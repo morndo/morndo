@@ -5,7 +5,7 @@ import XCTest
         continueAfterFailure = false
         let app = XCUIApplication()
         let key = quiet ? "MORNDO_IOS_CLOSED" : "MORNDO_IOS_STANDIN"
-        let address = ProcessInfo.processInfo.environment[key] ?? "http://127.0.0.1:44271"
+        let address = ProcessInfo.processInfo.environment[key] ?? (quiet ? "http://127.0.0.1:44273" : "http://127.0.0.1:44271")
         app.launchArguments = ["--hub-url", address]
         app.launch()
         XCTAssertTrue(app.buttons["open-brief"].waitForExistence(timeout: 20))
@@ -25,7 +25,7 @@ import XCTest
 
     func testTaskOpensDirectly() {
         let app = start()
-        app.buttons["task-d3"].tap()
+        app.buttons["task-sample-owner-task--v1"].tap()
         XCTAssertTrue(app.buttons["decision-back"].waitForExistence(timeout: 10))
         app.buttons["decision-back"].tap()
         XCTAssertTrue(app.buttons["open-brief"].waitForExistence(timeout: 5))
