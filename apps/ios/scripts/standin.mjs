@@ -374,6 +374,14 @@ function seedManager(thread) {
         { ...reply, id: `m${81001 + index * 2}`, at: time(1), text: [
           "The sample booklet is ready. Here is what I found on the first print run.",
           "The wider margin gives the drawings more room. Even on the smallest sheet, the captions sit clear of the seam.",
+          ...(index === 2 ? [
+            "The linen cover held its shape when I opened the booklet flat. On the other two samples the front edge curled upwards.",
+            "I put each copy in the workshop bag with a pencil and a folded map. The linen came out clean. The untreated card picked up a few faint marks.",
+            "The pencil marks came off with a soft eraser. I would still choose linen because people will be carrying the booklet all week.",
+            "The shop has enough blue cloth for the whole order. It costs a little more, but we can use a single colour for the title and stay within the estimate.",
+            "I would move the title up by a finger's width. That leaves space for a small stamp on each copy.",
+            "The back can stay plain. There is a place inside for a date and a few lines of notes.",
+          ] : []),
           "I also tried the blue stock. The ink dried evenly overnight, and the lines stayed sharp along the crease.",
           "For the next batch I would keep the same spacing and ask for a proof before printing.",
           "The print shop can send a sample on Friday. We have time to review it before the workshop opens.",

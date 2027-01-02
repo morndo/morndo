@@ -92,10 +92,11 @@ import XCTest
         app.buttons.matching(NSPredicate(format: "label == 'Agents'")).firstMatch.tap()
         app.buttons["agent-row-search-budget"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["agent-draft"].waitForExistence(timeout: 12))
+        picture("agent-end")
         XCTAssertTrue(jump.waitForExistence(timeout: 8))
         jump.tap()
-        picture("agent")
         _ = atTop("Does it work on small phones?")
+        picture("agent")
         XCTAssertTrue(newest.isHittable)
     }
 
