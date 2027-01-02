@@ -1,4 +1,5 @@
 import { sampleOverview } from "../../cockpit-standin/src/overview.ts";
+import jumpOffice from "../../../packages/cockpit-api/fixtures/gtm/workspace.json" with { type: "json" };
 import { cardOf } from "@morndo/domain";
 import { start } from "../../cockpit-standin/src/main.ts";
 import { missing } from "../../cockpit-standin/src/protocol.ts";
@@ -16,6 +17,7 @@ import { sidebarView } from "../../hub/src/application/cockpit-views/sidebar.ts"
 import { accountViews } from "../../hub/src/application/cockpit-views/accounts.ts";
 
 const design = process.argv.includes("--design");
+const jump = process.argv.includes("--jump");
 const plain = process.argv.includes("--plain");
 const portFlag = process.argv.indexOf("--port");
 const requestedPort = portFlag < 0 ? 0 : Number(process.argv[portFlag + 1]);
@@ -293,6 +295,15 @@ function designAgents() {
         agentMessage("m90006", site, stamp("09:18"), "Then only your OK is missing."),
       );
     }
+    if (jump && id === siteId) {
+      messages[2].author = jumpOffice.me;
+      // More than two full pages after the reader's last question.
+      for (let step = 0; step < 105; step++) {
+        const time = new Date(Date.parse(stamp("09:19")) + step * 1000).toISOString();
+        messages.push(agentMessage(`m${82000 + step}`, laneActor(id, name), time,
+          `Checked the price on sample page ${step + 1}.`));
+      }
+    }
     if (!design && id === offerId) {
       for (const [index, file] of offerFiles.entries()) {
         const text = file.caption ? `${file.name} — ${file.caption}` : file.name;
@@ -356,6 +367,33 @@ function seedManager(thread) {
   const sent = { ...question, ...base, at: "2026-12-30T09:38:00+01:00", text: "What is still open on the price page?" };
   const reply = { ...answer, ...base, at: "2026-12-30T09:39:00+01:00",
     text: "One thing: your OK. The test is finished and the brief is written.\n\nSite builder leads it. Without your answer by 18:00 nothing changes." };
+  if (jump) {
+    const messages = [];
+    for (const [index, topic] of ["fold", "paper", "cover"].entries()) {
+      const time = offset => new Date(Date.parse("2020-03-03T08:00:00Z") - (6 - index * 2 - offset) * 60000).toISOString();
+      messages.push(
+        { ...sent, id: `m${81000 + index * 2}`, at: time(0), text: `Which ${topic}?` },
+        { ...reply, id: `m${81001 + index * 2}`, at: time(1), text: [
+          "The sample booklet is ready. Here is what I found on the first print run.",
+          "The wider margin gives the drawings more room. Even on the smallest sheet, the captions sit clear of the seam.",
+          ...(index === 2 ? [
+            "The linen cover held its shape when I opened the booklet flat. On the other two samples the front edge curled upwards.",
+            "I put each copy in the workshop bag with a pencil and a folded map. The linen came out clean. The untreated card picked up a few faint marks.",
+            "The pencil marks came off with a soft eraser. I would still choose linen because people will be carrying the booklet all week.",
+            "The shop has enough blue cloth for the whole order. It costs a little more, but we can use a single colour for the title and stay within the estimate.",
+            "I would move the title up by a finger's width. That leaves space for a small stamp on each copy.",
+            "The back can stay plain. There is a place inside for a date and a few lines of notes.",
+          ] : []),
+          "I also tried the blue stock. The ink dried evenly overnight, and the lines stayed sharp along the crease.",
+          "For the next batch I would keep the same spacing and ask for a proof before printing.",
+          "The print shop can send a sample on Friday. We have time to review it before the workshop opens.",
+          "I saved the measurements with the order so the next run will match.",
+          index === 2 ? "The proof is ready." : "The sample is ready.",
+        ].join("\n\n") },
+      );
+    }
+    return { ...thread, messages, scope: "manager", since: null, suggestions: [] };
+  }
   const messages = plain ? [
     { ...notes, ...base, at },
     { ...sent, at, text: "Check the labels.", delivery: { state: "uncertain", at: null, reason: null, echoId: null } },

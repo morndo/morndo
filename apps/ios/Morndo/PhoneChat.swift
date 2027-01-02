@@ -20,6 +20,17 @@ final class PhoneChat {
     private(set) var focusRequest = 0
     private(set) var failure: String?
 
+    var followSend = false
+    var readyToFollowSend: Bool {
+        followSend && !writing && (chat.sentMessage == nil || arrivedSend != nil)
+    }
+
+    private func acceptedSend() {
+        bookmark = nil
+        atBottom = true
+        followSend = true
+    }
+
     var arrivedSend: Cockpit.MessageId? {
         guard let id = chat.sentMessage, chat.messages.contains(where: { $0.id == id }) else { return nil }
         return id
@@ -29,10 +40,28 @@ final class PhoneChat {
         chat.newestIsMine(me: me) || followNewest
     }
 
+    // Shared by the tab and the Manager switch inside an agent's page.
+    var openedTranscript = false
+    var awaitingRefresh = false
+    var inputFocused = false
+    var writing: Bool { inputFocused || !draft.isEmpty }
+    var searchID: UUID?
+    var inlineArrows = false
+    var navigationRequest: PhoneChatArrows.Request?
+    var refreshCount = 0
+    var bookmark: Cockpit.MessageId?
+
+    func readKey(for reader: Cockpit.PersonId, office: String) -> String? {
+        guard let draftFile, let thread = chat.thread else { return nil }
+        let origin = draftFile.originDigest
+        let group = PhoneDraftFile.digest(office + "\0" + reader.rawValue)
+        return "phone.read." + origin + "." + group + ":" + PhoneDraftFile.digest(draftFile.url.lastPathComponent + "\0" + thread.id.rawValue)
+    }
+
     var atBottom = true {
         didSet { chat.setNearBottom(atBottom) }
     }
-    var followNewest: Bool { chat.shouldFollowNewest(nearBottom: atBottom) }
+    var followNewest: Bool { !writing && chat.shouldFollowNewest(nearBottom: atBottom) }
     var canWrite: Bool { isAgent ? agentWindow : reference?.kind == .window }
     var messages: [Cockpit.Message] {
         guard isAgent, let failed = chat.failedReceipt, !chat.messages.contains(where: { $0.id == failed.id }) else {
@@ -40,6 +69,21 @@ final class PhoneChat {
         }
         return chat.messages + [failed]
     }
+    @ObservationIgnored private var jumpCache: (reader: Cockpit.PersonId?, index: PhoneJumps)?
+
+    func jumps(for reader: Cockpit.PersonId?) -> PhoneJumps {
+        // The merged rows change on prepends, edits and receipts, even if
+        // the cursor and the last message ID both stay the same.
+        if let jumpCache, jumpCache.reader == reader { return jumpCache.index }
+        let index = withObservationTracking {
+            PhoneJumps(messages, me: reader)
+        } onChange: { [weak self] in
+            MainActor.assumeIsolated { self?.jumpCache = nil }
+        }
+        jumpCache = (reader, index)
+        return index
+    }
+
     var records: [String] { Self.records(in: view) }
 
     static func records(in view: Cockpit.ManagerView?) -> [String] {
@@ -89,6 +133,8 @@ final class PhoneChat {
 
     func releaseDraftFile() {
         flushDraft()
+        // The workspace releases its Manager once when the office disconnects.
+        if !isAgent, let draftFile { PhoneReadHistory.clear(originDigest: draftFile.originDigest) }
         draftFile = nil
     }
 
@@ -118,6 +164,10 @@ final class PhoneChat {
     }
 
     private func open() {
+        searchID = nil
+        followSend = false
+        openedTranscript = false
+        bookmark = nil
         chat.open(page)
         if let draftFile, chat.draft.isEmpty, chat.draftAttempt == nil {
             do {
@@ -137,8 +187,15 @@ final class PhoneChat {
     }
 
     func updateVisibility(_ value: Bool) {
+        if value && !visible {
+            openedTranscript = false
+            awaitingRefresh = true
+        }
         visible = value
-        if !value { flushDraft() }
+        if !value {
+            awaitingRefresh = true
+            flushDraft()
+        }
     }
 
     func setVisible(_ value: Bool) async {
@@ -152,7 +209,10 @@ final class PhoneChat {
         stale.formUnion(views.intersection(isAgent ? .thread : [.manager, .thread]))
         guard visible, canWrite, !reading else { return }
         reading = true
-        defer { reading = false }
+        defer {
+            reading = false
+            if visible && chat.readFailure == nil { awaitingRefresh = false }
+        }
         while visible && canWrite && !stale.isEmpty {
             if stale.contains(.manager) {
                 stale.remove(.manager)
@@ -166,6 +226,8 @@ final class PhoneChat {
             if visible && canWrite && stale.contains(.thread) {
                 stale.remove(.thread)
                 await chat.load()
+                refreshCount += 1
+                if visible && chat.readFailure == nil { awaitingRefresh = false }
             }
         }
     }
@@ -186,6 +248,7 @@ final class PhoneChat {
 
     func send(from source: Page? = nil) async -> Bool {
         guard canWrite, !posting else { return false }
+        searchID = nil
         let lastOwn = isAgent ? chat.messages.last { $0.author.kind == .person } : nil
         let attempted = chat.failedReceipt ?? lastOwn
         let text = chat.draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -197,7 +260,7 @@ final class PhoneChat {
         let accepted = await chat.sendReporting(keepFailedDraft: true, source: source?.chatPlace.page)
         if accepted {
             saveDraft()
-            atBottom = true
+            acceptedSend()
         } else {
             flushDraft()
         }
@@ -210,6 +273,7 @@ final class PhoneChat {
     @discardableResult
     func retry(_ row: Cockpit.Message, from source: Page? = nil) async -> Bool {
         guard canWrite, !posting else { return false }
+        searchID = nil
         posting = true
         defer { posting = false }
         let usesDraft = chat.draftMatches(row)
@@ -219,6 +283,7 @@ final class PhoneChat {
             if usesDraft { flushDraft() }
             return false
         }
+        acceptedSend()
         await refresh(.thread)
         return true
     }

@@ -18,6 +18,7 @@ struct PhoneManagerPage: View {
             if writing { PhoneWritingBar(title: "Manager", serif: true, done: done) }
             else { PhoneOfficeHeader(workspace: workspace) }
             PhoneChatView(conversation: workspace.manager, zone: workspace.officeZone, me: workspace.office?.me.id,
+                          office: workspace.office?.workspace.id ?? "",
                           capture: captureReady, selected: tabs.showsManager, topRequest: tabs.topRequest,
                           collapsed: writing, refresh: { await workspace.refresh() }) {
                 if !writing { heading }

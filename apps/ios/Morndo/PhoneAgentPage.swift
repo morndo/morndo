@@ -47,6 +47,7 @@ struct PhoneAgentPage: View {
                 PhoneWritingBar(title: PhoneRecipient.words(managerSelected ? "Manager" : name)) { writing = false }
             }
             PhoneChatView(conversation: conversation, zone: workspace.officeZone, me: workspace.office?.me.id,
+                          office: workspace.office?.workspace.id ?? "",
                           capture: captureReady, source: .lane(agent.id),
                           refresh: {
                               if managerSelected { await workspace.manager.refresh(.thread) }
