@@ -265,3 +265,12 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[test]
+fn security_pair_code_matches_the_swift_vector() {
+    let v: serde_json::Value = serde_json::from_str(include_str!("../tests/pair-code-v1.json")).unwrap();
+    let pair = |i: usize| (v["pairs"][i]["line"].as_str().unwrap(), v["pairs"][i]["public_key"].as_str().unwrap());
+    assert_eq!(compare_code(pair(0), pair(1)), v["compare_code"]);
+    assert_eq!(compare_code(pair(1), pair(0)), v["compare_code"]);
+}

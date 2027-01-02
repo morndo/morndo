@@ -1032,3 +1032,13 @@ it.skipIf(!realBin).each(["expired", "untimed"])("keeps the card and real outbox
     await new Promise<void>(resolve => proxy.close(() => resolve()));
   }
 }, 30_000);
+
+it.skipIf(!realBin)("security publishes current pair codes and unacknowledged pin changes", async () => {
+  const { ours } = realPair!;
+  const status = JSON.parse((await ours(["status", "--json"])).stdout);
+  const code = status.correspondents["larch@fern"].compare_code;
+  await good();
+  expect((await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie)).body).toMatchObject({
+    html: expect.stringContaining(code),
+  });
+});

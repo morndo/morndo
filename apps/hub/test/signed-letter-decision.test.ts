@@ -204,3 +204,72 @@ it.each([{ release: "0.12.0", schema: 53 }, { release: "0.13.0", schema: 53 }, {
     });
   },
 );
+
+it("security projects fixed remarks instead of the filer prose", async () => {
+  const x = await setup();
+  const token = x.bridge();
+  const draft = drafted(Date.now());
+  const custom = {
+    ...draft, headline: "Choose option A for my invented remarks", recommend: "A",
+    options: [{ key: "A", label: "Filer sample advice" }, { key: "B", label: "Other sample advice" }],
+    ask: { ...draft.ask, text: "Filer sample context" },
+  };
+  const filed = await x.file(token, custom as unknown as typeof draft);
+  expect(filed.status).toBe(201);
+  const { id } = await filed.json() as { id: string };
+  hub.escalations.poll();
+  const ask = hub.escalations.board().items.find(item => item.id === id)!;
+  const got = await x.view(decisionIdOf(ask));
+  expect(JSON.stringify(got.body)).not.toContain("Filer sample");
+  expect(JSON.stringify(got.body)).not.toContain("invented remarks");
+  expect(got.body).toMatchObject({
+    options: [{ key: "B", label: "Do not send", recommended: true }, { key: "A", label: "Send it" }],
+  });
+});
+
+it("security hides letter text from ordinary managers and purges the hub copies after delivery", async () => {
+  const x = await setup();
+  const token = x.bridge();
+  const { card, id } = await x.open(token);
+  expect(await (await x.agent(x.manager, "/" + id)).text()).not.toContain("Two **seed trays**");
+  const proof = testOwner().approve(letter);
+  expect((await x.action(card, { letterApproval: proof })).status).toBe(200);
+  expect((await x.agent(token, "/" + id + "/letter-delivery", "POST", {
+    version: 1, state: "on_its_way", reason: "stopped", accepted_at: null,
+  })).status).toBe(200);
+  expect((await x.view(card)).body).toMatchObject({ letterDelivery: { deliverable_until: proof.expires_at } });
+  expect((await x.agent(token, "/" + id + "/letter-delivery", "POST", {
+    version: 1, state: "sent", reason: null, accepted_at: Math.floor(Date.now() / 1000),
+  })).status).toBe(200);
+  expect(JSON.stringify(hub.store.brief(id))).not.toContain("Two **seed trays**");
+  expect(hub.store.decision(id)).not.toHaveProperty("letterApproval");
+  expect((await x.view(card)).body).toMatchObject({
+    letterSummary: { subject: letter.subject, sender_line: letter.sender_line, receiver_line: letter.receiver_line },
+    letterDelivery: { state: "sent", deliverable_until: null },
+  });
+});
+
+it("security returns cleaned unsigned reply context", async () => {
+  const x = await setup();
+  const token = x.bridge();
+  const draft = drafted(Date.now());
+  const answers = { subject: "Previous sample subject", opening: "Earlier sample." };
+  const filed = await x.file(token, { ...draft, letter: { ...letter, reply: letter.id }, answers } as typeof draft);
+  expect(filed.status).toBe(201);
+  const { id } = await filed.json() as { id: string };
+  hub.escalations.poll();
+  const ask = hub.escalations.board().items.find(item => item.id === id)!;
+  expect((await x.view(decisionIdOf(ask))).body).toMatchObject({ answers });
+});
+
+it("security includes a deadline with a temporarily failed approval", async () => {
+  const x = await setup();
+  const token = x.bridge();
+  const { card, id } = await x.open(token);
+  const proof = testOwner().approve(letter);
+  expect((await x.action(card, { letterApproval: proof })).status).toBe(200);
+  expect((await x.agent(token, "/" + id + "/letter-delivery", "POST", {
+    version: 1, state: "on_its_way", reason: "stopped", accepted_at: null,
+  })).status).toBe(200);
+  expect((await x.view(card)).body).toMatchObject({ letterDelivery: { deliverable_until: proof.expires_at } });
+});

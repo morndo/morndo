@@ -793,3 +793,61 @@ fn an_expired_retry_can_recover_an_earlier_acceptance_without_sending() {
     assert_eq!(f.a.state()["letters"][0]["accepted_at"], NOW);
     assert_eq!(f.a.state()["outbox"], json!([]));
 }
+
+#[test]
+fn security_pin_notices_survive_inbox_checks_and_acknowledgment_keeps_the_log() {
+    let f = Fixture::new();
+    let added = f.a.json(&["status"]);
+    let old = &added["correspondents"]["reed@cove"]["compare_code"];
+    assert_eq!(added["correspondents"]["reed@cove"]["pinned_at"], NOW);
+    assert!(added["pin_changes"].as_array().unwrap().iter().any(|change| change["name"] == "reed@cove" && change["new_code"] == *old));
+    f.a.run(&["remove", "reed@cove"]).ok();
+    let replacement = Signer::new();
+    f.a.run(&["add", &f.b.line(), "--owner", &replacement.public]).ok();
+    let status = f.a.json(&["status"]);
+    let changes = status["pin_changes"].as_array().unwrap();
+    assert!(changes.iter().any(|change| change["old_code"] == *old && change["new_code"].is_null()));
+    for _ in 0..2 {
+        assert_eq!(f.a.json(&["list"])["pin_changes"], status["pin_changes"]);
+    }
+    let last = changes.last().unwrap()["id"].to_string();
+    f.a.run(&["pins-seen", &last]).ok();
+    assert_eq!(f.a.json(&["status"])["pin_changes"], json!([]));
+    assert_eq!(f.a.state()["pin_log"], status["pin_changes"]);
+}
+
+#[test]
+fn security_long_approval_is_refused_by_program_and_receiver() {
+    let f = Fixture::new();
+    let draft = f.a.json(&["send", "reed@cove", BODY]);
+    let id = draft["id"].as_str().unwrap();
+    let fields = f.a.json(&["approval", id]);
+    assert_eq!(f.a.release(id, &f.signer.sign(fields, &nonce(), NOW + 3601)).code, Some(67));
+    let fields = f.fields(ID);
+    let proof = f.signer.sign(fields.clone(), &nonce(), NOW + 3901);
+    f.send_inner(&f.inner(&fields, Some(&proof), 1));
+    f.refused("approval_future");
+}
+
+#[test]
+fn security_root_thread_is_its_id_and_receiver_refuses_a_forged_one() {
+    let f = Fixture::new();
+    let draft = f.a.json(&["send", "reed@cove", BODY]);
+    let id = draft["id"].as_str().unwrap();
+    assert_eq!(f.a.json(&["approval", id])["thread"], id);
+    let mut fields = f.fields(ID);
+    fields["reply"] = Value::Null;
+    fields["thread"] = OTHER_ID.into();
+    let proof = f.signer.sign(fields.clone(), &nonce(), NOW + 100);
+    f.send_inner(&f.inner(&fields, Some(&proof), 1));
+    f.refused("letter_thread");
+}
+
+#[test]
+fn security_send_rejects_body_in_process_arguments() {
+    let f = Fixture::new();
+    let result = f.a.run(&["send", "reed@cove", BODY]);
+    assert_eq!(result.code, Some(65));
+    assert!(result.err.contains("stdin") && result.err.contains("--file"), "{}", result.all());
+    assert!(!result.err.contains(BODY));
+}
