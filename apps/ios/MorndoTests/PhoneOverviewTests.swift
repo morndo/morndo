@@ -1,0 +1,150 @@
+import Synchronization
+import Foundation
+import Testing
+@testable import Morndo
+
+@MainActor struct PhoneOverviewTests {
+    private let sample = """
+    {"sheet":{"at":"2026-12-30T00:00:00Z","lede":"**Literal**","extra":true,
+    "projects":[{"id":"kite","name":"Kite","topicId":null,"at":"2026-12-30T00:00:00Z",
+    "health":{"state":"future","word":"Checking"},"line":"Folding","next":{"day":null,"word":"Soon"},
+    "counts":{"live":2,"dated":1,"undated":0},"strip":[{"state":"future","share":0.2}],
+    "steps":["Fold"],"parts":[{"name":"Wing","line":"Paper","step":0,"word":"Ready","state":"new"}],
+    "holds":[],"done":[],"numbers":[]}],"burns":[{"project":"kite","title":"Wind","detail":"Wait","at":"2026-12-30T00:00:00Z"}],
+    "shipped":[],"work":{"zone":"UTC","providers":[{"name":"Wren","days":[{"date":"2026-12-29","hours":[null,0,45]}]}]}}}
+    """
+
+    @Test func overviewAndReturnKeepThePath() {
+        var tabs = PhoneTabs()
+        #expect(!tabs.inBrief)
+        tabs.inBrief = true
+        tabs.select(.usage)
+        tabs.select(.brief)
+        #expect(tabs.inBrief)
+        tabs.select(.brief)
+        #expect(!tabs.inBrief)
+        tabs.path = ["kite"]
+        tabs.showBriefList()
+        #expect(tabs.inBrief)
+    }
+
+    @Test func previewsTasksAndLater() throws {
+        let brief = try JSONDecoder().decode(Cockpit.BriefView.self, from: PhoneHubFixtures.brief())
+        var rows = (0..<7).map { index in
+            var row = brief.decisions[0]
+            row.id = .init("row-\(index)")
+            return row
+        }
+        rows[0].need = .task
+        rows[1].canDecide = false
+        rows[2].laterUntil = "2026-12-31T12:00:00Z"
+        rows[3].need = .decision
+        let queue = PhoneQueue(rows, now: try #require(brief.at.date))
+        #expect(queue.tasks == [rows[0]])
+        #expect(queue.preview == Array(rows[3...5]))
+        #expect(queue.more == 1)
+        #expect(!queue.quiet)
+        #expect(PhoneQueue([rows[1], rows[2]], now: .distantPast).quiet)
+        #expect(PhoneQueue([rows[2]], now: .distantFuture).preview.count == 1)
+    }
+
+    @Test func officeFoldsDoNotSaveAutomaticExpansion() throws {
+        let suite = UUID().uuidString
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let folds = PhoneFolds(office: "hill", store: store)
+        for key in ["Projects", "Usage", "When your agents work", "Shipped since yesterday"] {
+            #expect(!folds.open(key, quiet: false))
+            folds.save(key, open: true)
+            #expect(PhoneFolds(office: "hill", store: store).open(key, quiet: false))
+            #expect(!PhoneFolds(office: "lake", store: store).open(key, quiet: false))
+            folds.save(key, open: false)
+        }
+        #expect(folds.open("Projects", quiet: true))
+        #expect(!folds.open("Projects", quiet: false))
+    }
+
+    @Test func unknownStatesTextBurnAndHours() throws {
+        let sheet = try #require(PhoneSheet.decode(Data(sample.utf8)))
+        #expect(sheet.lede == "**Literal**")
+        let project = try #require(sheet.project(for: sheet.burns[0].project))
+        #expect(project.parts.first?.state == "new")
+        #expect(project.strip.first?.share == 0.2)
+        #expect(project.counts.live == 2)
+        #expect(project.holds.isEmpty)
+        #expect(sheet.shippedSince == nil)
+        let day = try #require(sheet.work?.providers.first?.days.first)
+        #expect(day.spoken.contains("00:00 not known"))
+        #expect(day.spoken.contains("01:00 0 minutes"))
+        #expect(day.spoken.contains("02:00 45 minutes"))
+    }
+
+    @Test func noSheetFailureRecoveryAndAge() throws {
+        var read = PhoneSheetRead()
+        read.failed()
+        #expect(read.sheet == nil)
+        #expect(!read.saved)
+        read.sheet = try PhoneSheet.decode(Data(sample.utf8))
+        let at = try #require(read.sheet?.at.date)
+        #expect(!read.old(at.addingTimeInterval(86400)))
+        #expect(read.old(at.addingTimeInterval(86401)))
+        read.failed()
+        #expect(read.saved)
+        #expect(read.sheet?.projects.first?.name == "Kite")
+        read.sheet = try PhoneSheet.decode(Data(#"{"sheet":null}"#.utf8))
+        #expect(read.sheet == nil)
+        #expect(!read.saved)
+    }
+
+    @Test func openingPullingReturningAndFeedRefresh() async throws {
+        let hub = SheetHub()
+        let office = PhoneWorkspace(hub: hub)
+        await office.sceneChanged(.active)
+        defer { office.retire() }
+        #expect(await hub.reads == 1)
+        await office.refresh()
+        #expect(await hub.reads == 2)
+        await office.sceneChanged(.background)
+        await office.sceneChanged(.active)
+        #expect(await hub.reads == 3)
+        hub.send(.unreadable)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await hub.reads == 4)
+    }
+
+    @Test func weekThresholdCountsEachAccountOnce() {
+        func meter(_ what: String, _ used: Double) -> Cockpit.Meter {
+            .init(cap: nil, count: nil, note: nil, resetsAt: nil, spend: nil, used: used, what: what)
+        }
+        #expect(PhoneWeek.used([]) == nil)
+        #expect(PhoneWeek.used([meter("Day", 1)]) == nil)
+        #expect(PhoneWeek.used([meter("Week", 0.79)]) == 0.79)
+        #expect(PhoneWeek.used([meter("Week", 0.8), meter("Week", 0.7)]) == 0.8)
+        #expect(PhoneWeek.summary([nil, 0.79, 0.8, 1]) == "2 of 3 accounts at 80% or more this week · 1 unknown")
+    }
+}
+
+private actor SheetHub: Hub {
+    nonisolated var clockOffset: TimeInterval? { nil }
+    private(set) var reads = 0
+    nonisolated let signal = Mutex<(@Sendable (FeedSignal) -> Void)?>(nil)
+
+    func get(_ path: String) async throws -> Data {
+        guard path == "/overview" else { throw HubFailure.unreachable("fixture") }
+        reads += 1
+        throw HubFailure.http(status: 404, problem: nil)
+    }
+
+    nonisolated func send(_ event: FeedSignal) {
+        signal.withLock { $0 }?(event)
+    }
+
+    nonisolated func subscribe(_ receive: @escaping @Sendable (FeedSignal) -> Void) -> any FeedSubscription {
+        signal.withLock { $0 = receive }
+        return Subscription()
+    }
+
+    private struct Subscription: FeedSubscription {
+        func cancel() {}
+    }
+}

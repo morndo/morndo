@@ -161,6 +161,7 @@ final class DecisionJourneyTests: XCTestCase {
         XCTAssertTrue(marker.waitForExistence(timeout: 10))
         XCTAssertEqual(marker.frame.minY, scrolled, accuracy: 3)
         tab("Brief", in: app).tap()
+        openBrief(app)
         app.buttons["question-count"].tap()
         let first = app.staticTexts["5 to decide"]
         XCTAssertTrue(first.waitForExistence(timeout: 10))
@@ -477,6 +478,7 @@ final class DecisionJourneyTests: XCTestCase {
         XCTAssertEqual(field.value as? String, "Cover the blue labels")
         app.terminate()
         app.launch()
+        openBrief(app)
         open()
         XCTAssertEqual(field.value as? String, "Cover the blue labels")
         clear(field)
@@ -517,6 +519,7 @@ final class DecisionJourneyTests: XCTestCase {
         app.terminate()
         app.launchArguments += ["--capture-width", "320"]
         app.launch()
+        openBrief(app)
         checkWritingBox(app)
     }
 
@@ -615,6 +618,13 @@ final class DecisionJourneyTests: XCTestCase {
         let address = ProcessInfo.processInfo.environment[variable] ?? fallback
         app.launchArguments = ["--hub-url", address, "--clear-manager-draft"]
         app.launch()
+        openBrief(app)
         return app
+    }
+
+    @MainActor private func openBrief(_ app: XCUIApplication) {
+        let button = app.buttons["open-brief"]
+        XCTAssertTrue(button.waitForExistence(timeout: 20))
+        button.tap()
     }
 }
