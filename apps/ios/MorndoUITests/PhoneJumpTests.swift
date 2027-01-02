@@ -44,6 +44,9 @@ import XCTest
         previous.tap()
         _ = atTop("Which paper?")
         picture("two")
+        app.buttons.matching(NSPredicate(format: "label == 'Brief'")).firstMatch.tap()
+        manager.tap()
+        _ = atTop("Which paper?")
         previous.tap()
         let y = atTop("Which fold?")
         previous.tap()
@@ -51,6 +54,7 @@ import XCTest
         newest.tap()
         XCTAssertTrue(newest.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["What is stuck?"].isHittable)
+        XCTAssertTrue(app.staticTexts["The proof is ready."].isHittable)
     }
 
     func testUnreadReplyAndReading() async throws {

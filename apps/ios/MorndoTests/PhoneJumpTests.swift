@@ -35,4 +35,15 @@ struct PhoneJumpTests {
         let sentAgain = PhoneJumps([question, answer, try row("next")], me: "reader")
         #expect(sentAgain.unread(since: waiting.mark) == nil)
     }
+
+    @Test func aNoteOrAnotherReaderDoesNotCountAsAnAnswer() throws {
+        let own = try row("ask")
+        var activity = try row("record", "agent", author: "desk")
+        activity.notes = try JSONDecoder().decode([Cockpit.ManagerChatNote].self, from: Data("""
+        [{"id":"note","kind":"activity","sender":"Desk","at":"2026-03-02T09:00:00Z","text":"Read the draft."}]
+        """.utf8))
+        let seen = PhoneJumps([own], me: "reader").mark
+        let rows = try [own, activity, row("other", author: "guest")]
+        #expect(PhoneJumps(rows, me: "reader").unread(since: seen) == nil)
+    }
 }
