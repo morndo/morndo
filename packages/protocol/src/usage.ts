@@ -227,7 +227,7 @@ export type UsageTapLaneAccount = Extract<UsageTapBody, { kind: "lane_account" }
 
 // What an agent token may do beyond its role (U15): a closed list, so a scope a newer hub coined is never kept as one
 // of these. Empty (every token minted before this list): none.
-export const AGENT_SCOPES = ["usage-pool", "outside"] as const;
+export const AGENT_SCOPES = ["usage-pool", "outside", "post-bridge"] as const;
 export type AgentScope = (typeof AGENT_SCOPES)[number];
 
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;

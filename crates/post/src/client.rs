@@ -298,7 +298,7 @@ fn flush(home: &Home, state: &mut State) -> Result<BTreeMap<String, Fail>> {
             call::<Value>(&state.url, "/send", &request)
         };
         match result {
-            Ok(_) => {
+            Ok(reply) => {
                 crash_point("sent");
                 state
                     .outbox
@@ -309,6 +309,7 @@ fn flush(home: &Home, state: &mut State) -> Result<BTreeMap<String, Fail>> {
                         && l.id == envelope.id
                 }) {
                     letter.state = Shown::Sent;
+                    letter.accepted_at = reply["accepted_at"].as_u64();
                     if let Some(peer) = state.peers.get_mut(&envelope.to) {
                         peer.unanswered.get_or_insert(state.now);
                     }
@@ -425,12 +426,12 @@ fn text_input(text: Option<String>) -> Result<String> {
 
 fn sent(home: &Home, state: &mut State, id: &str, json: bool) -> Result<()> {
     let result = flush(home, state);
-    if state
+    if let Some(letter) = state
         .letters
         .iter()
-        .any(|l| l.from == state.name && l.id == id && l.state == Shown::Sent)
+        .find(|l| l.from == state.name && l.id == id && l.state == Shown::Sent)
     {
-        return receipt(id, None, json);
+        return sent_receipt(id, letter.accepted_at, json);
     }
     if let Some(error) = result?.remove(id) {
         return Err(Fail::new(
@@ -439,6 +440,14 @@ fn sent(home: &Home, state: &mut State, id: &str, json: bool) -> Result<()> {
         ));
     }
     receipt(id, None, json)
+}
+
+fn sent_receipt(id: &str, accepted_at: Option<u64>, json: bool) -> Result<()> {
+    if json {
+        out_json(json!({ "id": id, "state": "sent", "digest": null, "accepted_at": accepted_at }))
+    } else {
+        receipt(id, None, false)
+    }
 }
 
 fn receipt(id: &str, digest: Option<&str>, json: bool) -> Result<()> {
@@ -508,6 +517,7 @@ pub fn send(
         owner_approved: false,
         sender_owner: None,
         sealed_approval: None,
+        accepted_at: None,
     };
     state.letters.push(letter);
     home.save(&state)?;
@@ -616,7 +626,7 @@ pub fn release(id: &str, json: bool) -> Result<()> {
     match letter.state {
         Shown::Draft => prepare(&home, &mut state, at, letter, proof)?,
         Shown::Held => {}
-        Shown::Sent => return receipt(id, None, json),
+        Shown::Sent => return sent_receipt(id, letter.accepted_at, json),
         _ => return Err(Fail::missing("that draft was discarded")),
     }
     sent(&home, &mut state, id, json)
@@ -788,7 +798,7 @@ fn take_envelope(
     Ok(())
 }
 
-fn receive(home: &Home, state: &mut State) -> Result<bool> {
+fn receive(home: &Home, state: &mut State, retry_outbox: bool) -> Result<bool> {
     state.joined()?;
     if state.promote() {
         home.save(state)?;
@@ -864,8 +874,10 @@ fn receive(home: &Home, state: &mut State) -> Result<bool> {
         }
         eprintln!("note: one-time key replenishment is waiting: {e}");
     }
-    for error in flush(home, state)?.values() {
-        eprintln!("note: a sealed letter is still waiting: {error}");
+    if retry_outbox {
+        for error in flush(home, state)?.values() {
+            eprintln!("note: a sealed letter is still waiting: {error}");
+        }
     }
     Home::running()?;
     Ok(state.pending.is_empty() && !rejected_waiting && !more)
@@ -958,10 +970,10 @@ fn waiting_output(state: &State, messages: Vec<String>, json: bool) -> Result<()
     Ok(())
 }
 
-pub fn list(json: bool) -> Result<()> {
+pub fn list(json: bool, no_retry: bool) -> Result<()> {
     let home = Home::active()?;
     let mut state = home.state()?;
-    receive(&home, &mut state)?;
+    receive(&home, &mut state, !no_retry)?;
     let messages = notices(&home, &mut state, json)?;
     Home::running()?;
     waiting_output(&state, messages, json)
@@ -994,10 +1006,10 @@ fn show_letter(l: &Letter) -> Value {
     value
 }
 
-pub fn read(id: Option<&str>, json: bool) -> Result<()> {
+pub fn read(id: Option<&str>, json: bool, no_retry: bool) -> Result<()> {
     let home = Home::active()?;
     let mut state = home.state()?;
-    receive(&home, &mut state)?;
+    receive(&home, &mut state, !no_retry)?;
     let messages = notices(&home, &mut state, json)?;
     let found = match id {
         Some(id) => {
@@ -1073,7 +1085,7 @@ pub fn wait(seconds: Option<u64>, json: bool) -> Result<()> {
         let (url, ask, all) = {
             let home = Home::active()?;
             let mut state = home.state()?;
-            let all = receive(&home, &mut state)?;
+            let all = receive(&home, &mut state, true)?;
             if state
                 .letters
                 .iter()

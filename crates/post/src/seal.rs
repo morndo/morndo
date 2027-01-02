@@ -350,6 +350,7 @@ pub fn take_in(
             owner_approved: true,
             sender_owner: Some(approval::owner_fingerprint(owner_key)),
             sealed_approval: None,
+            accepted_at: None,
         },
     })))
 }

@@ -1,3 +1,4 @@
+import { OWNER_ID, isLetterApproval, LETTER_TOPIC, sameLetter, SIGN_LETTER, type LetterDelivery } from "@morndo/domain";
 // Application service for the Escalation context (ADR-0006 addendum "Decisions"): gathers what waits for the principal
 // from its sources, keeps the Escalations aggregate current, and delivers his Decision to the asker.
 // Sources, each through its adapter: the manager's needs-you list (ledger), the manager's button messages and the taps
@@ -43,6 +44,7 @@ export type EscalationView = Escalation & {
   brief: FiledBrief | null; briefVersion: number; draftedBy: string | null;
   // The answer given can still be taken back (E15). Absent: it can't.
   canUndo?: true;
+  letterDelivery?: LetterDelivery;
 };
 type ButtonMessage = { message: Message; body: string; options: ButtonOption[] };
 // A tap line read in the manager's pane.
@@ -52,7 +54,7 @@ export type Board = { items: EscalationView[]; ledger: { configured: boolean; ok
 // `message`: the refusal in the person's words, when the hub has some for it.
 export type AnswerResult =
   | { ok: true; item: EscalationView | null; duplicate?: true; at?: number }
-  | { ok: false; problem: AnswerRefusal | SendProblem | "session_changed" | SendRefused | "node_offline" | "lane_conflict" | "step_up" | "in_progress" | "too_long" | "changed" | "uncertain" | "answer_in_doubt" | "not_delivered"; item: EscalationView | null; rpcCode?: number; message?: string };
+  | { ok: false; problem: AnswerRefusal | SendProblem | "session_changed" | SendRefused | "node_offline" | "lane_conflict" | "step_up" | "in_progress" | "too_long" | "changed" | "uncertain" | "answer_in_doubt" | "not_delivered" | "letter_signature_required" | "letter_approval_mismatch"; item: EscalationView | null; rpcCode?: number; message?: string };
 export type TakeBackResult =
   | { ok: true }
   | { ok: false; problem: TakeBackRefusal | "step_up" | "in_progress" | "changed" | "not_withdrawn" | "not_told" | "in_doubt"; message: string };
@@ -340,7 +342,7 @@ export class EscalationService {
     // stays the same, and a task's instructions already ride in details.
     const wire = item.brief && isTaskBrief(item.brief) ? { ...item, brief: null } : item;
     if (!item.decision) return wire;
-    const { briefVersion: _version, ...decision } = item.decision;
+    const { briefVersion: _version, letterApproval: _approval, ...decision } = item.decision;
     return { ...wire, decision: { ...decision, via: viaFor(item.decision, viewer) } };
   }
   // The board as one endpoint sees it.
@@ -355,7 +357,7 @@ export class EscalationService {
   #takeBackRefusal(e: Escalation | undefined): TakeBackRefusal | null {
     const why = takeBackRefusal(e);
     // A session's own question, a Memory note's and a sign-in card take no answer back: nothing types to them.
-    if (why === null && e && (this.#sessionAsks.has(e.id) || e.id.startsWith("mem-") || e.id.startsWith("signin-"))) return "not_reversible";
+    if (why === null && e && (this.#sessionAsks.has(e.id) || this.#briefOf.get(e.id)?.letterDelivery || e.id.startsWith("mem-") || e.id.startsWith("signin-"))) return "not_reversible";
     return why;
   }
   #undo(e: Escalation): { canUndo?: true } { return this.#takeBackRefusal(e) === null ? { canUndo: true } : {}; }
@@ -365,9 +367,10 @@ export class EscalationService {
     const workerId = e.asker.workerId;
     return workerId && parseSessionLaneId(workerId) !== null ? { laneId: cockpitLaneId(workerId) } : {};
   }
-  #briefView(id: string): { brief: FiledBrief | null; briefVersion: number; draftedBy: string | null } {
+  #briefView(id: string): { brief: FiledBrief | null; briefVersion: number; draftedBy: string | null; letterDelivery?: LetterDelivery } {
     const b = this.#briefOf.get(id);
-    return { brief: b?.brief ?? null, briefVersion: b?.version ?? 0, draftedBy: b?.draftedBy ?? null };
+    return { brief: b?.brief ?? null, briefVersion: b?.version ?? 0, draftedBy: b?.draftedBy ?? null,
+      ...(b?.letterDelivery ? { letterDelivery: b.letterDelivery } : {}) };
   }
   // A sentence on an open card (E15, E13). The first: the asker was never told of a take-back. The others, from the latest answer to it through the queue: given up for this ask (never typed,
   // so it reached no one) says Not delivered; delivered after the ask was asked anew, for the earlier one, says so. Read
@@ -415,6 +418,8 @@ export class EscalationService {
     this.#lastLedger = ledger;
     const openLedger = new Set(ledger?.ok ? ledger.items.filter(item => item.open).map(item => item.id) : []);
     const briefs = this.#briefs?.() ?? [];
+    const letterChanged = briefs.some(b => b.letterDelivery &&
+      JSON.stringify(b.letterDelivery) !== JSON.stringify(this.#briefOf.get(b.id)?.letterDelivery));
     // Keep the last list-backed projection on a bad read. On a cold start,
     // there is no projection to keep until the list can be read.
     const refs = ledger?.ok === false
@@ -427,7 +432,7 @@ export class EscalationService {
     const sightings = [...this.#managerSightings(ledger, now, readingSince), ...otherAsks, ...this.#hubSightings()];
     const briefTaps = sightings.filter(s => s.answered && this.#briefOf.has(s.ask.id)
       && this.#x.get(s.ask.id)?.decision?.at !== s.answered.at);
-    const changed = this.#x.reconcile(sightings, now, ledger?.ok ?? true);
+    const changed = this.#x.reconcile(sightings, now, ledger?.ok ?? true) || letterChanged;
     for (const id of this.#briefOf.keys()) this.#warnLegacyAnswer(id);
     // Remember taps the brief accepted so they can be found after the board drops the item.
     for (const { ask, answered } of briefTaps) {
@@ -850,7 +855,7 @@ export class EscalationService {
       out.push({
         ask,
         source: b.closed ? { kind: "settled", resolution: b.closed.resolution, at: b.closed.at } : { kind: "open" },
-        answered: isTaskBrief(b.brief) ? null : this.#ownTapOf(ask, this.#paneTaps.get(b.id) ?? null),
+        answered: isTaskBrief(b.brief) || b.letterDelivery || LETTER_TOPIC.test(b.brief.topic) ? null : this.#ownTapOf(ask, this.#paneTaps.get(b.id) ?? null),
       });
     }
     return out;
@@ -1007,6 +1012,13 @@ export class EscalationService {
       const current = this.#x.get(id);
       if (current && seen !== this.#version(current)) return { ok: false, problem: "changed", item: this.#view(id, a.endpoint.id) };
     }
+    const filed = this.#briefOf.get(id);
+    if (filed && !isTaskBrief(filed.brief)) {
+      if (filed.brief.letter) return this.#answerLetter(a, id, choice, key, seen);
+      if (LETTER_TOPIC.test(filed.brief.topic) && choice.kind === "option" && choice.key === "A") {
+        return { ok: false, problem: "letter_signature_required", message: SIGN_LETTER, item: this.#view(id, a.endpoint.id) };
+      }
+    }
     const givenUp = this.#queue?.byRequest(a.endpoint.id, requestId) ?? null;
     if (givenUp?.kind === "answer" && givenUp.escalationId === id && givenUp.state === "given_up") {
       const saved = this.#settledBriefAnswer(id, decisionOf(givenUp));
@@ -1110,6 +1122,46 @@ export class EscalationService {
       }
       return this.#delivered(a, id, choice, key, option?.label ?? null);
     } finally { this.#release(id); }
+  }
+
+  #answerLetter(a: Authenticated, id: string, choice: Choice, key: string, seen?: string): AnswerResult {
+    const item = () => this.#view(id, a.endpoint.id);
+    const row = this.#store.brief(id);
+    const ask = this.#x.get(id);
+    if (!row || isTaskBrief(row.brief) || !row.brief.letter || !ask) return { ok: false, problem: "unknown", item: item() };
+    if (seen !== undefined && seen !== this.#version(ask)) return { ok: false, problem: "changed", item: item() };
+    if ((a.person ?? a.endpoint.personId ?? OWNER_ID) !== OWNER_ID) {
+      return { ok: false, problem: "letter_signature_required", message: SIGN_LETTER, item: item() };
+    }
+    const sends = choice.kind === "option" && choice.key === "A";
+    const proof = choice.kind === "option" ? choice.letterApproval : undefined;
+    if (sends && (a.endpoint.kind !== "app" || !isLetterApproval(proof))) {
+      return { ok: false, problem: "letter_signature_required", message: SIGN_LETTER, item: item() };
+    }
+    if (proof && (!sends || !sameLetter(row.brief.letter, proof.letter))) {
+      return { ok: false, problem: "letter_approval_mismatch", message: "The signed letter differs from the filed letter.", item: item() };
+    }
+    const now = this.#now();
+    if (this.#seen.has(key)) return { ok: true, item: item() };
+    const before = { ...ask };
+    const accepted = this.#x.record(id, choice, { endpointId: a.endpoint.id, sessionId: a.session.id }, now);
+    if (!accepted.ok) return { ok: false, problem: accepted.error, item: item() };
+    try {
+      this.#store.transaction(() => {
+        this.#store.saveDecision(id, { ...ask.decision!, ...(proof ? { letterApproval: proof } : {}) });
+        this.#store.record([{ ...accepted.value, ...wordsKept(choice) }]);
+        this.#store.setLetterDelivery(id, row.version, {
+          state: sends ? "on_its_way" : "not_sent", reason: sends ? null : "declined", accepted_at: null,
+        });
+        if (!sends) this.#store.setBriefState(id, row.version, "settled", null, now);
+      });
+    } catch (error) {
+      Object.assign(ask, before);
+      throw error;
+    }
+    this.#seen.set(key, now);
+    this.poll();
+    return { ok: true, item: item() };
   }
 
   // The answer in flight for this ask is done: what the queue said meanwhile is applied now.

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { isLetter, isLetterApproval, sameLetter, type Letter as Snapshot, type LetterApproval, type LetterDelivery } from "@morndo/domain";
 import { randomBytes } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
 import { join } from "node:path";
@@ -22,8 +23,10 @@ type Entry = {
 };
 type Decision = {
   id: string; version: number; status: string; topic: string;
-  answer: null | { byOwner: boolean; version: number | null; kind: string; key?: string; label?: string };
+  answer: null | { byOwner: boolean; version: number | null; kind: string; key?: string; label?: string; letterApproval?: LetterApproval };
   brief: unknown;
+  letter?: Snapshot;
+  letterDelivery?: LetterDelivery;
 };
 type Filing = { id: string; due: number };
 const closed = (request: Decision) => ["withdrawn", "expired", "settled", "declined"].includes(request.status);
@@ -41,17 +44,12 @@ const healthNotice = {
   held: "Outgoing letters are waiting for mailbox acceptance.",
 };
 type Condition = keyof typeof healthNotice;
-class HomeStopped extends Error {}
 
 async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
   const { run, check } = commands(config);
-  const post = async (args: string[]) => {
+  const post = async (args: string[], input?: string) => {
     const fetching = args[0] === "list" || args[0] === "read";
-    try { return await run("post", args, undefined, undefined, fetching ? 50_000 : 8_000); }
-    catch (error) {
-      if (error instanceof CommandFailure && error.code === 70) throw new HomeStopped();
-      throw error;
-    }
+    return run("post", args, input, undefined, fetching ? 50_000 : 8_000);
   };
   async function* history() {
     let after: string | null = null;
@@ -66,13 +64,15 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
 
   try {
     const status = JSON.parse(await post(["status", "--json"])) as { stopped?: boolean; drafts?: boolean; joined?: boolean };
-    if (status.stopped === true) return;
-    if (status.drafts !== true || status.joined !== true || status.stopped !== false) throw new Failure("post home must be joined in draft mode");
+    if (status.drafts !== true || status.joined !== true || typeof status.stopped !== "boolean") throw new Failure("post home must be joined in draft mode");
     const keys = credentials(config);
     const filtering = guard(config.home, keys);
     const decide = (args: string[], input?: string) => run("decide", args, input, keys.manager);
-    const capabilities = JSON.parse(await decide(["list", "--capabilities", "--json"])) as { postBridgeDecisionVersion?: number };
-    if (capabilities?.postBridgeDecisionVersion !== 3) throw new Failure("The hub needs post bridge decision support.");
+    const capabilities = JSON.parse(await decide(["list", "--capabilities", "--json"]).catch(error => {
+      if (error instanceof Stop) throw error;
+      throw new Failure("The hub needs post bridge decision support and a dedicated post-bridge credential.");
+    })) as { postBridgeDecisionVersion?: number };
+    if (capabilities?.postBridgeDecisionVersion !== 4) throw new Failure("The hub needs post bridge decision support.");
     const tell = (key: string, from: string, input: string) => run(
       "board", ["tell", "--from=" + from, "--key=" + key, "--", "-"], input, keys.outside,
     );
@@ -96,7 +96,11 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
       return filing;
     };
     const settle = async (request: Decision | undefined) => {
-      if (request && !closed(request)) await decide(["settle", request.id]);
+      if (request?.letterDelivery?.state === "open" || request?.letterDelivery?.state === "on_its_way") {
+        await decide(["letter-delivery", request.id, "-"], JSON.stringify({
+          version: request.version, state: "not_sent", reason: "draft_changed", accepted_at: null,
+        }));
+      } else if (request && !request.letterDelivery && !closed(request)) await decide(["settle", request.id]);
     };
 
     const read = state.prepare("SELECT value FROM bridge WHERE id = ?");
@@ -114,8 +118,9 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
     const attempt = async (label: string, work: () => Promise<void>): Promise<boolean> => {
       try { await work(); return true; }
       catch (err) {
-        if (err instanceof Stop || err instanceof HomeStopped) throw err;
+        if (err instanceof Stop) throw err;
         if (err instanceof CommandFailure && err.message.startsWith("post ")) {
+          if (err.code === 70) return false;
           if (err.code === 67) { conditions.add("refused"); return false; }
           if (err.code === 75 || err.code === 77) { conditions.add("full"); return false; }
           if (err.code === 78 || (err.code === 66 && /^post (read|release|discard) /.test(err.message))) return false;
@@ -129,25 +134,28 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
     const external = (letter: Letter) => letter.direction === "outgoing" &&
       (letter.state === "sent" || letter.state === "held") && !entryFor(reference(letter))?.releaseStarted;
 
-    const awaitingSignature = new Set<string>();
+    const delivery = new Map<string, LetterDelivery>();
+    const report = async (request: Decision, ref: string, outcome: LetterDelivery) => {
+      if (!isDeepStrictEqual(request.letterDelivery, outcome)) {
+        await decide(["letter-delivery", request.id, "-"], JSON.stringify({ version: request.version, ...outcome }));
+      }
+      delivery.set(ref, outcome);
+    };
+    const exportLetter = async (id: string): Promise<Snapshot> => {
+      const snapshot: unknown = JSON.parse(await post(["approval", id, "--json"]));
+      if (!isLetter(snapshot)) throw new Failure("post letter approval snapshot invalid");
+      return snapshot;
+    };
     const outgoing = async (letter: OpenLetter) => {
       const ref = reference(letter);
       const key = "letter:" + keyOf(ref);
       let entry = entryFor(ref);
-      const left = letter.state === "held" || letter.state === "sent";
-      if (left) {
-        if (external(letter) && letter.state === "sent" && !get("external/" + ref)) {
-          await tell(key + ":external", "Post bridge", "An outgoing letter was sent without a bridge release.");
-          write.run("external/" + ref, String(letter.time));
-        }
-        if (entry?.finished || letter.state === "held" && !external(letter)) return;
-        const id = entry?.decision ?? (entry ? (await recover(ref))?.id : undefined);
-        if (id) await settle(await show(id));
-        if (entry) put(ref, { ...entry, finished: true });
-        return;
+      // A receipt written by post survives a bridge crash before reporting it.
+      if (letter.state === "sent" && external(letter) && !get("external/" + ref)) {
+        await tell(key + ":external", "Post bridge", "An outgoing letter was sent without a bridge release.");
+        write.run("external/" + ref, String(letter.time));
       }
-      if (entry?.finished || (!entry && letter.state !== "draft")) return;
-      const previous = entry;
+      if (!entry && letter.state !== "draft") return;
       if (!entry) {
         if (!validDigest(letter.digest)) throw new Failure("draft digest invalid");
         entry = { digest: letter.digest };
@@ -157,13 +165,11 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
         throw new Failure("bridge state invalid");
       }
       if (letter.state === "draft" && entry.releaseStarted) {
-        // A previous attempt did not seal the draft. A fresh authorization is required to try again.
-        entry.releaseStarted = false;
+        delete entry.releaseStarted;
         put(ref, entry);
       }
-      const matching = letter.line !== null && letter.digest === entry.digest && digestOf(letter) === entry.digest;
       if (!entry.decision) {
-        const found = previous ? await recover(ref) : null;
+        const found = await recover(ref);
         if (found) {
           entry.decision = found.id;
           entry.due = found.due;
@@ -171,63 +177,115 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
         }
       }
       if (!entry.decision && !entry.reject) {
-        entry.reject = filtering.rule(letter) ?? (!matching || letter.state !== "draft" ? "decision" : undefined);
+        if (status.stopped) return;
         const now = Date.now();
-        const draft = brief(letter, now + DAY);
-        // Reject permanent lint errors locally. A refusal of a lintable draft can still be temporary.
-        if (!entry.reject && !lintForFiling(draft, now).brief) entry.reject = "filing";
+        entry.reject = filtering.rule(letter) ?? (letter.line === null ? "decision" : undefined);
         if (!entry.reject) {
-          try {
-            // The hub sets due using its clock when the first filing commits.
-            const id = (await decide(["new", "-", "--json"], JSON.stringify(draft))).trim();
-            const found = await recover(ref);
-            if (!validDecision(id) || found?.id !== id) throw new Failure("decision filing invalid");
-            put(ref, { ...entry, decision: id, due: found.due });
-          } catch (error) {
-            if (error instanceof Stop) throw error;
-            if (!entry.filingNotified) {
-              await tell(key + ":filing", "Post bridge", "An outgoing letter is waiting for its owner decision to be filed.");
-              put(ref, { ...entry, filingNotified: true });
+          const snapshot = await exportLetter(letter.id);
+          const draft = { ...brief(letter, now + DAY), letter: snapshot };
+          // The structured snapshot replaces duplicate examples if the prose lint runs out of room.
+          const { blocks: _blocks, ...structured } = draft;
+          const filed = lintForFiling(draft, now).brief ? draft : structured;
+          if (!lintForFiling(filed, now).brief) {
+            entry.reject = "filing";
+          } else {
+            try {
+              const id = (await decide(["new", "-", "--json"], JSON.stringify(filed))).trim();
+              const found = await recover(ref);
+              if (!validDecision(id) || found?.id !== id) throw new Failure("decision filing invalid");
+              put(ref, { ...entry, decision: id, due: found.due });
+            } catch (error) {
+              if (error instanceof Stop) throw error;
+              if (!entry.filingNotified) {
+                await tell(key + ":filing", "Post bridge", "An outgoing letter is waiting for its owner decision to be filed.");
+                put(ref, { ...entry, filingNotified: true });
+              }
+              throw error;
             }
-            throw error;
-          }
-          return;
-        }
-      }
-
-      const request = entry.decision ? await show(entry.decision) : undefined;
-      if (!entry.reject) {
-        // Use the hub's original deadline and filing normalization. Compare the stored brief as returned.
-        const due = entry.due;
-        const expected = due === undefined ? null : lintForFiling(brief(letter, due), due - DAY).brief;
-        const intact = matching && expected !== null && request?.version === 1 && request.topic === expected.topic &&
-          isDeepStrictEqual(request.brief, expected);
-        const answer = request?.answer;
-        if (letter.state === "draft" && intact && request && (request.status === "open" || request.status === "settled")) {
-          if (request.status === "open" && answer?.byOwner !== true) return;
-          const approved = answer?.byOwner === true && answer.version === 1 && answer.kind === "option" &&
-            answer.key === "A" && answer.label === SEND_LABEL;
-          entry.reject = approved ? guard(config.home, credentials(config)).rule(letter) ?? undefined : "decision";
-          if (approved && !entry.reject) {
-            // The existing decision flow can express intent, but carries no owner signature.
-            awaitingSignature.add(ref);
             return;
           }
-        } else entry.reject = "decision";
+        }
       }
-
-      if (entry.reject) {
+      const discard = async () => {
+        if (letter.state === "draft" && !status.stopped) await post(["discard", "--", letter.id]);
+        if (entry.reject) await tell(key + ":discard", "Post bridge", notice[entry.reject]);
+      };
+      if (!entry.decision) {
+        if (entry.reject) { put(ref, entry); await discard(); }
+        return;
+      }
+      const request = await show(entry.decision);
+      if (!isLetter(request.letter) || !request.letterDelivery) {
+        // A filing left by an older bridge carries no structured authorization.
+        if (letter.state === "draft") {
+          delete entry.decision;
+          delete entry.due;
+          put(ref, entry);
+        }
+        return;
+      }
+      delivery.set(ref, request.letterDelivery);
+      if (request.letterDelivery.state === "not_sent") {
+        entry.reject ??= "decision";
+        await discard();
+        return;
+      }
+      if (request.letterDelivery.state === "sent") return;
+      if (letter.state === "sent" && Number.isSafeInteger(letter.accepted_at) && entry.releaseStarted) {
+        await report(request, ref, { state: "sent", reason: null, accepted_at: letter.accepted_at! });
+        return;
+      }
+      if (letter.state !== "draft" && letter.state !== "held") return;
+      const fail = async (reason: NonNullable<LetterDelivery["reason"]>) => {
+        await report(request, ref, { state: "not_sent", reason, accepted_at: null });
+        await discard();
+      };
+      const currentRule = guard(config.home, { ...keys, words: privateWords(config) }).rule(letter);
+      if (letter.digest !== entry.digest || digestOf(letter) !== entry.digest ||
+          currentRule || (!status.stopped && !sameLetter(request.letter, await exportLetter(letter.id)))) {
+        entry.reject = currentRule ?? "decision";
         put(ref, entry);
-        await post(["discard", "--", letter.id]);
-        await tell(key + ":discard", "Post bridge", notice[entry.reject]);
+        await fail("draft_changed");
+        return;
       }
-      await settle(request);
-      put(ref, { ...entry, finished: true });
+      const answer = request.answer;
+      const approval = answer?.letterApproval;
+      if (request.letterDelivery.state !== "on_its_way") return;
+      if (!approval) return;
+      if (answer?.byOwner !== true ||
+          answer.version !== request.version || answer.kind !== "option" || answer.key !== "A" || answer.label !== SEND_LABEL ||
+          !isLetterApproval(approval) || !sameLetter(request.letter, approval.letter)) {
+        await fail("approval_refused");
+        return;
+      }
+      if (status.stopped) {
+        await report(request, ref, { state: "on_its_way", reason: "stopped", accepted_at: null });
+        return;
+      }
+      entry.releaseStarted = true;
+      put(ref, entry);
+      try {
+        const receipt = JSON.parse(await post(["release", "--json", "--", letter.id], JSON.stringify(approval)));
+        if (receipt.id !== letter.id || receipt.state !== "sent" || !Number.isSafeInteger(receipt.accepted_at)) {
+          throw new Failure("post did not give a timed mailbox receipt");
+        }
+        await report(request, ref, { state: "sent", reason: null, accepted_at: receipt.accepted_at });
+      } catch (error) {
+        if (!(error instanceof CommandFailure) || !error.message.startsWith("post release")) throw error;
+        if (error.code === 70 || error.code === 76 || error.code === 75 || error.code === 77) {
+          await report(request, ref, { state: "on_its_way",
+            reason: error.code === 70 ? "stopped" : error.code === 76 ? "mailbox_unreachable" : "mailbox_busy", accepted_at: null });
+          return;
+        }
+        if (error.code === 68 || error.code === 66) { await fail("draft_changed"); return; }
+        if (error.code === 67 || error.code === 65) { await fail(error.letterReason ?? "approval_refused"); return; }
+        throw error;
+      }
     };
 
     let fetched = false;
-    await attempt("inbox", async () => {
-      await post(["list", "--json"]);
+    if (!status.stopped) await attempt("inbox", async () => {
+      await post(["list", "--json", "--no-retry"]);
       fetched = true;
     });
 
@@ -240,7 +298,7 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
       tries++;
       const deferred = "deferred/" + ref;
       let mail: OpenLetter | undefined;
-      if (await attempt(keyOf(ref), async () => { mail = opened(await post(["read", "--json", "--", ref]), ref); })) {
+      if (await attempt(keyOf(ref), async () => { mail = opened(await post(["read", "--json", "--no-retry", "--", ref]), ref); })) {
         remove.run(deferred);
         opens++;
       } else write.run(deferred, String(Date.now()));
@@ -320,21 +378,12 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
     state.prepare("DELETE FROM bridge WHERE id LIKE 'deferred/%' AND CAST(value AS INTEGER) <= ?").run(cutoff * 1000);
 
     const renderWith = (words: string[]) => lettersPage(guard(config.home, { ...keys, words }).visible);
-    const awaitsMac = (letter: Letter) =>
-      letter.direction === "outgoing" && letter.state === "draft" && awaitingSignature.has(reference(letter));
     const pageWords = privateWords(config);
     let page = renderWith(pageWords);
     for await (const batch of history()) {
       for (const letter of batch.letters) {
-        if (letter.direction === "outgoing" && letter.state === "draft") {
-          const ref = reference(letter);
-          const entry = entryFor(ref);
-          // The local home still has an unsealed draft after the attempt.
-          // A separate release after this observation needs its own notice.
-          if (entry?.releaseStarted) put(ref, { ...entry, releaseStarted: false });
-        }
         if (letter.direction === "outgoing" && letter.state === "held" && !external(letter)) conditions.add("held");
-        page.add(letter, external(letter), awaitsMac(letter));
+        page.add(letter, external(letter), delivery.get(reference(letter)));
       }
     }
     for (const condition of Object.keys(healthNotice) as Condition[]) {
@@ -356,7 +405,7 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
       // The list changed while reading history or telling the Manager. Rerender from history with the new list.
       page = renderWith(latestWords);
       for await (const batch of history()) {
-        for (const letter of batch.letters) page.add(letter, external(letter), awaitsMac(letter));
+        for (const letter of batch.letters) page.add(letter, external(letter), delivery.get(reference(letter)));
       }
       if (!isDeepStrictEqual(latestWords, privateWords(config))) throw new Failure("private word list changed during page rendering");
     }
@@ -369,7 +418,6 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
     check();
     if (incomplete) throw new Failure("pass incomplete");
   } catch (error) {
-    if (error instanceof HomeStopped) return;
     if (!(error instanceof Stop)) throw error;
     await post(["stop"]);
   }

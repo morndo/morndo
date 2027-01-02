@@ -263,6 +263,7 @@ export type Command =
        * Identifier of a decision.
        */
       decisionId: string;
+      letterApproval?: LetterApproval | null;
       /**
        * Key of the option chosen, from the decision's `options`.
        */
@@ -1421,6 +1422,8 @@ export type ErrorCode =
   | "rateLimited"
   | "unauthorized"
   | "step_up_required"
+  | "letter_signature_required"
+  | "letter_approval_mismatch"
   | "unavailable"
   | "signInNeeded";
 /**
@@ -2997,6 +3000,8 @@ export interface ApiError {
     | "rateLimited"
     | "unauthorized"
     | "step_up_required"
+    | "letter_signature_required"
+    | "letter_approval_mismatch"
     | "unavailable"
     | "signInNeeded";
   /**
@@ -4680,6 +4685,35 @@ export interface CommentWords {
   start: number;
 }
 /**
+ * The hub binds this proof to the filed letter. Post verifies the signature.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "LetterApproval".
+ */
+export interface LetterApproval {
+  expires_at: number;
+  letter: Letter;
+  nonce: string;
+  signature: string;
+}
+/**
+ * Exact morndo-post v1 approval snapshot. Text is literal, including whitespace.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "Letter".
+ */
+export interface Letter {
+  body: string;
+  id: string;
+  purpose: string;
+  receiver_line: string;
+  reply: string | null;
+  sender_line: string;
+  subject: string;
+  thread: string;
+  version: number;
+}
+/**
  * Context supplied by a composer when sending a message.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -5720,6 +5754,7 @@ export interface QueueItem {
    * When this owner's row returns to the active queue.
    */
   laterUntil?: Timestamp | null;
+  letterDelivery?: LetterDelivery | null;
   minutes?: number | null;
   /**
    * Older hubs had one queue of decisions.
@@ -5938,6 +5973,20 @@ export interface PriorityChange {
   to: number;
 }
 /**
+ * Mailbox handoff status, independent of the owner answer.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "LetterDelivery".
+ */
+export interface LetterDelivery {
+  /**
+   * UTC Unix seconds from the mailbox receipt.
+   */
+  accepted_at: number | null;
+  reason: string | null;
+  state: string;
+}
+/**
  * An internal link resolved by the client.
  */
 export interface Target7 {
@@ -6115,6 +6164,8 @@ export interface DecisionView {
    * When this owner's row returns to the active queue.
    */
   laterUntil?: Timestamp | null;
+  letter?: Letter | null;
+  letterDelivery?: LetterDelivery | null;
   /**
    * Minutes for this record.
    */

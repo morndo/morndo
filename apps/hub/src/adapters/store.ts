@@ -1,3 +1,4 @@
+import type { LetterDelivery } from "@morndo/domain";
 // SQLite adapter for the Access context (ADR-0005). The domain never sees SQL; this maps rows to domain values.
 import Database from "better-sqlite3";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -54,6 +55,7 @@ export type BriefRecord = {
   askerKind: "manager" | "worker"; askerName: string; tokenId: string;
   filedByKind: "manager" | "worker"; filedByName: string;
   brief: FiledBrief; state: BriefState; filedAt: number;
+  letterDelivery?: LetterDelivery;
   resolution: string | null; draftedBy: string | null; closedAt: number | null;
 };
 
@@ -1364,12 +1366,17 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
   }
   // The pictures hub projects open/settled brief rows as option-based asks. Task
   // states keep words-only rows out of its reader during a rollback.
-  insertBrief(r: BriefRecord) {
+  insertBrief({ letterDelivery: _delivery, ...r }: BriefRecord) {
     this.db.prepare(`INSERT INTO decision_briefs (
       id, version, ref, asker_kind, asker_name, token_id, filed_by_kind, filed_by_name, brief, state, filed_at, resolution, drafted_by, closed_at)
       VALUES (@id, @version, @ref, @askerKind, @askerName, @tokenId, @filedByKind, @filedByName, @brief, @state, @filedAt, @resolution, @draftedBy, @closedAt)`)
       .run({ ...r, state: isTaskBrief(r.brief) ? "task_" + r.state : r.state, brief: JSON.stringify(r.brief) });
   }
+  setLetterDelivery(id: string, version: number, delivery: LetterDelivery) {
+    this.db.prepare("UPDATE decision_briefs SET letter_delivery = ? WHERE id = ? AND version = ?")
+      .run(JSON.stringify(delivery), id, version);
+  }
+
   setBriefState(id: string, version: number, state: BriefState, resolution: string | null, closedAt: number | null) {
     this.db.prepare("UPDATE decision_briefs SET state = CASE WHEN substr(state, 1, 5) = 'task_' THEN 'task_' || ? ELSE ? END, resolution = ?, closed_at = ? WHERE id = ? AND version = ?").run(state, state, resolution, closedAt, id, version);
   }
@@ -1412,6 +1419,12 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
       WHERE version = 1 AND ref IS NULL AND filed_by_kind = 'manager' AND filed_by_name = ?
         AND filed_at > ? AND json_extract(brief, '$.topic') = ?
       ORDER BY filed_at LIMIT 1`).get(manager, since, topic) as { id: string; due: number } | undefined) ?? null;
+  }
+  firstSignedLetterBrief(topic: string, token: string): BriefRecord | null {
+    const row = this.db.prepare(`SELECT * FROM decision_briefs
+      WHERE version = 1 AND token_id = ? AND json_extract(brief, '$.topic') = ?
+        AND json_type(brief, '$.letter') = 'object' ORDER BY filed_at LIMIT 1`).get(token, topic) as Row | undefined;
+    return row ? briefFrom(row) : null;
   }
   currentBriefs(): BriefRecord[] {
     return (this.db.prepare(`SELECT * FROM decision_briefs AS b
@@ -1467,4 +1480,5 @@ const briefFrom = (r: Row): BriefRecord => ({
   brief: JSON.parse(r.brief as string) as FiledBrief, state: (r.state as string).replace(/^task_/, "") as BriefState, filedAt: r.filed_at as number,
   resolution: (r.resolution as string | null) ?? null, draftedBy: (r.drafted_by as string | null) ?? null,
   closedAt: (r.closed_at as number | null) ?? null,
+  ...(typeof r.letter_delivery === "string" ? { letterDelivery: JSON.parse(r.letter_delivery) as LetterDelivery } : {}),
 });

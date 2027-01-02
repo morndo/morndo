@@ -72,12 +72,18 @@ enum Command {
     List {
         #[arg(long)]
         json: bool,
+        /// Fetch incoming mail without retrying sealed outgoing letters.
+        #[arg(long)]
+        no_retry: bool,
     },
     /// Read a letter, or open the oldest new letter.
     Read {
         id: Option<String>,
         #[arg(long)]
         json: bool,
+        /// Fetch incoming mail without retrying sealed outgoing letters.
+        #[arg(long)]
+        no_retry: bool,
     },
     /// Wait for an unread letter.
     Wait {
@@ -181,8 +187,8 @@ fn run(command: Command) -> Result<()> {
             reply,
             json,
         } => client::send(&to, text, &about, reply, json),
-        Command::List { json } => client::list(json),
-        Command::Read { id, json } => client::read(id.as_deref(), json),
+        Command::List { json, no_retry } => client::list(json, no_retry),
+        Command::Read { id, json, no_retry } => client::read(id.as_deref(), json, no_retry),
         Command::Wait { seconds, json } => client::wait(seconds, json),
         Command::History {
             json,

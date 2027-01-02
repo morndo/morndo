@@ -165,6 +165,9 @@ pub struct Provenance {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter_delivery: Option<LetterDelivery>,
+
     /// Older hubs had one queue of decisions.
     #[serde(default, skip_serializing_if = "DecisionNeed::is_decision")]
     pub need: DecisionNeed,
@@ -200,6 +203,40 @@ pub struct QueueItem {
     pub target: Target,
 }
 
+/// Exact morndo-post v1 approval snapshot. Text is literal, including whitespace.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Letter {
+    pub purpose: String,
+    pub version: u32,
+    pub sender_line: String,
+    pub receiver_line: String,
+    pub id: String,
+    pub thread: String,
+    pub subject: String,
+    pub reply: Present<String>,
+    pub body: String,
+}
+
+/// The hub binds this proof to the filed letter. Post verifies the signature.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LetterApproval {
+    pub letter: Letter,
+    pub nonce: String,
+    pub expires_at: u64,
+    pub signature: String,
+}
+
+/// Mailbox handoff status, independent of the owner answer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LetterDelivery {
+    pub state: String,
+    pub reason: Present<String>,
+    /// UTC Unix seconds from the mailbox receipt.
+    pub accepted_at: Present<u64>,
+}
+
 /// Decision queue view for the cockpit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -229,6 +266,11 @@ pub enum DecisionContextKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DecisionView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter: Option<Letter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter_delivery: Option<LetterDelivery>,
+
     /// Older hubs had one queue of decisions.
     #[serde(default, skip_serializing_if = "DecisionNeed::is_decision")]
     pub need: DecisionNeed,

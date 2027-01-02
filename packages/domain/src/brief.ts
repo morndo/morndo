@@ -41,7 +41,10 @@ export type BriefBlock<P = BriefPicture> =
   | { kind: "example" | "copy"; title?: string; text: string }
   | { kind: "comparison"; title?: string; today: BriefSide<P>; after: BriefSide<P> };
 
+import { isLetter, type Letter } from "./letter.ts";
+
 export type DecisionBrief<P = BriefPicture> = {
+  letter?: Letter;
   blocks?: BriefBlock<P>[];
   topic: string;                      // ≤ 60, one line
   due: number;                        // ms; the template adapter reads a date alone as the end of that day
@@ -368,11 +371,15 @@ function readNumbers(raw: unknown, lint: Lint): BriefNumber[] | undefined {
   });
 }
 
-export function lintBrief(draft: unknown, now: number, redact?: (words: string) => string): { brief: DecisionBrief<PictureFile> | null; problems: BriefProblem[] } {
+export function lintBrief(input: unknown, now: number, redact?: (words: string) => string): { brief: DecisionBrief<PictureFile> | null; problems: BriefProblem[] } {
   const lint = new Lint();
-  if (!isObj(draft)) {
+  if (!isObj(input)) {
     lint.error("missing_section", "root", "a brief is one object with the template's sections");
     return { brief: null, problems: lint.problems };
+  }
+  const { letter, ...draft } = input;
+  if (Object.hasOwn(input, "letter") && !isLetter(letter)) {
+    lint.error("bad_letter", "letter", "give an exact v1 post approval snapshot within its field limits");
   }
   unknownKeys(lint, draft);
 
@@ -634,6 +641,7 @@ export function lintBrief(draft: unknown, now: number, redact?: (words: string) 
   // rules are (DB3); the optionals default as the wire schema reads them.
   const brief: DecisionBrief<PictureFile> = {
     topic: topic!, headline: headline!,
+    ...(isLetter(letter) ? { letter } : {}),
     due, minutes,
     recommend,
     ask: { text: askText!, alternative: alternative!, uncertainty: uncertainty! },

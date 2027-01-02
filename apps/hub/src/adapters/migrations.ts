@@ -830,6 +830,12 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX own_pages_updated ON own_pages (updated_at);
     `),
   },
+  {
+    version: 54,
+    name: "delivery receipts for signed letters",
+    compat: "additive",
+    up: db => db.exec("ALTER TABLE decision_briefs ADD COLUMN letter_delivery TEXT"),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

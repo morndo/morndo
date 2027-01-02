@@ -12,6 +12,7 @@ import type { AgentToken, Store } from "../adapters/store.ts";
 export const TOKEN_PREFIX = "mat_";                     // "morndo agent token"
 // Older hubs do not recognize this prefix, so an additive-schema rollback cannot give an outside token a lane's rights.
 const OUTSIDE_PREFIX = "mout_";
+const POST_BRIDGE_PREFIX = "mpost_";
 const hash = (secret: string) => createHash("sha256").update(secret).digest("hex");
 
 export type AgentRefusal = "no_token" | "unknown_token" | "revoked" | "lane_needed" | "bad_name";
@@ -29,7 +30,10 @@ export class AgentAccess {
   // may do, words of the closed list only — anything else is a caller's mistake, never stored.
   issue(name: string, role: AgentToken["role"], scopes: readonly string[] = []): { token: AgentToken; secret: string } {
     for (const s of scopes) if (!(AGENT_SCOPES as readonly string[]).includes(s)) throw new TypeError(`an agent token's scope is one of: ${AGENT_SCOPES.join(", ")}`);
-    const prefix = scopes.includes("outside") ? OUTSIDE_PREFIX : TOKEN_PREFIX;
+    if (scopes.includes("post-bridge") && (role !== "manager" || scopes.length !== 1)) {
+      throw new TypeError("post-bridge requires a dedicated manager credential");
+    }
+    const prefix = scopes.includes("post-bridge") ? POST_BRIDGE_PREFIX : scopes.includes("outside") ? OUTSIDE_PREFIX : TOKEN_PREFIX;
     const secret = `${prefix}${randomBytes(32).toString("base64url")}`;
     const token: AgentToken = { id: randomUUID(), name: name.trim().slice(0, 80) || role, role, scopes: [...new Set(scopes)], secretHash: hash(secret), createdAt: this.#now(), lastUsedAt: null, revokedAt: null, unboundCount: 0, lastUnboundAt: null };
     this.#store.saveAgentToken(token);
@@ -49,7 +53,7 @@ export class AgentAccess {
   }
 
   #find(bearer: string | null): AgentToken | null {
-    return bearer && (bearer.startsWith(TOKEN_PREFIX) || bearer.startsWith(OUTSIDE_PREFIX))
+    return bearer && (bearer.startsWith(TOKEN_PREFIX) || bearer.startsWith(OUTSIDE_PREFIX) || bearer.startsWith(POST_BRIDGE_PREFIX))
       ? this.#store.agentTokenBySecretHash(hash(bearer)) : null;
   }
 
@@ -63,7 +67,7 @@ export class AgentAccess {
   // A refusal names the token when there is one (a live token that didn't say its lane), so the caller can charge it
   // rather than the address.
   authenticate(bearer: string | null, lane: string | null, tokenName = false): { ok: true; actor: BoardActor; token: AgentToken } | { ok: false; refused: AgentRefusal; token?: AgentToken } {
-    if (!bearer || !(bearer.startsWith(TOKEN_PREFIX) || bearer.startsWith(OUTSIDE_PREFIX))) return { ok: false, refused: "no_token" };
+    if (!bearer || !(bearer.startsWith(TOKEN_PREFIX) || bearer.startsWith(OUTSIDE_PREFIX) || bearer.startsWith(POST_BRIDGE_PREFIX))) return { ok: false, refused: "no_token" };
     const token = this.#find(bearer);
     if (!token) return { ok: false, refused: "unknown_token" };
     if (token.revokedAt !== null) return { ok: false, refused: "revoked" };

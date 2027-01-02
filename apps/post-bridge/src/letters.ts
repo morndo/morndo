@@ -1,3 +1,4 @@
+import { letterLine, letterNote, type LetterDelivery } from "@morndo/domain";
 import { createHash } from "node:crypto";
 import { holdsKeyShape, PAGE_HTML_MAX, redactKeyMaterial, redactText } from "@morndo/protocol";
 import { Failure } from "./commands.ts";
@@ -13,7 +14,7 @@ const states = ["new", "read", "held", "draft", "sent", "discarded"] as const;
 
 type LetterFields = {
   id: string; from: string; to: string; reply_to: string | null; bytes: number; line: string | null;
-  time: number; direction: "incoming" | "outgoing";
+  time: number; accepted_at?: number; direction: "incoming" | "outgoing";
   state: typeof states[number]; digest: string | null;
 };
 export type Letter = LetterFields & ({ about: string; text: string } | { about: null; text: null });
@@ -44,6 +45,7 @@ function validLetter(l: Letter): boolean {
     (l.text === null || Buffer.byteLength(l.text) === l.bytes) && validLine &&
     (l.reply_to === null || validReference(l.reply_to)) &&
     (l.digest === null || validDigest(l.digest)) &&
+    (l.accepted_at == null || Number.isSafeInteger(l.accepted_at) && l.accepted_at > 0) &&
     Number.isSafeInteger(l.time) && l.time >= 0 && l.time <= 8.64e12 &&
     ["incoming", "outgoing"].includes(l.direction) && states.includes(l.state);
 }
@@ -175,15 +177,19 @@ export function lettersPage(visible: (value: string) => string) {
   let bytes = Buffer.byteLength(head);
   let count = 0;
   return {
-    add(l: Letter, external: boolean, awaitsMac: boolean) {
+    add(l: Letter, external: boolean, delivery?: LetterDelivery) {
       if (l.time * 1000 <= cutoff) return;
       if (count++ > rows.length) return;
-      const label = awaitsMac ? "waits for the signature on the Mac"
-        : external ? (l.state === "held" ? "held without release" : "sent without release") : l.state;
+      const label = delivery && delivery.state !== "open" ? letterNote(delivery)
+        : l.state === "draft" ? "waits for the signature on the Mac"
+          : external ? (l.state === "held" ? "held without release" : "sent without release") : l.state;
       const words = l.text === null ? `[Unopened letter, ${l.bytes} bytes]` : escape(l.text);
       const subject = l.about === null ? "" : `Subject: ${escape(l.about)}\n`;
-      const html = `<article><p>${new Date(l.time * 1000).toISOString()} · ${l.direction} · ${label}</p>`
-        + `<pre>\nFrom: ${escape(l.from)}\nTo: ${escape(l.to)}\n${subject}\n${words}</pre></article>\n`;
+      const correspondent = letterLine(l.line) ? l.line : null;
+      const from = l.direction === "incoming" && correspondent ? correspondent : escape(l.from);
+      const to = l.direction === "outgoing" && correspondent ? correspondent : escape(l.to);
+      const html = `<article><p>${new Date((l.accepted_at ?? l.time) * 1000).toISOString()} · ${l.direction} · ${label}</p>`
+        + `<pre>\nFrom: ${from}\nTo: ${to}\n${subject}\n${words}</pre></article>\n`;
       const size = Buffer.byteLength(html);
       if (bytes + size <= PAGE_HTML_MAX) {
         rows.push({ html, bytes: size });

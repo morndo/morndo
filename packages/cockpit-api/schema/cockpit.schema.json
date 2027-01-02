@@ -2211,6 +2211,16 @@
               "$ref": "#/$defs/DecisionId",
               "description": "Identifier of the associated decision."
             },
+            "letterApproval": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LetterApproval"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "option": {
               "description": "Key of the option chosen, from the decision's `options`.",
               "maxLength": 200,
@@ -4720,6 +4730,26 @@
           ],
           "description": "When this owner's row returns to the active queue."
         },
+        "letter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Letter"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "letterDelivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LetterDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "minutes": {
           "description": "Minutes for this record.",
           "format": "int64",
@@ -5054,6 +5084,8 @@
         "rateLimited",
         "unauthorized",
         "step_up_required",
+        "letter_signature_required",
+        "letter_approval_mismatch",
         "unavailable",
         "signInNeeded"
       ],
@@ -9131,6 +9163,124 @@
       },
       "type": "object"
     },
+    "Letter": {
+      "additionalProperties": false,
+      "description": "Exact morndo-post v1 approval snapshot. Text is literal, including whitespace.",
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "receiver_line": {
+          "type": "string"
+        },
+        "reply": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sender_line": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "thread": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "purpose",
+        "version",
+        "sender_line",
+        "receiver_line",
+        "id",
+        "thread",
+        "subject",
+        "reply",
+        "body"
+      ],
+      "type": "object"
+    },
+    "LetterApproval": {
+      "additionalProperties": false,
+      "description": "The hub binds this proof to the filed letter. Post verifies the signature.",
+      "properties": {
+        "expires_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "letter": {
+          "$ref": "#/$defs/Letter"
+        },
+        "nonce": {
+          "type": "string"
+        },
+        "signature": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "letter",
+        "nonce",
+        "expires_at",
+        "signature"
+      ],
+      "type": "object"
+    },
+    "LetterDelivery": {
+      "description": "Mailbox handoff status, independent of the owner answer.",
+      "properties": {
+        "accepted_at": {
+          "anyOf": [
+            {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "UTC Unix seconds from the mailbox receipt."
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "reason",
+        "accepted_at"
+      ],
+      "type": "object"
+    },
     "MadeItem": {
       "description": "Made item for the cockpit.",
       "properties": {
@@ -11365,6 +11515,16 @@
             }
           ],
           "description": "When this owner's row returns to the active queue."
+        },
+        "letterDelivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LetterDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "minutes": {
           "format": "int64",

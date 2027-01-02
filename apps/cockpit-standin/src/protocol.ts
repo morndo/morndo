@@ -34,6 +34,8 @@ const problems = {
   // Only the opt-in auth mode (auth.ts) answers these two.
   unauthorized: [401, "Unauthorized"],
   step_up_required: [403, "Step up required"],
+  letter_signature_required: [409, "Letter signature required"],
+  letter_approval_mismatch: [409, "Letter approval differs"],
   notFound: [404, "Not found"],
   forbidden: [403, "Forbidden"],
   conflict: [409, "Conflict"],

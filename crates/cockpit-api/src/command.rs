@@ -101,6 +101,8 @@ pub enum Command {
         #[schemars(length(min = 1, max = 200))]
         #[serde(deserialize_with = "input::name")]
         option: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        letter_approval: Option<crate::decision::LetterApproval>,
     },
     #[serde(rename = "decision.change")]
     DecisionChange {

@@ -21,6 +21,10 @@ pub enum ErrorCode {
     Unauthorized,
     #[serde(rename = "step_up_required")]
     StepUpRequired,
+    #[serde(rename = "letter_signature_required")]
+    LetterSignatureRequired,
+    #[serde(rename = "letter_approval_mismatch")]
+    LetterApprovalMismatch,
     Unavailable,
     SignInNeeded,
     #[serde(other)]

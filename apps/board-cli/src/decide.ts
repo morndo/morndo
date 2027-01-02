@@ -37,6 +37,7 @@ export const HELP = `morndo-decide: a decision brief for the principal.
   forward <id> [--again <id>]              manager: send a lane's draft to the principal
   decline <id> --why "…"                  manager: turn a lane's draft down
   withdraw <id> --why "…"                 the question went away
+  letter-delivery <id> -                  post bridge: record the mailbox handoff from stdin
   settle <id> [--note "…"]                you acted on the answer; it leaves the principal's list
   prompt --role manager|worker            the instruction block for a lane's prompt
 
@@ -401,6 +402,14 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
         const { status, data } = await call("POST", `/api/agent/decisions/${idOf(rest[0])}/withdraw`, { json: { why } });
         if (status !== 200) refused(data);
         io.out(`${rest[0]} withdrawn`);
+        return 0;
+      }
+      case "letter-delivery": {
+        const id = idOf(rest[0]);
+        if (rest[1] !== "-") throw new Usage("read the letter delivery record from stdin");
+        const { status, data } = await call("POST", `/api/agent/decisions/${id}/letter-delivery`, { json: JSON.parse(await io.read("-")) });
+        if (status !== 200) refused(data);
+        io.out(JSON.stringify(data));
         return 0;
       }
       case "settle": {

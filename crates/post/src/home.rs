@@ -87,6 +87,8 @@ pub struct Letter {
     pub sender_owner: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sealed_approval: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_at: Option<u64>,
 }
 
 impl Letter {

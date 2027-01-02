@@ -183,6 +183,26 @@ lines. It verifies with the pinned local owner key. Expiry must be
 strictly after its current second and at most 24 hours ahead. As before,
 a mailbox receipt reports `sent`. It can arrive before receiver checks.
 
+The bridge files the snapshot as `letter` on an immutable hub decision.
+The cockpit detail returns that object verbatim. To choose A, the native
+owner app posts `decision.choose` with the versioned `decisionId`,
+`"option":"A"`, and the complete object above as `letterApproval`.
+The hub compares the snapshot field by field and stores the approval with
+that answer. Signature verification happens in the sending post program
+and in the receiving house. The bridge reads the saved proof with
+`morndo-decide show ID --json` and supplies it to post on standard input.
+An app can choose B or submit an answer in words without a proof.
+
+The cockpit detail and queue expose `letterDelivery`, with `state` set
+to `open`, `on_its_way`, `sent` or `not_sent`. `reason` and
+`accepted_at` are nullable. A sent letter carries the mailbox's original
+acceptance time in whole UTC Unix seconds. A temporary stop or mailbox
+outage carries a reason while the bridge can still try again. The card's
+`doneNote` carries the user-facing words. An unanswered letter stays in
+Done for 30 days after expiry, with the original detail still available.
+Run `node apps/cockpit-standin/src/main.ts --module dev --letters` for
+sample cards covering these states and refusal reasons.
+
 The encrypted Olm payload carries the proof alongside its signed fields.
 The mailbox sees only its existing routing and sealed-envelope fields.
 After opening, the receiver checks its full line, the pinned sender line,

@@ -2,23 +2,24 @@
 
 The bridge runs one pass over a draft-only `morndo-post` home. Incoming
 letters go to the Manager's regular outside digest. The bridge asks the
-owner about each eligible outgoing draft and recommends B. The owner
-chooses A to express intent to send the exact draft shown. This bridge
-version leaves that letter as a draft and the Letters page says
-“waits for the signature on the Mac”. Owner signature transport through
-the decision flow is a follow-up. A draft can be discarded after B, an
-answer in words, expiry, withdrawal, or a failed content or privacy
-check. A decision is due one day after the hub files it and expires
-under the hub's usual decision rules. During a filing outage the draft
-waits and the Manager gets one notice.
+owner about each eligible outgoing draft and recommends **Do not send**.
+The decision holds the exact snapshot from `morndo-post approval ID --json`.
+**Send it** requires a signed approval from the owner. **Do not send** and
+an answer in the owner's own words close the question immediately. A
+changed draft needs a new question. A question is due one day after the
+hub files it. Seven days after that, an unanswered letter moves to Done
+with “Not sent: nobody answered in time”. During a filing outage after
+the capability check, the draft waits and the Manager gets one notice.
 
-Use a hub that reports post bridge decision API version 3 from
+Use a hub that reports post bridge decision API version 4 from
 `morndo-decide list --capabilities --json`. The bridge requires
-`postBridgeDecisionVersion: 3`, first-version filing lookup, and the
-owner provenance, shown label and version on answers. A stock 0.12.0 hub and earlier bridge preview builds lack
-this version. Use the board and decide commands from this checkout.
-The hub also needs a fleet and a Manager lane that can receive decisions
-and the outside digest.
+`postBridgeDecisionVersion: 4`, a dedicated `post-bridge` credential and
+the board, decide, post and keeper programs from this checkout. The bridge
+and hub must agree on the capability version to start a pass. Older
+apps can decline or answer in words. Their Send it tap receives
+“Sign this letter in Morndo on your Mac”. The hub checks the answer's
+owner session, exact snapshot and approval shape. The sending and
+receiving post programs check the signature against the pinned owner key.
 
 ## Set up
 
@@ -31,7 +32,7 @@ from the output to the corresponding prompt on the bridge machine.
 
 ```sh
 morndo agent-token new post-door --role worker --scope outside
-morndo agent-token new post-bridge --role manager
+morndo agent-token new post-bridge --role manager --scope post-bridge
 ```
 
 From this checkout, with Node and `morndo-post` on PATH, run the following
@@ -125,8 +126,17 @@ uses paged `history --verified-only` and opens up to 32 letters per pass. It tri
 previously failed opens after fresh letters. It also picks up letters
 already opened by hand or by an interrupted pass. It checkpoints a
 sender/id pair only after the outside door accepts every part. The
-owner's decision shows the receiver's full line. A draft without a
-saved line is discarded and has to be composed again.
+owner's decision shows the complete structured letter. The Letters page
+shows the correspondent's full transport line and still masks ordinary
+email addresses. A draft without a saved line has to be composed again.
+
+The bridge reads the stored approval from `morndo-decide show ID --json`
+and passes it on standard input to `morndo-post release`. The cockpit
+shows “On its way” after the signed answer. “Letter sent” includes the
+UTC time when the mailbox accepted the letter. A stopped home or
+unreachable mailbox appears as “Not sent” with the current reason.
+A later pass can continue while the original approval is valid. An
+expired or refused signature and a changed draft end that attempt.
 
 | Post exit | Bridge outcome |
 | --- | --- |
@@ -134,7 +144,7 @@ saved line is discarded and has to be composed again.
 | 64, 65, 69 | Report a command, input or setup failure by exit code. |
 | 66 | Skip a letter that vanished during read or discard. A missing home or failed history lookup fails the pass. |
 | 67 | Leave remaining work in post and send one fixed refusal notice for the continuing condition. |
-| 70 | End the pass when the home or keeper has stopped. |
+| 70 | Skip fetching and report that an approved letter is stopped. |
 | 74, 76 | Report a failed pass and retry on the next run. An inbox failure can still leave cached opened mail deliverable. |
 | 75, 77 | Leave remaining work in post and send one fixed limit notice for the continuing condition. |
 | 78 | Treat the inbox as having no further work. The bridge does not long-poll. |
@@ -155,8 +165,9 @@ most 128 letters.
   letter keys per credential for 30 days, and the home also expires
   letters after 30 days.
 - A signed release made through the post CLI may be retried by a later
-  inbox check. A stop cannot recall a letter or retract a request the
-  hub or mailbox already accepted.
+  interactive inbox check. The bridge disables that automatic retry for
+  its own inbox checks and retries through `release` with the stored
+  approval. A stop preserves a mailbox acceptance that already happened.
 - Privacy checks cover the protocol's key-material patterns and the
   configured private words. They cannot recognize every sensitive fact
   or deliberate disguise. The bridge's display rule in

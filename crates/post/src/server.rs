@@ -305,7 +305,7 @@ impl Data {
         accepted()
     }
 
-    fn send(&mut self, r: Send) -> std::result::Result<bool, Reply> {
+    fn send(&mut self, r: Send) -> std::result::Result<(u64, bool), Reply> {
         let mut envelope = r.envelope;
         self.active(&envelope.from, &r.token)?;
         if envelope.body.len() > MAX_SEALED {
@@ -318,8 +318,8 @@ impl Data {
             return Err(refuse(StatusCode::BAD_REQUEST, "invalid envelope"));
         }
         let seen = self.seen.get(&envelope.from);
-        if seen.is_some_and(|ids| ids.contains_key(&envelope.id)) {
-            return Ok(false);
+        if let Some(time) = seen.and_then(|ids| ids.get(&envelope.id)) {
+            return Ok((*time, false));
         }
         let Some(receiver) = self.accounts.get(&envelope.to) else {
             return Err(denied());
@@ -366,7 +366,7 @@ impl Data {
             .expect("checked receiver")
             .queue
             .push(envelope);
-        Ok(true)
+        Ok((self.now, true))
     }
 
     fn ack(&mut self, r: Ack) -> std::result::Result<bool, Reply> {
@@ -777,13 +777,23 @@ async fn handle(State(mailbox): State<Arc<Mailbox>>, request: Request) -> Respon
     let is_send = path == "/send";
     let done = tokio::task::spawn_blocking(move || {
         transaction(&store, |data| {
-            if matches!(path.as_str(), "/send" | "/ack") {
-                let changed = if is_send {
-                    parse(&body).and_then(|r| data.send(r))
-                } else {
-                    parse(&body).and_then(|r| data.ack(r))
-                };
-                return changed
+            if is_send {
+                return parse(&body).and_then(|r| data.send(r)).map_or_else(
+                    |reply| (reply, false),
+                    |(accepted_at, changed)| {
+                        (
+                            (
+                                StatusCode::OK,
+                                json!({ "ok": true, "accepted_at": accepted_at }),
+                            ),
+                            changed,
+                        )
+                    },
+                );
+            }
+            if path == "/ack" {
+                return parse(&body)
+                    .and_then(|r| data.ack(r))
                     .map_or_else(|reply| (reply, false), |changed| (accepted(), changed));
             }
             let reply = match path.as_str() {

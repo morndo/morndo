@@ -15,6 +15,8 @@ const TITLES: Record<ErrorCode, string> = {
   rateLimited: "Too many requests",
   unauthorized: "Unauthorized",
   step_up_required: "Step up required",
+  letter_signature_required: "Letter signature required",
+  letter_approval_mismatch: "Letter approval differs",
   unavailable: "Unavailable",
   signInNeeded: "Sign-in needed",
 };

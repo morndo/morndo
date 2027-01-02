@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BriefDecision, DecisionQueueView, DecisionState, DecisionView, Event } from "@morndo/cockpit-api";
-import { briefPictures, briefSections, cardOf, isTaskBrief, readableBlocks, stripInlineMarkdown, TAKE_BACK_NOT_TOLD, type Ask } from "@morndo/domain";
+import { briefPictures, briefSections, letterNote, cardOf, isTaskBrief, readableBlocks, stripInlineMarkdown, TAKE_BACK_NOT_TOLD, type Ask } from "@morndo/domain";
 import type { EscalationService, EscalationView } from "../escalation-service.ts";
 import { cockpitLaneId, stamp } from "./common.ts";
 import { laterOffers } from "@morndo/cockpit-api";
@@ -94,11 +94,15 @@ function cardDetails(ask: EscalationView) {
 }
 
 export function decisionsView(asks: readonly EscalationView[], later: LaterFor = noLater): DecisionQueueView {
-  const items = orderedOpen(asks, later).map(ask => {
-    const card = openCard(ask, later(ask));
-    return { ...card, dueAt: ask.deadline === null ? null : stamp(ask.deadline), minutes: ask.minutes, ifNoAnswer: ask.ifNoAnswer, target: { kind: "decision" as const, id: card.id }, goalChange: null };
+  const open = orderedOpen(asks, later);
+  const items = [...open, ...asks.filter(ask => ask.letterDelivery && ask.letterDelivery.state !== "open")].map(ask => {
+    const card = openCard(ask, awaitsOwner(ask) ? later(ask) : null);
+    return { ...card, state: decisionState(ask), canDecide: card.canDecide && awaitsOwner(ask),
+      ...(ask.letterDelivery ? { letterDelivery: ask.letterDelivery } : {}),
+      dueAt: ask.deadline === null ? null : stamp(ask.deadline), minutes: ask.minutes, ifNoAnswer: ask.ifNoAnswer,
+      target: { kind: "decision" as const, id: card.id }, goalChange: null };
   });
-  return { items, open: items.filter(item => item.laterUntil === null).length, total: items.length };
+  return { items, open: items.filter(item => item.state === "open" && item.laterUntil === null).length, total: items.length };
 }
 
 export function briefDecisions(asks: readonly EscalationView[], later: LaterFor = noLater): BriefDecision[] {
@@ -124,7 +128,8 @@ function decisionView(open: readonly EscalationView[], index: number, ask: Escal
   const { quickAnswers } = cardOf({ ...ask, brief });
   return {
     ...card, ...detail, ...(index >= 0 ? laterOffers(ask, now, zone) : {}), shortTitle: card.title, state: decisionState(ask),
-    canDecide: card.canDecide && ask.decision === null, doneNote: answerNote(ask),
+    canDecide: card.canDecide && awaitsOwner(ask), doneNote: answerNote(ask),
+    ...(brief?.letter ? { letter: brief.letter, letterDelivery: ask.letterDelivery } : {}),
     position: { index: index + 1, of: open.length, open: open.length },
     ...body, contextKind: ask.brief ? "markdown" : ask.contextKind,
     blocks: ask.brief ? readableBlocks(ask.brief) : [], cardContext: ask.summary ?? ask.context ?? "",
@@ -143,9 +148,12 @@ function decisionView(open: readonly EscalationView[], index: number, ask: Escal
   };
 }
 
-function decisionState(ask: EscalationView): DecisionState { return ask.decision ? "answered" : "open"; }
+function decisionState(ask: EscalationView): DecisionState {
+  return ask.decision || ask.letterDelivery && ask.letterDelivery.state !== "open" ? "answered" : "open";
+}
 
 function answerNote(ask: EscalationView): string {
+  if (ask.letterDelivery) return letterNote(ask.letterDelivery);
   const { decision } = ask;
   if (!decision) return "";
   const label = decision.choice.kind === "option" ? decision.choice.label : "Written answer";
@@ -156,7 +164,8 @@ function answerNote(ask: EscalationView): string {
 
 const ANSWER_VISIBLE_MS = 24 * 60 * 60 * 1000;
 const isRecent = (ask: EscalationView, now: number): boolean =>
-  ask.decision !== null && now - ask.decision.at < ANSWER_VISIBLE_MS;
+  ask.letterDelivery ? ask.letterDelivery.state !== "open"
+    : ask.decision !== null && now - ask.decision.at < ANSWER_VISIBLE_MS;
 
 export function watchDecisions(
   board: Pick<EscalationService, "board" | "subscribe">,
@@ -168,7 +177,7 @@ export function watchDecisions(
   const answered = new Map<string, EscalationView>();
   const snapshot = (items: readonly EscalationView[]) => {
     const at = now();
-    for (const [id, ask] of answered) if (!isRecent(ask, at)) answered.delete(id);
+    for (const [id, ask] of answered) if (ask.letterDelivery || !isRecent(ask, at)) answered.delete(id);
     const open = new Map<string, EscalationView>();
     for (const ask of items) {
       if (!isDecisionAsk(ask)) continue;
@@ -208,7 +217,7 @@ export function watchDecisions(
     const until = later?.read() ?? noLater;
     const open = orderedOpen(board.board().items, until);
     const index = open.findIndex(item => decisionIdOf(item) === id);
-    const previous = answered.get(id);
+    const previous = board.board().items.find(item => item.letterDelivery && decisionIdOf(item) === id) ?? answered.get(id);
     const source = open[index] ?? (previous && isRecent(previous, at) ? previous : null);
     return source && { open, index, source, at, later: until };
   }
