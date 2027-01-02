@@ -28,6 +28,7 @@ final class PhoneWorkspace {
     private var feedTask: Task<Void, Never>?
     private var refreshing = false
     private var overviewPending = false
+    private var overviewFailed = false
     private var overviewMissing = false
     private var pending: FeedRouter.Views = []
     private var failedReads: FeedRouter.Views {
@@ -219,8 +220,8 @@ final class PhoneWorkspace {
             }
             await refresh()
             // The first handshake may finish while the initial read is still failing.
-            if !needsForegroundRead, hasConnected, connection == .connected, !failedReads.isEmpty {
-                await refresh(failedReads)
+            if !needsForegroundRead, hasConnected, connection == .connected, !failedReads.isEmpty || overviewFailed {
+                await refresh(failedReads, overview: overviewFailed)
             }
         case .active:
             currentAgent?.requestRefresh()
@@ -263,7 +264,7 @@ final class PhoneWorkspace {
             } else {
                 currentAgent?.requestRefresh()
             }
-            await refresh(views)
+            await refresh(views, overview: views == .all)
         case .unreadable:
             await refreshCurrentViews()
         case .state(let state):
@@ -275,7 +276,7 @@ final class PhoneWorkspace {
             if regained {
                 await refreshCurrentViews()
             } else if firstConnection {
-                await refresh(failedReads)
+                await refresh(failedReads, overview: overviewFailed)
             }
         case .signedOut, .identityChanged:
             break
@@ -352,6 +353,7 @@ final class PhoneWorkspace {
 
     private func readSheet() async {
         guard let source = hub as? any PhoneSheetSource else { return }
+        overviewFailed = false
         do {
             let data = try await source.get("/overview")
             guard !data.isEmpty else {
@@ -366,6 +368,7 @@ final class PhoneWorkspace {
         } catch HubFailure.http(status: 304, problem: _) {
             sheetRead.unchanged()
         } catch {
+            overviewFailed = true
             sheetRead.failed()
         }
     }
