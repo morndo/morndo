@@ -1,3 +1,4 @@
+import { readFileSync, writeFileSync } from "node:fs";
 import Database from "better-sqlite3";
 import { afterEach, expect, it } from "vitest";
 import { brief } from "../../post-bridge/src/letters.ts";
@@ -53,7 +54,7 @@ async function setup() {
     hub.escalations.poll();
     return { id, card: decisionIdOf(hub.escalations.board().items.find(item => item.id === id)!) };
   };
-  return { manager, bridge, agent, file, action, view, open, advance: (delta: number) => { now += delta; }, cookie: () => signedCookie(hub) };
+  return { manager, bridge, agent, file, action, view, open, advance: (delta: number) => { now += delta; }, cookie: () => signedCookie(hub), now: () => now };
 }
 
 it("reserves structured filing to the dedicated credential", async () => {
@@ -300,4 +301,46 @@ it("retires a stopped letter's body and proof at expiry and can reconcile its or
     version: 1, state: "sent", reason: null, accepted_at: proof.expires_at - 1,
   })).status).toBe(200);
   expect((await readCockpit(hub, path, cookie)).body).toMatchObject({ doneNote: "Letter sent" });
+});
+
+it("keeps the arrival deadline when a failed report retires an approved draft", async () => {
+  const x = await setup();
+  const token = x.bridge();
+  const { card, id } = await x.open(token);
+  const proof = testOwner().approve(letter, 2_000_000_000);
+  x.advance((proof.expires_at - 600) * 1000 - x.now());
+  expect((await x.action(card, { letterApproval: proof })).status).toBe(200);
+  const report = (state: string, reason: string, accepted_at: number | null = null) =>
+    x.agent(token, "/" + id + "/letter-delivery", "POST", { version: 1, state, reason, accepted_at });
+  const delivery = async () => {
+    const queue = await readCockpit(hub, "/api/cockpit/decisions", await x.cookie());
+    expect(queue.status).toBe(200);
+    const { items } = queue.body as { items: { id: string; letterDelivery: unknown }[] };
+    return items.find(item => item.id === card)?.letterDelivery;
+  };
+  const underway = await delivery();
+  expect((await report("on_its_way", "stopped")).status).toBe(200);
+  const stopped = await delivery();
+  expect((await report("not_sent", "draft_changed")).status).toBe(200);
+  const failed = await delivery();
+  const fixtures = { underway, stopped, failed };
+  if (process.env.MORNDO_LETTER_FIXTURE_OUTPUT) {
+    writeFileSync(process.env.MORNDO_LETTER_FIXTURE_OUTPUT, JSON.stringify(fixtures, null, 2) + "\n");
+  }
+  expect(fixtures).toEqual({
+    underway: { state: "on_its_way", reason: null, accepted_at: null, deliverable_until: proof.expires_at + 300 },
+    stopped: { state: "on_its_way", reason: "stopped", accepted_at: null, deliverable_until: proof.expires_at + 300 },
+    failed: { state: "not_sent", reason: "draft_changed", accepted_at: null, deliverable_until: proof.expires_at + 300 },
+  });
+  const detail = await x.view(card);
+  expect(detail.body).toMatchObject({ letterDelivery: failed, letterSummary: { subject: letter.subject } });
+  expect(detail.body).not.toHaveProperty("letter");
+  expect(hub.store.decision(id)).not.toHaveProperty("letterApproval");
+  x.advance(899_999);
+  expect(await delivery()).toEqual(failed);
+  x.advance(1_001);
+  hub.escalations.poll();
+  expect(await delivery()).toMatchObject({ state: "not_sent", reason: "draft_changed", deliverable_until: null });
+  const fixture = new URL("../../mac/MorndoTests/Fixtures/letter-delivery-hub.json", import.meta.url);
+  if (!process.env.MORNDO_LETTER_FIXTURE_OUTPUT) expect(fixtures).toEqual(JSON.parse(readFileSync(fixture, "utf8")));
 });

@@ -46,3 +46,24 @@ fn signed_home_is_fenced_from_old_formats() {
     );
     assert_eq!(state["owner_key"], home.owner_key());
 }
+
+#[test]
+fn an_earlier_signed_test_home_is_refused_without_rewriting_it() {
+    let home = Home::new();
+    home.key("reed@fen", true);
+    let path = home.0.join("state.json");
+    let current = home.state();
+    for name in [
+        serde_json::json!({"floor": 1, "line": "reed@fen"}),
+        serde_json::json!("reed@fen"),
+    ] {
+        let mut state = current.clone();
+        state["name"] = name;
+        let bytes = serde_json::to_vec(&state).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let result = home.run(&["status", "--json"]);
+        assert_ne!(result.code, Some(0));
+        assert!(result.err.contains("Discard this test home"), "{}", result.err);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+}

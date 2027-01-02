@@ -156,7 +156,7 @@ final class LetterSignerTests: XCTestCase {
         XCTAssertNotEqual(first.nonce, second.nonce)
         for approval in [first, second] {
             XCTAssertEqual(approval.nonce.count, 32)
-            XCTAssertTrue((start...UInt64(Date().timeIntervalSince1970)).contains(approval.expiresAt - 3_600))
+            XCTAssertTrue((start...UInt64(Date().timeIntervalSince1970)).contains(approval.expiresAt - 3_300))
             XCTAssertEqual(approval.letter.body, frozen.letter.body)
             let signature = try P256.Signing.ECDSASignature(derRepresentation: approval.signature)
             let bytes = frozen.bytes(nonce: approval.nonce, expiresAt: approval.expiresAt)
@@ -175,14 +175,14 @@ final class LetterSignerTests: XCTestCase {
         }
     }
 
-    func testOneHourApprovalLifetime() async throws {
+    func testApprovalsLeaveFiveMinutesForClockDifference() async throws {
         let owner = OwnerKey(device: TestDevice())
         _ = try owner.enroll()
         let frozen = try snapshot()
         let before = UInt64(Date.now.timeIntervalSince1970)
         let approval = try await frozen.sign(with: owner) { frozen }
-        XCTAssertGreaterThanOrEqual(approval.expiresAt, before + 3_600)
-        XCTAssertLessThanOrEqual(approval.expiresAt, UInt64(Date.now.timeIntervalSince1970) + 3_600)
+        XCTAssertGreaterThanOrEqual(approval.expiresAt, before + 3_300)
+        XCTAssertLessThanOrEqual(approval.expiresAt, UInt64(Date.now.timeIntervalSince1970) + 3_300)
     }
 
     func testNewThreadMustEqualLetterID() throws {

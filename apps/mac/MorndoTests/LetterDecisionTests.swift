@@ -1,7 +1,38 @@
 import Foundation
 import SwiftUI
+import Synchronization
 import Testing
 @testable import Morndo
+
+private final class ObservedApprovalVault: LetterVault, Sendable {
+    struct Access {
+        let onMainThread: Bool
+        let sent: Int
+    }
+
+    private let data = Mutex<Data?>(nil)
+    private let accesses = Mutex<[Access]>([])
+    private let hub: MockHub
+
+    init(hub: MockHub) { self.hub = hub }
+
+    var history: [Access] { accesses.withLock { $0 } }
+
+    func read(_ slot: LetterVaultSlot) throws -> Data? {
+        record()
+        return data.withLock { $0 }
+    }
+
+    func write(_ value: Data?, to slot: LetterVaultSlot) throws {
+        record()
+        data.withLock { $0 = value }
+    }
+
+    private func record() {
+        let access = Access(onMainThread: Thread.isMainThread, sent: hub.commands.count)
+        accesses.withLock { $0.append(access) }
+    }
+}
 
 @MainActor struct LetterDecisionTests {
     private let path = "/decisions/d1"
@@ -273,14 +304,34 @@ import Testing
         #expect(signer.prompts == 1)
     }
 
-    @Test func earlierDeliveryWindowIsShownBeforeTheSignerIsPrompted() async throws {
+    @Test func protectedApprovalIsStoredOffTheMainThreadBeforeTransmission() async throws {
         let hub = MockHub.gtm()
         reply(hub, letter: letter())
-        let until = UInt64(Date.now.timeIntervalSince1970) + 600
+        let owner = OwnerKey(device: SoftwareLetterDevice())
+        _ = try await owner.setUp()
+        try await confirmSamplePartner(owner)
+        let vault = ObservedApprovalVault(hub: hub)
+        let storage = LetterOutbox.Storage(vault: vault)
+        let decision = DecisionModel(hub: hub, id: "d1", outbox: LetterOutbox(storage: storage) { .software })
+        await decision.load()
+        decision.showLetterRange(0...400, height: 400, width: 500)
+        await decision.signLetter(with: owner)
+        #expect(hub.commands.count == 1)
+        #expect(vault.history.count >= 3)
+        #expect(vault.history.prefix(2).allSatisfy { $0.sent == 0 })
+        #expect(vault.history.allSatisfy { !$0.onMainThread })
+    }
+
+    @Test(arguments: ["underway", "stopped", "failed"])
+    func earlierDeliveryWindowIsShownBeforeTheSignerIsPrompted(state: String) async throws {
+        let hub = MockHub.gtm()
+        reply(hub, letter: letter())
+        let deliveries = Fixture.json("letter-delivery-hub")
+        let delivery = try #require(deliveries[state] as? [String: Any])
+        let until = try #require(delivery["deliverable_until"] as? UInt64)
         hub.reply("/decisions", fixture: "decisions") {
             var items = $0["items"] as? [[String: Any]] ?? []
-            items[0]["letterDelivery"] = ["state": "not_sent", "deliverable_until": until,
-                                           "reason": NSNull(), "accepted_at": NSNull()]
+            items[0]["letterDelivery"] = delivery
             $0["items"] = items
         }
         let signer = SoftwareLetterDevice()
