@@ -4018,6 +4018,17 @@ export class World {
     return events;
   }
 
+  private retireLetterSample(decision: DecisionView, reason: keyof typeof LETTER_REASONS) {
+    if (decision.letter) {
+      decision.letterSummary = letterSummary(decision.letter);
+      delete decision.letter;
+    }
+    const delivery: LetterDelivery = { state: "not_sent", reason, accepted_at: null, deliverable_until: null };
+    decision.answers = null;
+    decision.letterDelivery = delivery;
+    decision.doneNote = letterNote(delivery);
+  }
+
   private tick(at: string): Event[] {
     const now = Date.parse(at);
     if (now <= Date.parse(this.now)) return [];
@@ -4044,17 +4055,12 @@ export class World {
     for (const decision of this.decisions.values()) {
       const delivery = decision.letterDelivery;
       if (delivery?.deliverable_until != null && !letterCanStillArrive(delivery.deliverable_until, now)) {
-        const expired: LetterDelivery = delivery.state === "on_its_way"
-          ? { state: "not_sent", reason: "signature_expired", accepted_at: null, deliverable_until: null }
-          : { ...delivery, deliverable_until: null };
-        if (decision.letter) {
-          decision.letterSummary = letterSummary(decision.letter);
-          delete decision.letter;
+        const expired = delivery.state === "on_its_way"
+          ? "signature_expired" : delivery.reason;
+        if (expired && Object.hasOwn(LETTER_REASONS, expired)) {
+          this.retireLetterSample(decision, expired as keyof typeof LETTER_REASONS);
+          events.push(...this.decisionEvents(decision));
         }
-        decision.answers = null;
-        decision.letterDelivery = expired;
-        decision.doneNote = letterNote(expired);
-        events.push(...this.decisionEvents(decision));
       }
       const { deadline } = this.laterTerms(decision);
       if (decision.state === "open" && deadline !== null && deadline > now && deadline < Date.parse(this.nextBrief(this.prefsOf(this.owner).briefsPerDay))) {
@@ -4064,11 +4070,8 @@ export class World {
         decision.state = "expired";
         decision.laterUntil = null;
         if (decision.letter && decision.letterDelivery?.state === "open") {
-          decision.letterSummary = letterSummary(decision.letter);
-          delete decision.letter;
-          decision.answers = null;
-          decision.letterDelivery = { state: "not_sent", reason: "unanswered", accepted_at: null, deliverable_until: null };
-          decision.doneNote = letterNote(decision.letterDelivery);
+          decision.state = "answered";
+          this.retireLetterSample(decision, "unanswered");
         }
         events.push({ type: "decision.expired", decisionId: decision.id }, ...this.decisionEvents(decision));
       }
