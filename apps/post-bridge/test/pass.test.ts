@@ -930,3 +930,38 @@ it("discards a draft with an invisible character in its saved receiver", async (
   expect(load().letters[0]?.state).toBe("discarded");
   expect(await messages()).toEqual([expect.objectContaining({ text: "An outgoing letter was discarded by the literal display rule." })]);
 });
+
+it.each(["discard", "remove"])("review closes a filed draft after local %s", async how => {
+  save({ letters: [letter(garden, "A dry seed tray.")] });
+  await good();
+  const [request] = await requests();
+  if (realPair) expect((await realPair.ours(how === "discard" ? [how, garden] : [how, "larch@fern"])).code).toBe(0);
+  else {
+    const current = load();
+    current.letters[0]!.state = "discarded";
+    save(current);
+  }
+  await good();
+  expect(await show(request!.id)).toMatchObject({ letterDelivery: { state: "not_sent", reason: "draft_changed" } });
+});
+
+it("review masks a private correspondent line even on discarded drafts", async () => {
+  const draft = letter(garden, "A dry seed tray.", "discarded");
+  save({ letters: [draft] });
+  await good();
+  writeFileSync(file("words"), "larch\n");
+  await good();
+  const page = await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie);
+  expect(page.body).toMatchObject({ html: expect.stringContaining("To: [redacted]") });
+  expect((page.body as { html: string }).html).not.toContain(draft.line);
+});
+
+it("review names key-shaped drafts on the owner page without filing them", async () => {
+  const sample = ["sk", "ant", "sample".repeat(4)].join("-");
+  save({ letters: [letter(garden, "A sample value " + sample)] });
+  await good();
+  expect(await requests()).toEqual([]);
+  const page = await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie);
+  expect(page.body).toMatchObject({ html: expect.stringContaining("contains something that looks like a key") });
+  expect((page.body as { html: string }).html).not.toContain(sample);
+});

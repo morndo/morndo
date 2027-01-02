@@ -701,3 +701,54 @@ fn maximum_signed_payload_with_full_reply_fits_and_stays_sealed() {
     assert_eq!(letter["letter"]["reply_to"], reply);
     assert_eq!(letter["letter"]["thread"], reply);
 }
+
+#[test]
+fn review_expired_outbox_cannot_leave_via_inbox_or_another_release() {
+    for interactive in [true, false] {
+        let (mail, proxy) = common::Proxy::start();
+        let f = Fixture::at(mail, &proxy.url);
+        let draft = f.a.json(&["send", "reed@cove", BODY]);
+        let id = draft["id"].as_str().unwrap();
+        let proof = f.signer.sign(f.a.json(&["approval", id]), &nonce(), NOW + 10);
+        proxy.fail_requests(|path, _| (path == "/send").then_some(503));
+        assert_eq!(f.a.release(id, &proof).code, Some(75));
+        assert_eq!(f.a.state()["letters"][0]["state"], "held");
+        f.a.clock(NOW + 11);
+        proxy.honest();
+        if interactive {
+            f.a.run(&["list"]).ok();
+        } else {
+            let other = f.a.json(&["send", "reed@cove", "The next seed tray."]);
+            let other_id = other["id"].as_str().unwrap();
+            let proof = f.signer.sign(f.a.json(&["approval", other_id]), &nonce(), NOW + 100);
+            f.a.release(other_id, &proof).ok();
+        }
+        let state = f.a.state();
+        assert_eq!(state["outbox"], json!([]));
+        assert_eq!(state["letters"][0]["state"], "discarded");
+        assert!(!f.b.json(&["list"])["letters"].as_array().unwrap().iter().any(|row| row["id"] == id));
+    }
+}
+
+#[test]
+fn review_untimed_legacy_receipt_keeps_the_same_envelope_for_retry() {
+    let (mail, proxy) = common::Proxy::start();
+    let f = Fixture::at(mail, &proxy.url);
+    let draft = f.a.json(&["send", "reed@cove", BODY]);
+    let id = draft["id"].as_str().unwrap();
+    let proof = f.signer.sign(f.a.json(&["approval", id]), &nonce(), NOW + 100);
+    proxy.on_response(|path, value| {
+        if path == "/send" {
+            *value = json!({});
+        }
+    });
+    let result = f.a.release(id, &proof);
+    assert_eq!(result.code, Some(76), "{}", result.all());
+    assert_eq!(f.a.state()["letters"][0]["state"], "held");
+    assert_eq!(f.a.state()["outbox"][0]["id"], id);
+    proxy.honest();
+    let sent = f.a.release(id, &proof).ok();
+    assert_eq!(f.a.state()["letters"][0]["accepted_at"], NOW);
+    assert_eq!(f.a.state()["outbox"], json!([]), "{}", sent.all());
+    assert_eq!(f.b.json(&["list"])["letters"].as_array().unwrap().len(), 1);
+}

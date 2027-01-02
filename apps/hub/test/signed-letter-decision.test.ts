@@ -5,6 +5,10 @@ import { decisionIdOf } from "../src/application/cockpit-views/decisions.ts";
 import { ORIGIN, startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 import { readCockpit, signedCookie } from "./helpers/cockpit.ts";
 import { signedAppToken } from "./helpers/app-auth.ts";
+import { MIGRATIONS, migrate } from "../src/adapters/migrations.ts";
+import { DATABASES, planMigrations } from "@morndo/domain";
+import { schemaFloor } from "@morndo/service-kit";
+
 
 const id = "0123456789abcdef";
 const line = "larch@fern#" + "4".repeat(26);
@@ -115,3 +119,72 @@ it("keeps an unanswered letter in done after expiry", async () => {
   const queue = await readCockpit(hub, "/api/cockpit/decisions", cookie);
   expect(queue.body).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ id: card, state: "answered" })]) });
 });
+
+it("review rejects key-shaped text inside a literal snapshot", async () => {
+  const x = await setup();
+  const token = x.bridge();
+  const sample = ["sk", "ant", "sample".repeat(4)].join("-");
+  const result = await x.file(token, { ...drafted(Date.now()), letter: { ...letter, body: sample } });
+  expect(result.status).toBe(422);
+  expect(await result.text()).not.toContain(sample);
+  expect(hub.store.currentBriefs()).toEqual([]);
+});
+
+it.each(["declined", "stopped"])("review rejects terminal %s reports from the bridge", async reason => {
+  const x = await setup();
+  const token = x.bridge();
+  const { card, id } = await x.open(token);
+  expect((await x.action(card, { letterApproval: testOwner().approve(letter) })).status).toBe(200);
+  const sent = await x.agent(token, "/" + id + "/letter-delivery", "POST", {
+    version: 1, state: "not_sent", reason, accepted_at: null,
+  });
+  expect(sent.ok).toBe(false);
+  expect((await x.view(card)).body).toMatchObject({ doneNote: "On its way" });
+});
+
+it("review reconciles mailbox acceptance after a reported failure", async () => {
+  const x = await setup();
+  const token = x.bridge();
+  const { card, id } = await x.open(token);
+  expect((await x.action(card, { letterApproval: testOwner().approve(letter) })).status).toBe(200);
+  const report = (state: string, reason: string | null, accepted_at: number | null) =>
+    x.agent(token, "/" + id + "/letter-delivery", "POST", { version: 1, state, reason, accepted_at });
+  expect((await report("not_sent", "signature_expired", null)).status).toBe(200);
+  expect((await report("sent", null, 1_900_000_000)).status).toBe(200);
+  expect((await x.view(card)).body).toMatchObject({ doneNote: "Letter sent" });
+});
+
+it("review tells the current app it needs the next version", async () => {
+  const x = await setup();
+  const { card } = await x.open(x.bridge());
+  expect((await x.action(card, {})).body).toMatchObject({
+    code: "letter_signature_required",
+    detail: "This letter needs the next version of Morndo for Mac. Nothing was sent.",
+  });
+});
+
+it.each([false, true])("review fences the previous hub with a real signed-letter filing (answered %s)", async answered => {
+  const x = await setup();
+  const { id, card } = await x.open(x.bridge());
+  if (answered) expect((await x.action(card, { letterApproval: testOwner().approve(letter) })).status).toBe(200);
+  expect(hub.store.brief(id)?.brief).toMatchObject({ letter });
+  if (answered) expect(hub.store.decision(id)?.letterApproval).toMatchObject({ letter });
+  const db = hub.store.db;
+  const before = db.serialize();
+  expect(() => migrate(db, MIGRATIONS.slice(0, 54))).toThrow(expect.objectContaining({ name: "DatabaseFromFuture" }));
+  expect(db.serialize()).toEqual(before);
+});
+
+it.each([{ release: "0.12.0", schema: 53 }, { release: "0.13.0", schema: 53 }, { release: "preview", schema: 54 }])(
+  "review plans a forward update and backed rollback from $release", async ({ schema }) => {
+    await setup();
+    const databases = { hub: { schema, floor: 40 }, fleet: { schema: 0, floor: 0 }, node: { schema: 0, floor: 0 }, connections: { schema: 0, floor: 0 } };
+    const previous = { hub: { version: schema, floor: 40 }, fleet: { version: 0, floor: 0 }, node: { version: 0, floor: 0 }, connections: { version: 0, floor: 0 } };
+    const db = hub.store.db;
+    const target = { ...previous, hub: { version: MIGRATIONS.length, floor: schemaFloor(db, MIGRATIONS.length) } };
+    expect(Object.keys(databases)).toEqual([...DATABASES]);
+    expect(planMigrations({ databases, target, previous })).toMatchObject({
+      ok: true, value: { hub: { willMigrate: true, backupRequired: true, expectedSchema: schema, restoreOnRollback: true } },
+    });
+  },
+);
