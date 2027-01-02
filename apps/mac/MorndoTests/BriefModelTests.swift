@@ -54,7 +54,7 @@ import Testing
                 row["id"] = id
                 row["approveLabel"] = label
                 row["rule"] = ruled ? "overWeeklyCap" : NSNull()
-                row["need"] = completion == nil ? "decision" : "task"
+                row["need"] = completion != nil || id == "task-options" ? "task" : "decision"
                 row["doneLabel"] = completion
                 return row
             }
@@ -65,7 +65,7 @@ import Testing
                 var row = template
                 row["id"] = id
                 row["approveLabel"] = label
-                row["need"] = completion == nil ? "decision" : "task"
+                row["need"] = completion != nil || id == "task-options" ? "task" : "decision"
                 row["doneLabel"] = completion
                 if id == "letter" { row["letterDelivery"] = ["state": "open", "reason": NSNull(), "accepted_at": NSNull()] }
                 return row

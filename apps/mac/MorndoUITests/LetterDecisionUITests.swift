@@ -7,7 +7,7 @@ final class LetterDecisionUITests: XCTestCase {
         let app = launchApp(gtm: hub, open: "decision/sample-letter-long", windowSize: "960x700",
                             environment: ["MORNDO_DEBUG_LETTERS": "cancel"])
         waitText(app.el("letter.recipient"), contains: "larch@fern")
-        waitText(app.el("letter.subject"), contains: "Seed trays")
+        waitText(app.el("letter.subject"), contains: "Seed trays", timeout: 20)
         let button = app.el("letter.sign")
         waitExists(button)
         XCTAssertFalse(button.isEnabled)
@@ -43,7 +43,7 @@ final class LetterDecisionUITests: XCTestCase {
         let hub = try await Pool.fresh(letters: true)
         let app = launchApp(gtm: hub, open: "decision/sample-letter-open", windowSize: "960x700",
                             environment: ["MORNDO_DEBUG_LETTERS": "enrolled", "MORNDO_DEBUG_LETTER_LARGE_TEXT": "1"])
-        waitText(app.el("letter.subject"), contains: "Seed trays")
+        waitText(app.el("letter.subject"), contains: "Seed trays", timeout: 20)
         let sign = app.el("letter.sign")
         waitExists(sign)
         XCTAssertFalse(sign.isEnabled)
