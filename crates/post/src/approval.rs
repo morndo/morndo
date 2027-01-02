@@ -102,6 +102,10 @@ pub fn public_key(encoded: &str) -> Option<VerifyingKey> {
     VerifyingKey::from_sec1_bytes(&bytes).ok()
 }
 
+pub fn owner_fingerprint(pinned_key: &str) -> String {
+    seal::hex(&Sha256::digest(pinned_key.as_bytes()))
+}
+
 pub fn compare_code(own: (&str, &str), peer: (&str, &str)) -> String {
     let mut pair = [own, peer];
     pair.sort_unstable();
@@ -158,6 +162,11 @@ fn signing_bytes(letter: &Fields, nonce: &[u8; 32], expires_at: u64) -> Vec<u8> 
 }
 
 impl Proof {
+    pub fn fingerprint(&self) -> String {
+        let encoded = serde_json::to_vec(self).expect("approval proof serializes to JSON");
+        seal::hex(&Sha256::digest(encoded))
+    }
+
     pub fn verify(
         &self,
         fields: &Fields,

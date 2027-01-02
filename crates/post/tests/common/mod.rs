@@ -220,6 +220,11 @@ impl Home {
         let id = draft["letters"][0]["id"].as_str().unwrap();
         self.release(id, &self.proof(id))
     }
+    pub fn crash_approved_release(&self, point: &str, id: &str, proof: &Value) -> Ran {
+        let mut command = self.cmd(&["release", id]);
+        command.env("POST_CRASH_AT", point);
+        Ran::from(approval::pipe(command, &serde_json::to_vec(proof).unwrap()))
+    }
     pub fn spawn_release(&self, args: &[&str], crash_at: Option<&str>) -> Child {
         let draft = self.run(args).ok();
         let id = draft.out.split_whitespace().nth(1).unwrap();

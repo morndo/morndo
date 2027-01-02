@@ -192,11 +192,24 @@ The accepted window is `now - 300 <= expires_at <= now + 86_700`.
 The receiver records the spent nonce in the same atomic state-file
 replacement as the letter, including when a valid letter must be held
 under the receiver’s daily limit. It retains the number through the last
-valid second independently of correspondence changes. A previously
-verified, saved envelope can finish an interrupted mailbox receipt
-using its saved verification time. An unsigned pre-upgrade envelope is
-refused. On upgrade, the home also drops previously received unsigned
-records and discards queued unsigned sends.
+valid second independently of correspondence changes. The receiver
+uses the signed letter ID and one-time number for duplicate checks.
+The legacy transport sequence carries no admission or missing-letter
+meaning. The home persists its highest observed clock value, and it
+refreshes that value immediately before checking each approval. A
+previously verified, saved envelope can finish an interrupted mailbox
+receipt using the exact time of its first verification, including
+after expiry.
+
+An unsigned envelope arriving from the mailbox is refused. Incoming
+unsigned letters already saved by an older version stay readable in
+local history, marked “from before signatures, not verified”. They are
+excluded from the inbox, replies, and the bridge's verified-only
+history. Queued unsigned sends become drafts again. A received signed
+letter needs its stored owner fingerprint to match the current pin
+before it can be used as a reply parent. Older signed records without
+that fingerprint remain readable in history. An explicit release
+retry requires the original, still-valid proof for the sealed letter.
 
 The program refuses hidden and control characters before approval and
 after opening. The rule rejects Unicode Default_Ignorable_Code_Point,

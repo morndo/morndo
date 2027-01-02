@@ -21,6 +21,8 @@ pub struct Inner {
     pub from: String,
     pub to: String,
     pub id: String,
+    // Emit the legacy field for older signed-letter readers. Ignore it on receive.
+    #[serde(skip_deserializing)]
     pub seq: u64,
     pub thread: String,
     pub reply_to: Option<String>,
@@ -150,7 +152,7 @@ pub struct Incoming {
     account: Option<String>,
     peer: Peer,
     letter: Letter,
-    missing: u64,
+    pub verified_at: u64,
     nonce: String,
     until: u64,
 }
@@ -158,9 +160,6 @@ pub struct Incoming {
 impl Incoming {
     pub fn apply(mut self, state: &mut State) {
         let from = self.letter.from.clone();
-        if self.missing > 0 {
-            state.note_missing(&from, self.missing);
-        }
         if let Some(account) = self.account {
             state.account = account;
         }
@@ -177,7 +176,7 @@ impl Incoming {
 /// result only after the sealed envelope is durable and the mailbox confirms its receipt.
 pub fn take_in(
     home: &Home,
-    state: &State,
+    state: &mut State,
     mut peer: Peer,
     envelope: &Envelope,
     line: String,
@@ -296,6 +295,7 @@ pub fn take_in(
         body: inner.text.clone(),
     };
     // A verified, durable envelope can finish a receipt after the approval expires.
+    state.now = clock::now().max(state.now);
     let verified_at = state
         .pending_verified
         .get(from)
@@ -310,13 +310,6 @@ pub fn take_in(
             "the owner approval number was already used",
         );
     }
-    if inner.seq <= peer.received {
-        return no(
-            "letter_sequence",
-            "it is older than what that sender already delivered",
-        );
-    }
-    let missing = inner.seq - peer.received - 1;
     let sealed = home.keep_session(&session);
     if let Some(i) = at {
         peer.sessions[i] = sealed;
@@ -325,7 +318,6 @@ pub fn take_in(
         peer.sessions.insert(usize::from(sending_answered), sealed);
     }
     peer.sessions.truncate(SESSIONS_KEPT);
-    peer.received = inner.seq;
     // A normal message means the peer has received on this session, even
     // when it is no longer our sending session.
     let confirms_sending = at.is_some() && matches!(message, OlmMessage::Normal(_));
@@ -336,7 +328,7 @@ pub fn take_in(
     Ok(Taken(Box::new(Incoming {
         account: account.map(|a| home.keep_account(&a)),
         peer,
-        missing,
+        verified_at,
         nonce: proof.nonce.clone(),
         until: proof.expires_at.saturating_add(CLOCK_SKEW),
         letter: Letter {
@@ -356,6 +348,8 @@ pub fn take_in(
             line: Some(line),
             thread: Some(inner.thread),
             owner_approved: true,
+            sender_owner: Some(approval::owner_fingerprint(owner_key)),
+            sealed_approval: None,
         },
     })))
 }

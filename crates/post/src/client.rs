@@ -136,9 +136,6 @@ pub fn remove(name: &str) -> Result<()> {
     let mut state = home.state()?;
     state.allowed.remove(name);
     state.owner_keys.remove(name);
-    state
-        .notices
-        .retain(|notice| notice.sender != name || notice.missing == 0);
     state.pending_verified.remove(name);
     if let Some(envelope) = state.pending.remove(name) {
         state.fetch_after = state.fetch_after.min(envelope.n.saturating_sub(1));
@@ -370,7 +367,8 @@ fn prepare(
         peer.sessions.truncate(SESSIONS_KEPT);
         peer.receive_only = false;
     }
-    peer.sent += 1;
+    peer.sent = peer.sent.saturating_add(1);
+    letter.sealed_approval = Some(proof.fingerprint());
     let inner = Inner {
         from: state.name.clone(),
         to: to.clone(),
@@ -508,6 +506,8 @@ pub fn send(
         line: Some(line),
         thread: Some(thread),
         owner_approved: false,
+        sender_owner: None,
+        sealed_approval: None,
     };
     state.letters.push(letter);
     home.save(&state)?;
@@ -522,7 +522,7 @@ fn draft_at(state: &State, id: &str) -> Result<usize> {
             l.id == id
                 && l.from == state.name
                 && l.direction == Direction::Outgoing
-                && l.digest.is_some()
+                && (l.digest.is_some() || l.state == Shown::Draft)
         })
         .ok_or_else(|| Fail::missing("no draft with that id"))
 }
@@ -598,6 +598,13 @@ pub fn release(id: &str, json: bool) -> Result<()> {
         ));
     }
     let proof = signed.into_proof();
+    if matches!(letter.state, Shown::Held | Shown::Sent)
+        && letter.sealed_approval.as_deref() != Some(&proof.fingerprint())
+    {
+        return Err(Fail::refused(
+            "a different or unrecorded approval was supplied; the original approval remains sealed",
+        ));
+    }
     let owner = state
         .owner_key
         .as_deref()
@@ -693,6 +700,8 @@ fn take_envelope(
     notes: &mut usize,
 ) -> Result<()> {
     Home::running()?;
+    let before_check = state.now;
+    state.now = crate::clock::now().max(state.now).max(envelope.time);
     let held_full = state
         .rates
         .get(&envelope.from)
@@ -703,6 +712,7 @@ fn take_envelope(
             .iter()
             .filter(|l| {
                 l.direction == Direction::Incoming
+                    && l.owner_approved
                     && l.from == envelope.from
                     && l.state == Shown::Held
             })
@@ -734,14 +744,19 @@ fn take_envelope(
         state.pending.insert(envelope.from.clone(), saved);
     }
 
-    let first_verified = matches!(outcome, Ok(Outcome::Taken(_)))
-        && !state.pending_verified.contains_key(&envelope.from);
-    if first_verified {
-        state
-            .pending_verified
-            .insert(envelope.from.clone(), state.now);
+    let mut first_verified = false;
+    if let Ok(Outcome::Taken(incoming)) = &outcome
+        && let std::collections::btree_map::Entry::Vacant(slot) =
+            state.pending_verified.entry(envelope.from.clone())
+    {
+        slot.insert(incoming.verified_at);
+        first_verified = true;
     }
-    if !recovering || first_verified || (!had_peer && state.peers.contains_key(&envelope.from)) {
+    if !recovering
+        || first_verified
+        || state.now != before_check
+        || (!had_peer && state.peers.contains_key(&envelope.from))
+    {
         home.save(state)?;
     }
     let outcome = match outcome {
@@ -818,7 +833,7 @@ fn receive(home: &Home, state: &mut State) -> Result<bool> {
                 rejected.push(envelope.n);
                 continue;
             }
-            envelope.time = state.now;
+            envelope.time = crate::clock::now().max(state.now);
             take_envelope(home, state, &envelope, &mut notes)?;
         }
         if !rejected.is_empty() {
@@ -890,14 +905,12 @@ fn top_up(home: &Home, state: &mut State, left: usize) -> Result<()> {
 
 fn notices(home: &Home, state: &mut State, json: bool) -> Result<Vec<String>> {
     let mut messages = Vec::new();
-    let mut ordinary = 0;
-    for notice in state.notices.iter_mut().filter(|n| !n.reported) {
-        if notice.missing == 0 {
-            if ordinary == NOTICES_PER_PASS {
-                continue;
-            }
-            ordinary += 1;
-        }
+    for notice in state
+        .notices
+        .iter_mut()
+        .filter(|n| !n.reported)
+        .take(NOTICES_PER_PASS)
+    {
         if !json {
             eprintln!("note: {}", notice.message);
         }
@@ -911,7 +924,9 @@ fn notices(home: &Home, state: &mut State, json: bool) -> Result<Vec<String>> {
 }
 
 fn waiting(l: &Letter) -> bool {
-    l.direction == Direction::Incoming && matches!(l.state, Shown::New | Shown::Opening)
+    l.direction == Direction::Incoming
+        && l.owner_approved
+        && matches!(l.state, Shown::New | Shown::Opening)
 }
 
 fn waiting_output(state: &State, messages: Vec<String>, json: bool) -> Result<()> {
@@ -953,21 +968,26 @@ pub fn list(json: bool) -> Result<()> {
 }
 
 fn unopened(l: &Letter) -> bool {
-    l.direction == Direction::Incoming && l.state != Shown::Read
+    l.direction == Direction::Incoming && l.owner_approved && l.state != Shown::Read
 }
+
+const LEGACY_VERIFICATION: &str = "from before signatures, not verified";
 
 fn show_letter(l: &Letter) -> Value {
     let mut value = serde_json::to_value(l).expect("a letter serializes to JSON");
-    value
-        .as_object_mut()
-        .expect("letter object")
-        .remove("owner_approved");
+    let fields = value.as_object_mut().expect("letter object");
+    for internal in ["owner_approved", "sender_owner", "sealed_approval"] {
+        fields.remove(internal);
+    }
     value["bytes"] = json!(l.content.text.len());
     if unopened(l) {
         value["about"] = Value::Null;
         value["text"] = Value::Null;
     }
-    if l.state == Shown::Opening {
+    if l.legacy_incoming() {
+        value["state"] = json!("legacy");
+        value["verification"] = json!(LEGACY_VERIFICATION);
+    } else if l.state == Shown::Opening {
         value["state"] = json!("new");
         value["interrupted"] = json!(true);
     }
@@ -981,7 +1001,9 @@ pub fn read(id: Option<&str>, json: bool) -> Result<()> {
     let messages = notices(&home, &mut state, json)?;
     let found = match id {
         Some(id) => {
-            let at = state.find_letter(id, |l| l.direction == Direction::Incoming)?;
+            let at = state.find_letter(id, |l| {
+                l.direction == Direction::Incoming && l.owner_approved
+            })?;
             if !matches!(
                 state.letters[at].state,
                 Shown::New | Shown::Opening | Shown::Read
@@ -993,7 +1015,7 @@ pub fn read(id: Option<&str>, json: bool) -> Result<()> {
         None => state
             .letters
             .iter()
-            .position(|l| l.direction == Direction::Incoming && l.state == Shown::New),
+            .position(|l| waiting(l) && l.state == Shown::New),
     };
     let Some(at) = found else {
         return if json {
@@ -1119,7 +1141,12 @@ fn history_notices(state: &State) -> Vec<Value> {
         .collect()
 }
 
-pub fn history(json: bool, limit: Option<usize>, after: Option<&str>) -> Result<()> {
+pub fn history(
+    json: bool,
+    limit: Option<usize>,
+    after: Option<&str>,
+    verified_only: bool,
+) -> Result<()> {
     let cursor = after
         .map(|value| history_cursor(value).ok_or_else(|| Fail::input("invalid history cursor")))
         .transpose()?;
@@ -1128,7 +1155,10 @@ pub fn history(json: bool, limit: Option<usize>, after: Option<&str>) -> Result<
     }
     let home = Home::lock()?;
     let state = home.state()?;
-    let letters = state.letters.iter();
+    let letters = state
+        .letters
+        .iter()
+        .filter(|letter| !verified_only || !letter.legacy_incoming());
     if json {
         let options = if let Some(limit) = limit {
             let mut rows: Vec<_> = letters
@@ -1165,6 +1195,9 @@ pub fn history(json: bool, limit: Option<usize>, after: Option<&str>) -> Result<
             l.from,
             l.content.to
         ))?;
+        if l.legacy_incoming() {
+            out(LEGACY_VERIFICATION)?;
+        }
         if unopened(l) {
             out(&format!("not opened yet ({}B)", l.content.text.len()))?;
         } else {

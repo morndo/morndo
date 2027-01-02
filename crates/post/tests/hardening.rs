@@ -94,18 +94,23 @@ fn release_reports_its_own_receipt_with_later_letters_waiting() {
     p.b.clock(NOW);
     let clock = p.mail.store.join("clock");
     for i in 0..20 {
-        std::fs::write(&clock, (NOW + i).to_string()).unwrap();
+        std::fs::write(&clock, (NOW - 60 + i).to_string()).unwrap();
         release(&p.a, &draft(&p.a, &[])).ok();
     }
     p.b.run(&["list"]).ok();
     let first = draft(&p.a, &[]);
     let second = draft(&p.a, &[]);
-    assert_eq!(release(&p.a, &first).code, Some(77));
-    assert_eq!(release(&p.a, &second).code, Some(77));
-    std::fs::write(clock, (NOW + DAY).to_string()).unwrap();
-    p.a.clock(NOW + DAY);
-    release(&p.a, &first).ok();
-    assert_eq!(release(&p.a, &second).code, Some(77));
+    let first_id = first["id"].as_str().unwrap();
+    let second_id = second["id"].as_str().unwrap();
+    let first_proof = p.a.proof(first_id);
+    let second_proof = p.a.proof(second_id);
+    assert_eq!(p.a.release(first_id, &first_proof).code, Some(77));
+    assert_eq!(p.a.release(second_id, &second_proof).code, Some(77));
+    let next = NOW + DAY - 60;
+    std::fs::write(clock, next.to_string()).unwrap();
+    p.a.clock(next);
+    p.a.release(first_id, &first_proof).ok();
+    assert_eq!(p.a.release(second_id, &second_proof).code, Some(77));
 }
 
 #[test]
@@ -792,11 +797,11 @@ fn a_full_pair_does_not_spend_writes_and_receipts_can_drain_it() {
 }
 
 #[test]
-fn missed_letter_notice_survives_a_full_notice_quota() {
+fn later_letters_arrive_after_a_full_refusal_quota_without_inferred_gaps() {
     let _test = isolate();
     let p = pair();
     for _ in 0..16 {
-        p.a.send("bob@lab", "one missing letter");
+        p.a.send("bob@lab", "sample to refuse");
     }
     p.proxy.on_response(|path, value| {
         if path == "/fetch" {
@@ -811,11 +816,7 @@ fn missed_letter_notice_survives_a_full_notice_quota() {
     p.a.send("bob@lab", "the next good letter");
     let shown = p.b.json(&["read"]);
     assert_eq!(shown["letter"]["text"], "the next good letter");
-    assert!(shown["notices"].as_array().unwrap().iter().any(|note| {
-        note.as_str()
-            .unwrap()
-            .contains("16 letter(s) from alice@lab are missing")
-    }));
+    assert_eq!(shown["notices"], json!([]));
 }
 
 #[test]
@@ -858,17 +859,25 @@ fn an_idle_connection_closes_without_delaying_an_admitted_home() {
 }
 
 #[test]
-fn empty_inbox_passes_keep_the_same_state_file() {
+fn empty_inbox_passes_only_save_when_the_clock_advances() {
     use std::os::unix::fs::MetadataExt;
     let _test = isolate();
     let p = pair();
     let path = p.b.0.join("state.json");
-    let original = std::fs::File::open(&path).unwrap();
-    let inode = original.metadata().unwrap().ino();
     for second in 0..3 {
         p.b.clock(NOW + second);
+        let original = std::fs::File::open(&path).unwrap();
         p.b.run(&["list"]).ok();
-        assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
+        assert_ne!(
+            std::fs::metadata(&path).unwrap().ino(),
+            original.metadata().unwrap().ino()
+        );
+        let advanced = std::fs::File::open(&path).unwrap();
+        p.b.run(&["list"]).ok();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().ino(),
+            advanced.metadata().unwrap().ino()
+        );
     }
 }
 

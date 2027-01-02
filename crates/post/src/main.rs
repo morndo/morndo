@@ -96,6 +96,9 @@ enum Command {
         /// Continue after the cursor returned by the previous page.
         #[arg(long, requires = "limit")]
         after: Option<String>,
+        /// Omit incoming letters kept from before owner signatures.
+        #[arg(long)]
+        verified_only: bool,
     },
     /// Show drafts awaiting release.
     Drafts {
@@ -181,7 +184,12 @@ fn run(command: Command) -> Result<()> {
         Command::List { json } => client::list(json),
         Command::Read { id, json } => client::read(id.as_deref(), json),
         Command::Wait { seconds, json } => client::wait(seconds, json),
-        Command::History { json, limit, after } => client::history(json, limit, after.as_deref()),
+        Command::History {
+            json,
+            limit,
+            after,
+            verified_only,
+        } => client::history(json, limit, after.as_deref(), verified_only),
         Command::Drafts { json } => client::drafts(json),
         Command::Approval { id, json } => client::approval(&id, json),
         Command::Release { id, json } => client::release(&id, json),

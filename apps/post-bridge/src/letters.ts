@@ -175,10 +175,11 @@ export function lettersPage(visible: (value: string) => string) {
   let bytes = Buffer.byteLength(head);
   let count = 0;
   return {
-    add(l: Letter, external: boolean) {
+    add(l: Letter, external: boolean, awaitsMac: boolean) {
       if (l.time * 1000 <= cutoff) return;
       if (count++ > rows.length) return;
-      const label = external ? (l.state === "held" ? "held without release" : "sent without release") : l.state;
+      const label = awaitsMac ? "waits for the signature on the Mac"
+        : external ? (l.state === "held" ? "held without release" : "sent without release") : l.state;
       const words = l.text === null ? `[Unopened letter, ${l.bytes} bytes]` : escape(l.text);
       const subject = l.about === null ? "" : `Subject: ${escape(l.about)}\n`;
       const html = `<article><p>${new Date(l.time * 1000).toISOString()} · ${l.direction} · ${label}</p>`

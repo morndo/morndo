@@ -57,7 +57,7 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
     let after: string | null = null;
     do {
       const cursor: string[] = after === null ? [] : ["--after", after];
-      const page = historyPage(await post(["history", "--json", "--limit", "128", ...cursor]));
+      const page = historyPage(await post(["history", "--json", "--verified-only", "--limit", "128", ...cursor]));
       if (page.next !== null && (page.next === after || page.letters.length === 0)) throw new Failure("post history cursor invalid");
       after = page.next;
       yield page;
@@ -129,6 +129,7 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
     const external = (letter: Letter) => letter.direction === "outgoing" &&
       (letter.state === "sent" || letter.state === "held") && !entryFor(reference(letter))?.releaseStarted;
 
+    const awaitingSignature = new Set<string>();
     const outgoing = async (letter: OpenLetter) => {
       const ref = reference(letter);
       const key = "letter:" + keyOf(ref);
@@ -208,14 +209,9 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
             answer.key === "A" && answer.label === SEND_LABEL;
           entry.reject = approved ? guard(config.home, credentials(config)).rule(letter) ?? undefined : "decision";
           if (approved && !entry.reject) {
-            entry.releaseStarted = true;
-            put(ref, entry);
-            try { await post(["release", "--json", "--", letter.id, entry.digest]); }
-            catch (err) {
-              if (!(err instanceof CommandFailure) || err.code !== 68) throw err;
-              entry.releaseStarted = false;
-              entry.reject = "decision";
-            }
+            // The existing decision flow can express intent, but carries no owner signature.
+            awaitingSignature.add(ref);
+            return;
           }
         } else entry.reject = "decision";
       }
@@ -268,8 +264,7 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
         await attempt("post notice", async () => {
           const text = item.message === "REFUSED a letter: the held quota is full" ? healthNotice.full
             : item.message.startsWith("REFUSED a letter:") ? healthNotice.refused
-              : item.message.endsWith(" are missing") ? "The letter home reported missing letters."
-                : "The letter home reported a delivery notice.";
+              : "The letter home reported a delivery notice.";
           await tell(`letter:${keyOf(item.id)}:notice`, "Post bridge", text);
           write.run("notice/" + item.id, String(item.time));
         });
@@ -325,6 +320,8 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
     state.prepare("DELETE FROM bridge WHERE id LIKE 'deferred/%' AND CAST(value AS INTEGER) <= ?").run(cutoff * 1000);
 
     const renderWith = (words: string[]) => lettersPage(guard(config.home, { ...keys, words }).visible);
+    const awaitsMac = (letter: Letter) =>
+      letter.direction === "outgoing" && letter.state === "draft" && awaitingSignature.has(reference(letter));
     const pageWords = privateWords(config);
     let page = renderWith(pageWords);
     for await (const batch of history()) {
@@ -337,7 +334,7 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
           if (entry?.releaseStarted) put(ref, { ...entry, releaseStarted: false });
         }
         if (letter.direction === "outgoing" && letter.state === "held" && !external(letter)) conditions.add("held");
-        page.add(letter, external(letter));
+        page.add(letter, external(letter), awaitsMac(letter));
       }
     }
     for (const condition of Object.keys(healthNotice) as Condition[]) {
@@ -359,7 +356,7 @@ async function pass(config: ReturnType<typeof settings>, state: DatabaseSync) {
       // The list changed while reading history or telling the Manager. Rerender from history with the new list.
       page = renderWith(latestWords);
       for await (const batch of history()) {
-        for (const letter of batch.letters) page.add(letter, external(letter));
+        for (const letter of batch.letters) page.add(letter, external(letter), awaitsMac(letter));
       }
       if (!isDeepStrictEqual(latestWords, privateWords(config))) throw new Failure("private word list changed during page rendering");
     }

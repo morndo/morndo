@@ -76,3 +76,16 @@ Someone with the sender's home can still read drafts, extract transport
 keys, consume quota and deliver an already approved letter once. Protect
 the receiving home's verifier, clock, pins and replay state from that
 agent.
+
+Receivers ignore the unsigned transport sequence and discard any
+saved missing-letter counts based on it. They check the signed letter
+ID and approval number, and persist the high-water clock even on
+read-only commands. An interrupted acknowledgment retains the exact
+time of the first approval verification. Reply targets bind to the
+owner who signed them.
+
+Unsigned letters already saved locally before the upgrade appear in
+history with a verification warning. The bridge reads verified-only
+history, and queued unsigned sends return to drafts. A bridge decision
+with owner intent to send leaves the draft waiting for a Mac signature
+until the decision flow can carry signed approvals.

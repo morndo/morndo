@@ -199,11 +199,11 @@ fn release_checks_the_signature_and_the_current_draft() {
 fn release_restarts_at_each_send_boundary_without_sending_twice() {
     for point in ["released", "sealed", "sent"] {
         let p = draft_pair();
-        let crashed =
-            p.a.crash_release(point, &["send", "bob@lab", "once after release"]);
+        let (id, _) = draft(&p, "once after release");
+        let proof = p.a.proof(&id);
+        let crashed = p.a.crash_approved_release(point, &id, &proof);
         assert_eq!(crashed.code, None, "{}", crashed.all());
-        let id = p.a.state()["letters"][0]["id"].as_str().unwrap().to_owned();
-        p.a.release(&id, &p.a.proof(&id)).ok();
+        p.a.release(&id, &proof).ok();
         assert_eq!(p.b.run(&["list"]).ok().lines().len(), 1);
         assert!(p.b.read().contains("once after release"));
         assert_eq!(p.a.json(&["history"])["letters"][0]["state"], "sent");

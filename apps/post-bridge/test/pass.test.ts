@@ -9,7 +9,7 @@ import { ORIGIN, startInProcessHub, type InProcessHub } from "../../hub/test/inp
 import { readCockpit, signedCookie } from "../../hub/test/helpers/cockpit.ts";
 import { lintBrief, type Message } from "@morndo/domain";
 import { brief as letterBrief } from "../src/letters.ts";
-import { startPostPair } from "./post-home.ts";
+import { approvedSend, startPostPair } from "./post-home.ts";
 import { decisionIdOf } from "../../hub/src/application/cockpit-views/decisions.ts";
 
 const app = join(import.meta.dirname, "../src/main.ts");
@@ -22,7 +22,7 @@ const day = 86_400_000;
 const now = Date.now();
 const garden = "a".repeat(16);
 const pond = "b".repeat(16);
-type Letter = Omit<ReturnType<typeof letter>, "line"> & { line: string | null };
+type Letter = Omit<ReturnType<typeof letter>, "line"> & { line: string | null; owner_approved?: boolean };
 function letter(id: string, text: string, state = "draft", about = "Seed beds") {
   const direction = ["new", "read"].includes(state) ? "incoming" : "outgoing";
   const from = direction === "incoming" ? "larch@fern" : "reed@cove";
@@ -50,7 +50,11 @@ function save(data: { letters: Letter[]; stopped?: boolean; notices?: unknown[] 
   // Mailbox, credentials, counters, release and read still use the real program.
   const path = join(realPair.home, "state.json");
   const home = JSON.parse(readFileSync(path, "utf8"));
-  writeFileSync(path, JSON.stringify({ ...home, letters: data.letters, ...(data.notices ? { notices: data.notices } : {}) }));
+  writeFileSync(path, JSON.stringify({
+    ...home,
+    letters: data.letters.map(row => ({ owner_approved: ["new", "read", "held", "sent"].includes(row.state), ...row })),
+    ...(data.notices ? { notices: data.notices } : {}),
+  }));
 }
 function load(): { letters: Letter[]; stopped: boolean; calls?: string[] } {
   if (!realPair) return JSON.parse(readFileSync(file("post.json"), "utf8"));
@@ -261,10 +265,15 @@ it("leaves a draft waiting after the owner takes back A and rejects agent tokens
   }
   expect((await show(request!.id)).answer).toBeNull();
   await action(request!.id, "decision.choose", { option: "A" });
+  await good();
+  expect((await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie)).body)
+    .toMatchObject({ html: expect.stringContaining("waits for the signature on the Mac") });
   await action(request!.id, "decision.undo");
   await good();
   expect(load().letters[0]?.state).toBe("draft");
   expect(load().calls).not.toContain("release");
+  expect((await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie)).body)
+    .toMatchObject({ html: expect.not.stringContaining("waits for the signature on the Mac") });
 });
 
 
@@ -358,20 +367,36 @@ it.each(["output", "time"])("bounds child %s and keeps child diagnostics out of 
 });
 
 it.skipIf(!realBin)("runs both directions with the real post and mailbox", async () => {
-  const { home, ours, theirs } = realPair!;
+  const { home, ours, theirs, ourOwner, theirOwner } = realPair!;
   const config = JSON.parse(readFileSync(file("settings.json"), "utf8"));
   writeFileSync(file("settings.json"), JSON.stringify({ ...config, home, post: realBin }));
-  expect((await theirs(["send", "reed@cove", "The sample shed is open.", "--json"])).code).toBe(0);
-  expect((await ours(["send", "larch@fern", "The sample pots will come tomorrow.", "--json"])).code).toBe(0);
+  await approvedSend(theirs, theirOwner, ["reed@cove", "The sample shed is open."]);
+  const draft = await ours(["send", "larch@fern", "The sample pots will come tomorrow.", "--json"]);
+  expect(draft.code).toBe(0);
+  const { id } = JSON.parse(draft.stdout);
   await good();
   expect(await messages()).toEqual([expect.objectContaining({ text: "The sample shed is open.", level: "later" })]);
   const [request] = await requests();
   await action(request!.id, "decision.choose", { option: "A" });
   await good();
-  expect((await show(request!.id)).status).toBe("settled");
+  expect(JSON.parse((await theirs(["read", "--json"])).stdout).letter).toBeNull();
+  const exported = await ours(["approval", id, "--json"]);
+  expect(exported.code).toBe(0);
+  const signed = ourOwner.approve(JSON.parse(exported.stdout));
+  expect((await ours(["release", id], JSON.stringify(signed))).code).toBe(0);
   expect(JSON.parse((await theirs(["read", "--json"])).stdout).letter).toMatchObject({
     text: "The sample pots will come tomorrow.", state: "read",
   });
+  await good();
+  expect((await show(request!.id)).status).toBe("settled");
+});
+
+it("keeps pre-signature history out of the bridge and owner page", async () => {
+  save({ letters: [{ ...letter(garden, "Old private garden words.", "read"), owner_approved: false }] });
+  await good();
+  expect(await messages()).toEqual([]);
+  const result = await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie);
+  expect((result.body as { html: string }).html).not.toContain("Old private garden words.");
 });
 
 it.each([0, 1, 2])("recovers an opened letter after a crash at door part %i", async accepted => {
@@ -564,14 +589,14 @@ it("discards an exact brief that cannot fit the lint size limit and tells the Ma
   expect(await messages()).toEqual([expect.objectContaining({ text: "An outgoing letter was discarded because it could not be filed for review." })]);
 });
 
-it("honors the owner's A after settlement", async () => {
+it("keeps an unsigned choice awaiting signature after settlement", async () => {
   save({ letters: [letter(garden, "Set four pots here.")] });
   await good();
   const [request] = await requests();
   await action(request!.id, "decision.choose", { option: "A" });
   await settle(request!.id);
   await good();
-  expect(load().letters[0]?.state).toBe("sent");
+  expect(load().letters[0]?.state).toBe("draft");
 });
 
 it("reports a discard when a decision is settled without an owner answer", async () => {
@@ -632,7 +657,7 @@ it.each(["approval", "page scan"])("publishes with private words changed during 
     else writeFileSync(marker, "");
   }`);
   await good();
-  expect(load().letters.find(l => l.id === garden)?.state).toBe(phase === "approval" ? "discarded" : "sent");
+  expect(load().letters.find(l => l.id === garden)?.state).toBe(phase === "approval" ? "discarded" : "draft");
   const { body } = await readCockpit(hub, "/api/cockpit/pages/letters", ownerCookie);
   const { html } = body as { html: string };
   expect(html).toContain("[redacted]");
@@ -707,20 +732,21 @@ it("recovers a lost filing from version one after its topic changes and its draf
   expect((await show(request!.id)).status).toBe("settled");
 });
 
-it("reports a second refusal even while the first remains in history", async () => {
+it("reports distinct refusals and omits the old unsigned missing count", async () => {
   const note = { time: Math.floor(clock / 1000), message: "REFUSED a letter: the sender's line was not added", reported: true, sender: "" };
   save({ letters: [], notices: [note] });
   await good();
   await good();
   expect(await messages()).toHaveLength(1);
-  const missing = { ...note, message: "2 letter(s) from larch@fern are missing" };
+  const missing = { ...note, missing: 2, message: "2 letter(s) from larch@fern are missing" };
   save({ letters: [], notices: [note, note, missing] });
   await good();
   await good();
   const delivered = await messages();
-  expect(delivered).toHaveLength(3);
-  expect(delivered.filter(item => (item as { text: string }).text === "The letter home or mailbox refused an operation.")).toHaveLength(2);
-  expect(delivered).toContainEqual(expect.objectContaining({ text: "The letter home reported missing letters." }));
+  expect(delivered).toEqual([
+    expect.objectContaining({ text: "The letter home or mailbox refused an operation." }),
+    expect.objectContaining({ text: "The letter home or mailbox refused an operation." }),
+  ]);
 });
 
 async function settle(id: string) {
@@ -754,15 +780,14 @@ it("allows visible emoji, umlauts, tabs and line breaks in an exact draft", asyn
   expect((await show(request!.id)).brief.blocks[1]?.text).toBe("Text:\n" + text);
   await action(request!.id, "decision.choose", { option: "A" });
   await good();
-  expect(load().letters[0]?.state).toBe("sent");
+  expect(load().letters[0]?.state).toBe("draft");
 });
 
-it("reports an external send after an approved attempt leaves the draft unsealed", async () => {
+it("reports an external send after an unsigned choice leaves the draft unsealed", async () => {
   save({ letters: [letter(garden, "The side door is open.")] });
   await good();
   const [request] = await requests();
   await action(request!.id, "decision.choose", { option: "A" });
-  postWrapper('if (process.argv[2] === "release") process.exit(67);');
   await good();
   const current = load();
   expect(current.letters[0]?.state).toBe("draft");

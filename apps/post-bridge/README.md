@@ -3,13 +3,14 @@
 The bridge runs one pass over a draft-only `morndo-post` home. Incoming
 letters go to the Manager's regular outside digest. The bridge asks the
 owner about each eligible outgoing draft and recommends B. The owner
-chooses A to send the exact draft shown in the decision. A draft can be
-discarded after B, an answer in words, expiry, withdrawal, or a failed
-content or privacy check. A decision is due one day after the hub files it and expires
+chooses A to express intent to send the exact draft shown. This bridge
+version leaves that letter as a draft and the Letters page says
+“waits for the signature on the Mac”. Owner signature transport through
+the decision flow is a follow-up. A draft can be discarded after B, an
+answer in words, expiry, withdrawal, or a failed content or privacy
+check. A decision is due one day after the hub files it and expires
 under the hub's usual decision rules. During a filing outage the draft
-waits and the Manager gets one notice. A settled decision still counts
-if the owner chose the first version's A, **Send it**. Taking the answer
-back, withdrawal and decline prevent release.
+waits and the Manager gets one notice.
 
 Use a hub that reports post bridge decision API version 3 from
 `morndo-decide list --capabilities --json`. The bridge requires
@@ -120,7 +121,7 @@ MORNDO_POST_HOME="$bridge_home" "$bridge_post" start
 
 The bridge runs one inbox check. The post program drains its own bounded
 mailbox pages and keeps its continuation for future checks. The bridge
-uses paged local history and opens up to 32 letters per pass. It tries
+uses paged `history --verified-only` and opens up to 32 letters per pass. It tries
 previously failed opens after fresh letters. It also picks up letters
 already opened by hand or by an interrupted pass. It checkpoints a
 sender/id pair only after the outside door accepts every part. The
@@ -131,16 +132,14 @@ saved line is discarded and has to be composed again.
 | --- | --- |
 | 0 | Use the result and continue. |
 | 64, 65, 69 | Report a command, input or setup failure by exit code. |
-| 66 | Skip a letter that vanished during read, discard or release. A missing home or failed history lookup fails the pass. |
+| 66 | Skip a letter that vanished during read or discard. A missing home or failed history lookup fails the pass. |
 | 67 | Leave remaining work in post and send one fixed refusal notice for the continuing condition. |
-| 68 | Discard a release whose digest no longer matches. The owner must review a new draft to send it. |
 | 70 | End the pass when the home or keeper has stopped. |
 | 74, 76 | Report a failed pass and retry on the next run. An inbox failure can still leave cached opened mail deliverable. |
 | 75, 77 | Leave remaining work in post and send one fixed limit notice for the continuing condition. |
 | 78 | Treat the inbox as having no further work. The bridge does not long-poll. |
 
-Post records incoming refusals, held-quota warnings and missing letters
-in history. The bridge issues up to 16 fixed notices per pass, one per
+Post records incoming refusals and held-quota warnings in history. The bridge issues up to 16 fixed notices per pass, one per
 history notice ID, and keeps the
 post diagnostics out of the Manager's digest. A sealed outgoing
 letter that is still held gets a single fixed waiting notice. An inbox
@@ -155,31 +154,26 @@ most 128 letters.
   sends every incoming part with a stable door key. The hub remembers
   letter keys per credential for 30 days, and the home also expires
   letters after 30 days.
-- The owner answer is checked immediately before starting release. The
-  hub and home are separate processes. Taking an answer back after that
-  check can race release, and a stop cannot recall a letter or retract a
-  request the hub or mailbox already accepted. Once the home has sealed
-  an approved release, the post CLI can retry its mailbox handoff.
+- A signed release made through the post CLI may be retried by a later
+  inbox check. A stop cannot recall a letter or retract a request the
+  hub or mailbox already accepted.
 - Privacy checks cover the protocol's key-material patterns and the
   configured private words. They cannot recognize every sensitive fact
   or deliberate disguise. The bridge's display rule in
   `src/privacy.ts` refuses controls, format characters, unassigned
   characters, invisible characters and nonstandard blanks. Space,
   tabs, line breaks and visible emoji characters are allowed. The
-  same approval rule runs before filing and before release. The post
+  same rule runs before filing and when checking an owner answer. The post
   program's `crates/post/src/text.rs` sanitizer handles terminal output. The
   `letters` page applies the protocol's display redaction and hides fields
   that match the private list. A failed transfer can leave the last
   published page visible. Under the hub's 4 MiB limit, the page keeps the
   newest letters and counts the older letters it omits. Unopened letters
   show size and state.
-- The same user on this machine can use `morndo-post release` without
-  the owner's answer. Give composing agents a different OS user and
-  keep the draft home private to the bridge user. When mail leaves
-  without a recorded bridge release attempt, the Manager gets one
-  notice and the page says “sent without release”. An interrupted
-  approved release attempt can be indistinguishable from a separate
-  release in the same interval. Anyone who controls the bridge
-  executables, credentials, settings, or home can act with that access. The Manager's outside
-  digest and the owner page retain their own copies in the hub. Backups
-  and previously delivered letters have their own retention.
+- `morndo-post release` requires the owner's signed approval on stdin.
+  When a letter leaves independently of the bridge, the Manager gets
+  one notice and the page says “sent without release”. Anyone who
+  controls the bridge executables, credentials, settings, or home can
+  act with that access. The Manager's outside digest and the owner
+  page retain their own copies in the hub. Backups and previously
+  delivered letters have their own retention.

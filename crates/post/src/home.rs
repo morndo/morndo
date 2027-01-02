@@ -27,7 +27,6 @@ pub struct Peer {
     #[serde(default)]
     pub unanswered: Option<u64>,
     pub sent: u64,
-    pub received: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -84,6 +83,16 @@ pub struct Letter {
     pub thread: Option<String>,
     #[serde(default)]
     pub owner_approved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed_approval: Option<String>,
+}
+
+impl Letter {
+    pub fn legacy_incoming(&self) -> bool {
+        self.direction == Direction::Incoming && !self.owner_approved
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -93,8 +102,8 @@ pub struct Notice {
     pub reported: bool,
     #[serde(default)]
     pub sender: String,
-    #[serde(default)]
-    pub missing: u64,
+    #[serde(default, skip_serializing)]
+    missing: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -167,15 +176,7 @@ impl State {
         }
     }
 
-    pub fn prune(&mut self) -> bool {
-        let before = (
-            self.letters.len(),
-            self.pending.len(),
-            self.notices.len(),
-            self.threads.len(),
-            self.outbox.len(),
-            self.spent_approvals.len(),
-        );
+    pub fn prune(&mut self) {
         let keep = |time: u64| time.saturating_add(RETENTION) > self.now;
         self.letters.retain(|letter| keep(letter.time));
         self.spent_approvals.retain(|_, until| *until >= self.now);
@@ -196,32 +197,19 @@ impl State {
                 .iter()
                 .any(|l| l.from == e.from && l.id == e.id)
         });
-        let mut rates_changed = false;
         self.rates.retain(|_, times| {
-            let before = times.len();
             times.retain(|time| time.saturating_add(DAY) > self.now);
-            rates_changed |= times.len() != before || times.is_empty();
             !times.is_empty()
         });
-        rates_changed
-            || before
-                != (
-                    self.letters.len(),
-                    self.pending.len(),
-                    self.notices.len(),
-                    self.threads.len(),
-                    self.outbox.len(),
-                    self.spent_approvals.len(),
-                )
     }
 
-    pub fn drop_legacy_mail(&mut self) -> bool {
+    fn migrate(&mut self) -> bool {
+        let notices = self.notices.len();
+        self.notices.retain(|notice| notice.missing == 0);
         if self.signed_letters {
-            return false;
+            return self.notices.len() != notices;
         }
         self.signed_letters = true;
-        self.letters
-            .retain(|letter| letter.direction == Direction::Outgoing || letter.owner_approved);
         self.outbox.retain(|envelope| {
             self.letters.iter().any(|letter| {
                 letter.direction == Direction::Outgoing
@@ -235,7 +223,11 @@ impl State {
                 && letter.state == Shown::Held
                 && !letter.owner_approved
             {
-                letter.state = Shown::Discarded;
+                letter.state = Shown::Draft;
+                letter.digest = letter
+                    .line
+                    .as_deref()
+                    .map(|line| letter.content.digest(line));
             }
         }
         true
@@ -247,9 +239,8 @@ impl State {
         } else {
             ""
         };
-        let ordinary = || self.notices.iter().filter(|n| n.missing == 0);
-        if ordinary().count() >= (MAX_ADDRESSES + 1) * NOTICES_PER_SENDER
-            || ordinary().filter(|n| n.sender == sender).count() >= NOTICES_PER_SENDER
+        if self.notices.len() >= (MAX_ADDRESSES + 1) * NOTICES_PER_SENDER
+            || self.notices.iter().filter(|n| n.sender == sender).count() >= NOTICES_PER_SENDER
         {
             return false;
         }
@@ -263,35 +254,11 @@ impl State {
         true
     }
 
-    pub fn note_missing(&mut self, sender: &str, count: u64) {
-        let existing = self
-            .notices
-            .iter_mut()
-            .find(|notice| notice.sender == sender && notice.missing > 0);
-        let missing = count.saturating_add(
-            existing
-                .as_ref()
-                .filter(|notice| !notice.reported)
-                .map_or(0, |notice| notice.missing),
-        );
-        let notice = Notice {
-            time: self.now,
-            message: format!("{missing} letter(s) from {sender} are missing"),
-            reported: false,
-            sender: sender.into(),
-            missing,
-        };
-        if let Some(existing) = existing {
-            *existing = notice;
-        } else {
-            self.notices.push(notice);
-        }
-    }
-
     pub fn promote(&mut self) -> bool {
         let mut changed = false;
         for letter in &mut self.letters {
             if letter.direction == Direction::Incoming
+                && letter.owner_approved
                 && letter.state == Shown::Held
                 && self.allowed.contains_key(&letter.from)
                 && clock::admit(self.rates.entry(letter.from.clone()).or_default(), self.now)
@@ -333,6 +300,17 @@ impl State {
         let l = &self.letters[self.find_letter(id, |_| true)?];
         if l.line.as_deref() != Some(line) {
             return Err(Fail::missing("no letter with that reply id for this line"));
+        }
+        if l.direction == Direction::Incoming {
+            let owner = self
+                .owner_keys
+                .get(&l.from)
+                .map(|key| crate::approval::owner_fingerprint(key));
+            if l.sender_owner.is_none() || l.sender_owner != owner {
+                return Err(Fail::missing(
+                    "no verified reply target for the current owner",
+                ));
+            }
         }
         l.thread
             .clone()
@@ -412,12 +390,13 @@ impl Home {
         let mut state: Option<State> = fsutil::load(&self.dir.join("state.json")).map_err(io)?;
         if let Some(state) = &mut state {
             let now = clock::now().max(state.now);
-            let legacy = state.drop_legacy_mail();
-            let pruned = now != state.now && {
+            let migrated = state.migrate();
+            let advanced = now != state.now;
+            if advanced {
                 state.now = now;
-                state.prune()
-            };
-            if legacy || pruned {
+                state.prune();
+            }
+            if migrated || advanced {
                 self.save(state)?;
             }
         }
