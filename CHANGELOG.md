@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.14.0](https://github.com/morndo/morndo/compare/v0.13.0...v0.14.0) (2027-01-02)
+
+
+### Features
+
+* **hub:** the Manager overview sheet ([#370](https://github.com/morndo/morndo/issues/370)) ([c47f287](https://github.com/morndo/morndo/commit/c47f2876cf4085dd5bd05abc7b2259315ff61f3e))
+* **ios:** answer one question at a time on the iPhone ([#365](https://github.com/morndo/morndo/issues/365)) ([7b67481](https://github.com/morndo/morndo/commit/7b6748110ddbb71176d505ebcdc6aa4f746c40e8))
+
+
+### Bug Fixes
+
+* **usage:** refuse an expired or signed-out Cursor status and show the newest reading ([#372](https://github.com/morndo/morndo/issues/372)) ([8c1cd17](https://github.com/morndo/morndo/commit/8c1cd174ef47fd2c49786104289f3d261cca935b))
+* **usage:** show a login whose sign-in cannot be confirmed ([#371](https://github.com/morndo/morndo/issues/371)) ([131aa1c](https://github.com/morndo/morndo/commit/131aa1c3a3ba9d3c1ec3e9d8bfebd9dfb66b40e1))
+
 ## [0.13.0](https://github.com/morndo/morndo/compare/v0.12.0...v0.13.0) (2027-01-01)
 
 
