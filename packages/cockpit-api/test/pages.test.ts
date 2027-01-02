@@ -8,7 +8,6 @@ const paths = openapi.paths;
 const page = { slug: "sample-inventory", title: "Juniper shed inventory", by: "Sample Workshop", updatedAt: "2026-12-01T10:00:00Z" };
 
 it("adds separate owner list and detail routes in contract 1.24", () => {
-  expect(contractVersion).toBe("1.24.0");
   expect(openapi.info.version).toBe(contractVersion);
   expect(paths["/api/cockpit/pages"].get.responses["200"].content["application/json"].schema.$ref)
     .toBe("#/components/schemas/PagesView");

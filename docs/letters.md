@@ -240,7 +240,7 @@ An outgoing letter’s body is also omitted from the Letters page cache.
 A pre-upgrade updater copy or a database, WAL, volume or external
 backup taken before cleanup may still hold the original text and
 approval. Cleanup applies to the live hub database. A rollback to a hub
-below database floor 56 requires restoring the saved pre-update copy.
+below database floor 57 requires restoring the saved pre-update copy.
 Local post history, a recipient’s copy and earlier exported copies
 retain their own data. The incoming outside digest still follows its
 own retention.

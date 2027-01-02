@@ -117,7 +117,8 @@ fn installed_readers_tolerate_new_fields_and_tags() {
     workspace["me"]["newBadge"] = json!(true);
     let read: WorkspaceView = serde_json::from_value(workspace).unwrap();
     assert_eq!(read.module.id, ModuleId::Unknown);
-    assert_eq!(read.contract_version, cockpit_api::CONTRACT_VERSION);
+    // The workspace fixture represents an installed 1.24 hub.
+    assert_eq!(read.contract_version, "1.24.0");
     let feed: FeedEvent = serde_json::from_value(json!({
         "seq": 4, "at": "2026-11-16T08:45:00+01:00", "type": "future.updated",
         "futureField": "new data"

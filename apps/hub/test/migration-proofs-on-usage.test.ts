@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { MIGRATIONS, migrate } from "../src/adapters/migrations.ts";
+import { MIGRATIONS, SCHEMA_VERSION, migrate } from "../src/adapters/migrations.ts";
 import { Store } from "../src/adapters/store.ts";
 
 const dirs: string[] = [];
@@ -25,8 +25,8 @@ const shape = (db: Database.Database) =>
 const floor = (db: Database.Database) => db.prepare("SELECT * FROM _morndo_schema").all();
 
 describe("board_proofs (28) on top of usage (26, 27)", () => {
-  it("the migration list runs from 1 through version 56 without gaps or reused numbers", () => {
-    expect(MIGRATIONS.map(m => m.version)).toEqual(Array.from({ length: 56 }, (_, i) => i + 1));
+  it("the migration list runs from 1 through the current version without gaps or reused numbers", () => {
+    expect(MIGRATIONS.map(m => m.version)).toEqual(Array.from({ length: SCHEMA_VERSION }, (_, i) => i + 1));
     expect(MIGRATIONS.find(m => m.version === 26)?.name).toMatch(/^usage \(S2\)/);
     expect(MIGRATIONS.find(m => m.version === 27)?.name).toMatch(/^usage \(S3\)/);
     expect(MIGRATIONS.find(m => m.version === 28)?.name).toMatch(/^board_proofs/);
@@ -49,15 +49,16 @@ describe("board_proofs (28) on top of usage (26, 27)", () => {
     expect(MIGRATIONS.find(m => m.version === 47)).toMatchObject({ name: "answers taken back (E15)", compat: "additive" });
     expect(MIGRATIONS.find(m => m.version === 52)).toMatchObject({ name: "outside messages and their pending digest", compat: "additive" });
     expect(MIGRATIONS.find(m => m.version === 53)).toMatchObject({ name: "agent-written cockpit pages", compat: "additive" });
+    expect(MIGRATIONS.find(m => m.version === 54)).toMatchObject({ name: "versioned overview sheets", compat: "additive" });
   });
 
-  it("a database written by today's build (25) migrates to 56 and keeps its rows", () => {
+  it("a database at 25 migrates to the current schema and keeps its rows", () => {
     const db = new Database(join(tempDir(), "morndo.db"));
     migrate(db, upTo(25));
     db.prepare("INSERT INTO board_merges (key, repo, sha, at, by) VALUES ('T-1', 'o/r', 'abc1234', 5, 'lane-a')").run();
     expect(version(db)).toBe(25);
-    expect(migrate(db)).toEqual({ from: 25, to: 56 });
-    expect(version(db)).toBe(56);
+    expect(migrate(db)).toEqual({ from: 25, to: SCHEMA_VERSION });
+    expect(version(db)).toBe(SCHEMA_VERSION);
     expect(db.prepare("SELECT key, sha FROM board_merges").all()).toEqual([{ key: "T-1", sha: "abc1234" }]);
     for (const t of ["usage_sources", "usage_notices", "usage_watch", "usage_seats", "lane_accounts", "usage_pool_seats", "board_proofs"]) {
       expect(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t), t).toBeDefined();
@@ -66,14 +67,14 @@ describe("board_proofs (28) on top of usage (26, 27)", () => {
     db.close();
   });
 
-  it("a database written by the usage stack alone (27) migrates to 56 and keeps its usage rows", () => {
+  it("a database written by the usage stack alone (27) migrates to the current schema and keeps its usage rows", () => {
     const db = new Database(join(tempDir(), "morndo.db"));
     migrate(db, upTo(27));
     db.prepare("INSERT INTO usage_seats (account, body) VALUES ('acct-a', '{\"plan\":\"x\"}')").run();
     db.prepare("INSERT INTO lane_accounts (node, lane, account, at, source) VALUES ('n1', 'lane-a', 'acct-a', 7, 'start')").run();
     db.prepare("INSERT INTO agent_tokens (id, name, role, secret_hash, scopes, created_at) VALUES ('t1', 'pool', 'worker', 'h1', 'usage-pool', 1)").run();
     expect(version(db)).toBe(27);
-    expect(migrate(db)).toEqual({ from: 27, to: 56 });
+    expect(migrate(db)).toEqual({ from: 27, to: SCHEMA_VERSION });
     expect(db.prepare("SELECT account, body FROM usage_seats").all()).toEqual([{ account: "acct-a", body: "{\"plan\":\"x\"}" }]);
     expect(db.prepare("SELECT lane, source FROM lane_accounts").all()).toEqual([{ lane: "lane-a", source: "start" }]);
     expect(db.prepare("SELECT scopes FROM agent_tokens").all()).toEqual([{ scopes: "usage-pool" }]);
@@ -97,21 +98,21 @@ describe("board_proofs (28) on top of usage (26, 27)", () => {
     for (const d of [fresh, fromToday, fromUsage]) d.close();
   });
 
-  it("a database at 28 with board_proofs migrates to 56: its proofs and tokens stay, the counters start at 0", () => {
+  it("a database at 28 with board_proofs migrates to the current schema: its proofs and tokens stay, the counters start at 0", () => {
     const db = new Database(join(tempDir(), "morndo.db"));
     migrate(db, upTo(28));
     db.prepare("INSERT INTO board_proofs (key, brief_rev, ref, state, detail, checked_at) VALUES ('T-1', 1, 'o/r@abc1234:ci', 'pending', NULL, 100)").run();
     db.prepare("INSERT INTO agent_tokens (id, name, role, secret_hash, scopes, created_at) VALUES ('t1', 'pool', 'worker', 'h1', 'usage-pool', 1)").run();
     expect(version(db)).toBe(28);
-    expect(migrate(db)).toEqual({ from: 28, to: 56 });
-    expect(version(db)).toBe(56);
+    expect(migrate(db)).toEqual({ from: 28, to: SCHEMA_VERSION });
+    expect(version(db)).toBe(SCHEMA_VERSION);
     expect(db.prepare("SELECT key, ref, state FROM board_proofs").all()).toEqual([{ key: "T-1", ref: "o/r@abc1234:ci", state: "pending" }]);
     expect(db.prepare("SELECT scopes, unbound_count, last_unbound_at FROM agent_tokens").all()).toEqual([{ scopes: "usage-pool", unbound_count: 0, last_unbound_at: null }]);
-    expect(migrate(db)).toEqual({ from: 56, to: 56 });
+    expect(migrate(db)).toEqual({ from: SCHEMA_VERSION, to: SCHEMA_VERSION });
     db.close();
   });
 
-  it("a database at 27 migrates through 28 to 56, step by step and in one go, to the same schema", () => {
+  it("a database at 27 migrates through 28 to the current schema, step by step and in one go, to the same schema", () => {
     const stepped = new Database(join(tempDir(), "stepped.db"));
     migrate(stepped, upTo(27));
     stepped.prepare("INSERT INTO agent_tokens (id, name, role, secret_hash, scopes, created_at) VALUES ('t1', 'lanes', 'worker', 'h1', '', 1)").run();
@@ -119,7 +120,7 @@ describe("board_proofs (28) on top of usage (26, 27)", () => {
     expect(version(stepped)).toBe(28);
     expect(stepped.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'board_proofs'").get()).toBeDefined();
     expect((stepped.prepare("PRAGMA table_info(agent_tokens)").all() as { name: string }[]).map(c => c.name)).not.toContain("unbound_count");
-    expect(migrate(stepped)).toEqual({ from: 28, to: 56 });
+    expect(migrate(stepped)).toEqual({ from: 28, to: SCHEMA_VERSION });
     const oneGo = new Database(join(tempDir(), "one-go.db"));
     migrate(oneGo, upTo(27));
     migrate(oneGo);
@@ -141,4 +142,25 @@ describe("board_proofs (28) on top of usage (26, 27)", () => {
       store.db.close();
     }
   });
+});
+
+it.each([0, 53, 54])("migrates schema %i to the signed-letter floor with its rows intact", from => {
+  const db = new Database(join(tempDir(), "letters.db"));
+  try {
+    if (from > 0) {
+      migrate(db, upTo(from));
+      db.prepare("INSERT INTO board_merges (key, repo, sha, at, by) VALUES ('T-1', 'o/r', 'abc1234', 5, 'lane-a')").run();
+    }
+    if (from === 54) db.prepare("INSERT INTO overview_sheets VALUES (3, ?)").run('{"summary":"Sample overview"}');
+    expect(migrate(db)).toEqual({ from, to: 57 });
+    expect(version(db)).toBe(57);
+    expect(db.prepare("SELECT key FROM board_merges").all()).toEqual(from === 0 ? [] : [{ key: "T-1" }]);
+    expect(db.prepare("SELECT * FROM overview_sheets").all()).toEqual(
+      from === 54 ? [{ version: 3, sheet: '{"summary":"Sample overview"}' }] : [],
+    );
+    expect(db.prepare("PRAGMA table_info(decision_briefs)").all()).toContainEqual(
+      expect.objectContaining({ name: "letter_delivery" }),
+    );
+    expect(() => migrate(db, upTo(56))).toThrow(expect.objectContaining({ name: "DatabaseFromFuture" }));
+  } finally { db.close(); }
 });

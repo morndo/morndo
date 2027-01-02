@@ -3,7 +3,7 @@ import { readerCopy } from "./viewer-copy.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   commentItemSource, commentPageFromQuery, commentPageKey, commentWordsText, compareComments, contractVersion,
-  laterEvents, laterOffers, laterTimes, loadFixtures, validCommentSelection, type CommentCommand, type CommentPageView,
+  laterEvents, laterOffers, laterTimes, loadFixtures, overviewForTopics, validCommentSelection, type CommentCommand, type CommentPageView,
 } from "@morndo/cockpit-api";
 import type {
   AccessView, AccountItem, Actor, ApiError, Ask, Attachment, BriefView, Command, CommandResult, CommentPage, CommentView, CommentsView, DailyLimit,
@@ -18,6 +18,7 @@ import { accountFixture } from "./account-fixtures.ts";
 import { measuredNumber, readGoalRequest, type GoalAsk, type TopicFact } from "./goal-ask.ts";
 import { done, type Effect, type Outcome } from "./model.ts";
 import { beforeOvernight, overnightHistory } from "./overnight.ts";
+import { sampleOverview } from "./overview.ts";
 import { acceptTransfer, acceptedLastFour, apiKeyRules, apiKeyTransport, macKeysOf, refuseUntrustedMac } from "./api-keys.ts";
 import { BASE, definitionFor, matchRoute, missing, page, Problem, threadScope } from "./protocol.ts";
 import { DEV_ROUTES, GTM_ROUTES, leadFor } from "./routes.ts";
@@ -525,6 +526,10 @@ export class World {
       case "PagesView": this.requireOwner(viewer); return listPages();
       case "PageView": this.requireOwner(viewer); return requireRecord(samplePage(key), "page");
       case "BriefView": return this.brief(viewer);
+      case "OverviewView": {
+        const view = sampleOverview(DEMO_AT);
+        return viewer.id === this.owner.id ? view : overviewForTopics(view, topicId => this.role(topicId, viewer) !== "none");
+      }
       case "BriefArchive": this.requireOwner(viewer); return { items: this.earlierBriefs() };
       case "WrittenBrief": {
         this.requireOwner(viewer);

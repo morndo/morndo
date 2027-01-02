@@ -2,8 +2,9 @@ import type { ScheduledBriefs } from "../application/scheduled-briefs.ts";
 // HTTP for /api/cockpit/. The views are built in application/cockpit-views/. This file matches the path
 // and refuses what the hub does not do. The cockpit tests check the answer against the contract.
 import { hostname } from "node:os";
+import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { commentPageFromQuery, type AccessView, type AccountsView, type DecisionView, type ErrorCode, type LaneView, type ManagerView, type MembersView, type SidebarView, type SignInState, type ThreadView, type TopicView, type UsageView, type WorkspaceView } from "@morndo/cockpit-api";
+import { commentPageFromQuery, type AccessView, type AccountsView, type DecisionView, type ErrorCode, type LaneView, type ManagerView, type MembersView, type OverviewView, type SidebarView, type SignInState, type ThreadView, type TopicView, type UsageView, type WorkspaceView } from "@morndo/cockpit-api";
 import { rightFor, type RightsReader, type RightsVerdict } from "@morndo/domain";
 import type { PersonSession } from "../application/access-service.ts";
 import { validDeviceId, type CockpitPrefs } from "../application/cockpit-prefs.ts";
@@ -41,6 +42,7 @@ export type CockpitHttp = {
   members: () => MembersView;
   accounts: () => AccountsView;
   usage: () => UsageView;
+  overview: (person: string) => OverviewView;
   pulls: () => PullsReadView;
   /** Who may read what (S9): the table's verdict for each view, from the caller's own grants. */
   rights: CockpitRights;
@@ -251,6 +253,10 @@ function one(
     const next = http.scheduled.next();
     return send(res, http.headers, 200, { ...view, written: http.scheduled.current(), ...(next && { nextBriefAt: next }) });
   }
+  if (head === "overview") {
+    if (!read) return refuse(res, { ...http.headers, Allow: "GET, HEAD, PUT" }, 405, "methodNotAllowed", "Use GET to read the overview.");
+    return sendOverview(req, res, http.headers, http.overview(http.person(who)));
+  }
   if (head === "decisions") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for decisions.");
     return send(res, http.headers, 200, decisionsView(reader.kind === "owner" ? http.asks() : [], http.later?.()));
@@ -345,7 +351,7 @@ function segmentsOf(path: string): string[] | null {
 // the effect (application/cockpit-commands.ts). A command is read before any of those, so a refusal is answered in full.
 async function runAction(req: IncomingMessage, res: ServerResponse, http: CockpitHttp, who: PersonSession): Promise<void> {
   try {
-    const read = await readJson(req);
+    const read = await readCockpitJson(req);
     if (!read.ok) {
       // The caller's to fix, not the hub's failure. A body past the cap is answered first, and the connection closes
       // once the rest of it has been read and dropped (round 07).
@@ -372,7 +378,7 @@ const DRAIN_MAX = 8 * 1024 * 1024;
 
 type Read = { ok: true; value: unknown } | { ok: false; status: 400 | 413; code: "badRequest" | "payloadTooLarge"; detail: string };
 
-function readJson(req: IncomingMessage): Promise<Read> {
+export function readCockpitJson(req: IncomingMessage, max = BODY_MAX, subject = "command", strictUtf8 = false): Promise<Read> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -380,13 +386,13 @@ function readJson(req: IncomingMessage): Promise<Read> {
     req.on("data", (chunk: Buffer) => {
       size += chunk.length;
       if (over) {
-        if (size > BODY_MAX + DRAIN_MAX) req.destroy();
+        if (size > max + DRAIN_MAX) req.destroy();
         return;
       }
-      if (size > BODY_MAX) {
+      if (size > max) {
         over = true;
         chunks.length = 0;
-        resolve({ ok: false, status: 413, code: "payloadTooLarge", detail: "The command is larger than the hub takes." });
+        resolve({ ok: false, status: 413, code: "payloadTooLarge", detail: `The ${subject} is larger than the hub takes.` });
         return;
       }
       chunks.push(chunk);
@@ -394,11 +400,34 @@ function readJson(req: IncomingMessage): Promise<Read> {
     req.on("end", () => {
       if (over) return;
       if (chunks.length === 0) { resolve({ ok: true, value: {} }); return; }
-      try { resolve({ ok: true, value: JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown }); }
-      catch { resolve({ ok: false, status: 400, code: "badRequest", detail: "The command is not JSON." }); }
+      try {
+        const bytes = Buffer.concat(chunks);
+        const text = strictUtf8 ? new TextDecoder("utf-8", { fatal: true }).decode(bytes) : bytes.toString("utf8");
+        resolve({ ok: true, value: JSON.parse(text) as unknown });
+      } catch {
+        resolve({ ok: false, status: 400, code: "badRequest", detail: `The ${subject} is not JSON.` });
+      }
     });
     req.on("error", reject);
   });
+}
+
+export function sendOverview(req: IncomingMessage, res: ServerResponse, headers: Record<string, string>, view: OverviewView): void {
+  const body = JSON.stringify(redactResponse("", view));
+  const etag = `"${createHash("sha256").update(body).digest("base64url")}"`;
+  const matches = req.headers["if-none-match"]?.split(",").some(tag => {
+    const value = tag.trim();
+    return value === "*" || value.replace(/^W\//, "") === etag;
+  });
+  res.writeHead(matches ? 304 : 200, {
+    ...headers,
+    "Cache-Control": "private, no-cache",
+    "cockpit-contract": COCKPIT_CONTRACT_VERSION,
+    "Content-Type": "application/json; charset=utf-8",
+    ETag: etag,
+    Vary: "Authorization, Cookie",
+  });
+  res.end(matches || req.method === "HEAD" ? undefined : body);
 }
 
 function send(res: ServerResponse, headers: Record<string, string>, status: number, body: unknown): void {
@@ -418,3 +447,5 @@ function write(res: ServerResponse, headers: Record<string, string>, status: num
   });
   res.end(JSON.stringify(redactResponse(path, body)));
 }
+
+export { write as writeCockpitJson };

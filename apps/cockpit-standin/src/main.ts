@@ -240,8 +240,12 @@ export async function start(
         res.setHeader("x-content-type-options", "nosniff");
       }
       const route = matchRoute(url.pathname);
-      if (!route) throw missing("route");
+      if (!route || route.path === "/api/agent/overview") throw missing("route");
       const method = req.method?.toLowerCase() ?? "";
+      if (route.path === BASE + "/overview" && method === "put") {
+        res.setHeader("allow", "GET");
+        throw new Problem("methodNotAllowed", "The sample overview is read-only.");
+      }
       const operation = route.operations[method];
       if (!operation) {
         res.setHeader("allow", Object.keys(route.operations).map(value => value.toUpperCase()).join(", "));

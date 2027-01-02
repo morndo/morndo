@@ -3,9 +3,11 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FormatsPlugin } from "ajv-formats";
+import type { FieldError } from "./generated.ts";
 
 interface SchemaError {
   instancePath?: string;
+  params?: { additionalProperty?: string; missingProperty?: string };
   message?: string;
 }
 
@@ -79,7 +81,7 @@ const formats: readonly (readonly [string, (value: number) => boolean])[] = [
 ];
 export function createValidator(schema: unknown): Ajv2020 {
   const validator = new Ajv2020({ allErrors: false, strict: true });
-  addFormats(validator as Parameters<FormatsPlugin>[0], ["date-time", "uri"]);
+  addFormats(validator as Parameters<FormatsPlugin>[0], ["date", "date-time", "uri"]);
   for (const [name, check] of formats) validator.addFormat(name, { type: "number", validate: check });
   validator.addKeyword("x-contract-version");
   validator.addSchema(schema, "cockpit");
@@ -102,6 +104,24 @@ export type ValidationResult<T> = ValidationOk<T> | ValidationErr;
 
 function formatErrors(errors: SchemaError[] | null | undefined): string[] {
   return (errors ?? []).map((error) => `${error.instancePath ?? ""} ${error.message ?? "invalid"}`.trim());
+}
+
+export function pointerSegment(value: string): string {
+  return value.replaceAll("~", "~0").replaceAll("/", "~1");
+}
+
+/** Report missing and unexpected properties at the property itself, as a JSON Pointer. */
+export function fieldError(def: string, value: unknown): FieldError | null {
+  const check = ajv.getSchema(`cockpit#/$defs/${def}`);
+  if (!check) throw new Error(`No cockpit schema definition ${def}`);
+  if (check(value)) return null;
+  const error = check.errors?.[0];
+  const property = error?.params?.additionalProperty ?? error?.params?.missingProperty;
+  return {
+    path: (error?.instancePath ?? "") + (property === undefined ? "" : `/${pointerSegment(property)}`),
+    message: error?.params?.additionalProperty !== undefined ? "Unknown field." :
+      error?.params?.missingProperty !== undefined ? "Required field." : error?.message ?? "Invalid field.",
+  };
 }
 
 const variantChecks = new Map<string, ValidateFn>();

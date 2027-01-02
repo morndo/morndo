@@ -67,6 +67,17 @@ describe("a frame's audience", () => {
     expect(kinds(f.resume(1, "epoch-north", A))).toEqual([2, 3, 5]);
   });
 
+  it("rechecks an overview frame's scoped audience on replay", () => {
+    const f = feed();
+    const eligible = new Set([A, B]);
+    const audience = { actor: A, audience: [A, B], recheck: (person: string) => eligible.has(person) };
+    const [frame] = f.publish([{ type: "overview.changed" }], audience);
+    expect(f.resume(0, "epoch-north", B)).toEqual([frame]);
+    eligible.delete(B);
+    expect(f.resume(0, "epoch-north", B)).toEqual([]);
+    expect(f.resume(0, "epoch-north", A)).toEqual([frame]);
+  });
+
   it("keeps the last 1,000 frames", () => {
     const f = new CockpitFeed(() => at, "epoch-north");
     for (let i = 0; i < 1_200; i++) f.publish([{ type: "lane.changed", laneId: `lane-${i}` }], { actor: A, audience: [A] });

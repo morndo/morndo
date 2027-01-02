@@ -172,7 +172,7 @@ it.each([false, true])("review fences the previous hub with a real signed-letter
   if (answered) expect(hub.store.decision(id)?.letterApproval).toMatchObject({ letter });
   const db = new Database(":memory:");
   try {
-    const old = MIGRATIONS.slice(0, 54);
+    const old = MIGRATIONS.slice(0, 55);
     migrate(db, old);
     const filed = hub.store.db.prepare("SELECT * FROM decision_briefs WHERE id = ?").get(id) as Record<string, unknown>;
     const columns = Object.keys(filed); // the columns of the current file, unchanged by the floor migration
@@ -182,10 +182,10 @@ it.each([false, true])("review fences the previous hub with a real signed-letter
       const row = hub.store.db.prepare("SELECT body, at FROM decisions WHERE escalation_id = ?").get(id) as { body: string; at: number };
       db.prepare("INSERT INTO decisions (escalation_id, at, body) VALUES (?, ?, ?)").run(id, row.at, row.body);
     }
-    expect(migrate(db)).toEqual({ from: 54, to: 56 });
-    expect(migrate(db)).toEqual({ from: 56, to: 56 });
+    expect(migrate(db)).toEqual({ from: 55, to: 57 });
+    expect(migrate(db)).toEqual({ from: 57, to: 57 });
     const before = db.serialize();
-    for (const previous of [old, MIGRATIONS.slice(0, 55)]) {
+    for (const previous of [old, MIGRATIONS.slice(0, 56)]) {
       expect(() => migrate(db, previous)).toThrow(expect.objectContaining({ name: "DatabaseFromFuture" }));
       expect(db.serialize()).toEqual(before);
     }

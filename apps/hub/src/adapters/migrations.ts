@@ -832,20 +832,30 @@ export const MIGRATIONS: readonly Migration[] = [
   },
   {
     version: 54,
+    name: "versioned overview sheets",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE overview_sheets (
+        version INTEGER PRIMARY KEY,
+        sheet TEXT NOT NULL
+      );
+    `),
+  },
+  {
+    version: 55,
     name: "delivery receipts for signed letters",
     compat: "additive",
     up: db => db.exec("ALTER TABLE decision_briefs ADD COLUMN letter_delivery TEXT"),
   },
   {
-    version: 55,
+    version: 56,
     name: "require a hub that protects owner-signed letter decisions",
     compat: "breaking",
-    // The runner raises the floor in the same transaction. This also covers
-    // stores that already ran 54 and have filed or approved signed letters.
+    // The runner raises the floor in the same transaction.
     up: () => {},
   },
   {
-    version: 56,
+    version: 57,
     name: "require the hub that limits access to stored letters",
     compat: "breaking",
     up: db => db.exec(`
