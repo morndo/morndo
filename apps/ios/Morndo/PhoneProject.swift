@@ -38,7 +38,7 @@ struct PhoneProjectRow: View {
     var body: some View {
         let stack = type.isAccessibilitySize
         VStack(alignment: .leading, spacing: 5) {
-            let layout = stack ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 8))
+            let layout = stack ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5)) : AnyLayout(HStackLayout(spacing: 8))
             layout {
                 Text(verbatim: project.name).phoneSans(17, weight: 600).foregroundStyle(PhoneColor.white)
                     .lineLimit(stack ? nil : 1).frame(maxWidth: .infinity, alignment: .leading)
@@ -47,6 +47,7 @@ struct PhoneProjectRow: View {
                     if let day = project.next.day {
                         Text(PhoneDates.day(day, year: year)).phoneSans(14).foregroundStyle(PhoneColor.secondary).fixedSize()
                     }
+                    if stack { Spacer(minLength: 0) }
                     IconView(name: "right", size: 16).accessibilityHidden(true)
                 }
             }
@@ -92,13 +93,19 @@ struct PhoneProjectPage: View {
                         overviewLine("Next", [project.next.word, project.next.day.map { PhoneDates.day($0, year: year) }]
                             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                     }
-                    parts
                     if !project.holds.isEmpty {
-                        phoneSection("What holds it up").padding(.top, 20)
-                        ForEach(Array(project.holds.enumerated()), id: \.offset) { _, hold in
-                            overviewLine(hold.who, hold.what)
+                        VStack(alignment: .leading, spacing: 4) {
+                            phoneSection("What holds it up")
+                            ForEach(Array(project.holds.enumerated()), id: \.offset) { _, hold in
+                                overviewLine(hold.who, hold.what)
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                        .background(PhoneColor.field, in: RoundedRectangle(cornerRadius: PhoneRadius.primary))
+                        .padding(.top, 20)
                     }
+                    parts
                     if !project.done.isEmpty {
                         phoneSection("Just done").padding(.top, 20)
                         ForEach(Array(project.done.enumerated()), id: \.offset) { _, row in
@@ -133,9 +140,9 @@ struct PhoneProjectPage: View {
     private var counts: some View {
         let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 14))
         return layout {
-            Text("\(project.counts.live) Live").foregroundStyle(PhoneColor.ok)
-            Text("\(project.counts.dated) With a day").foregroundStyle(PhoneColor.sun)
-            Text("\(project.counts.undated) No day yet").foregroundStyle(PhoneColor.secondary)
+            if project.counts.live > 0 { Text("\(project.counts.live) Live").foregroundStyle(PhoneColor.ok) }
+            if project.counts.dated > 0 { Text("\(project.counts.dated) With a day").foregroundStyle(PhoneColor.sun) }
+            if project.counts.undated > 0 { Text("\(project.counts.undated) No day yet").foregroundStyle(PhoneColor.secondary) }
         }
         .phoneSans(14, weight: 600).phoneWrap().padding(.top, 8)
     }

@@ -21,7 +21,7 @@ struct PhoneOverview: View {
                     head
                     TimelineView(.everyMinute) { tick in
                         let now = workspace.hub.now(at: tick.date) ?? tick.date
-                        let queue = PhoneQueue(workspace.decisionRows, now: now)
+                        let queue = PhoneQueue(workspace.previewRows, now: now)
                         VStack(alignment: .leading, spacing: 0) {
                             introduction(now)
                             if let sheet { burns(sheet) }
@@ -45,8 +45,11 @@ struct PhoneOverview: View {
             .allowsHitTesting(project == nil)
 
             if let project {
-                PhoneProjectPage(project: project, zone: workspace.officeZone, now: workspace.hub.hubNow ?? .now) {
-                    tabs.projectID = nil
+                TimelineView(.everyMinute) { tick in
+                    let now = workspace.hub.now(at: tick.date) ?? tick.date
+                    PhoneProjectPage(project: project, zone: workspace.officeZone, now: now) {
+                        tabs.projectID = nil
+                    }
                 }
                 .refreshable { await workspace.refresh() }
             }
@@ -116,7 +119,7 @@ struct PhoneOverview: View {
             workspace.questions.closeList()
             tabs.inBrief = true
         } label: {
-            PhoneActionButton(title: "Open brief", arrow: true)
+            PhoneActionButton(title: "Open brief", tone: queue.quiet ? .quiet : .sun, arrow: true)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("open-brief")
@@ -186,6 +189,7 @@ struct PhoneOverview: View {
         if let sheet, !sheet.projects.isEmpty {
             fold("Projects", count: "\(sheet.projects.count)", quiet: quiet) {
                 ForEach(sheet.projects, id: \.id) { project in
+                    if project.id != sheet.projects.first?.id { phoneRule }
                     Button { tabs.projectID = project.id } label: {
                         PhoneProjectRow(project: project, year: year)
                     }
@@ -198,24 +202,19 @@ struct PhoneOverview: View {
                         if project.id == sheet.projects.first?.id { projectOffset = max(0, offset - 52) }
                     }
                     #endif
-                    phoneRule
                 }
             }
         }
         if let usage = workspace.usage.view {
-            let accounts = PhoneUsage.ordered(usage.subscriptions + usage.keys)
-            let missing = PhoneUsage.missing(usage.missing)
-            let total = accounts.count + missing.count
+            let accounts = PhoneUsage.ordered(usage)
+            let total = accounts.count
             if total > 0 {
-                let readings = accounts.map { PhoneWeek.used($0.meters) } + missing.map { _ in nil }
+                let readings = accounts.map { PhoneWeek.used($0.meters) }
                 fold("Usage", count: "\(total)", detail: PhoneWeek.summary(readings)) {
                     ForEach(Array(accounts.enumerated()), id: \.offset) { _, account in
                         let meter = account.meters.max { $0.used < $1.used }
                         let reading = meter.map { "\($0.what) · \(PhoneUsage.value($0))" } ?? "No reading yet"
-                        usageRow(PhoneUsage.name(account), reading)
-                    }
-                    ForEach(missing, id: \.self) { name in
-                        usageRow(name, "No reading yet")
+                        usageRow(account.name, reading)
                     }
                     Button { tabs.select(.usage) } label: {
                         PhoneActionButton(title: "Open Usage", tone: .quiet, wide: false)
@@ -227,7 +226,8 @@ struct PhoneOverview: View {
         if let work = sheet?.work {
             let providers = work.providers.filter { !$0.days.isEmpty }
             if !providers.isEmpty {
-                fold("When your agents work", count: "\(providers.count)", detail: "Hour by hour · \(work.zone)") {
+                let city = work.zone.split(separator: "/").last.map { $0.replacingOccurrences(of: "_", with: " ") } ?? work.zone
+                fold("When your agents work", detail: "Hour by hour, \(city) time") {
                     ForEach(Array(providers.enumerated()), id: \.offset) { _, provider in
                         PhoneWork(provider: provider, year: year)
                     }
@@ -236,7 +236,7 @@ struct PhoneOverview: View {
         }
         if let sheet, !sheet.shipped.isEmpty {
             let since = PhoneDates.stamp(sheet.shippedSince, now: now, zone: workspace.officeZone)
-            fold("Shipped since " + since, count: "\(sheet.shipped.count)") {
+            fold("Shipped", count: "\(sheet.shipped.count)", detail: "Since " + since) {
                 ForEach(Array(sheet.shipped.enumerated()), id: \.offset) { _, item in
                     overviewLine(sheet.project(for: item.project)?.name ?? "", item.text)
                 }
@@ -257,9 +257,10 @@ struct PhoneOverview: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func fold<Content: View>(_ name: String, count: String, detail: String? = nil, quiet: Bool = false,
+    private func fold<Content: View>(_ name: String, count: String? = nil, detail: String? = nil, quiet: Bool = false,
                                      @ViewBuilder content: () -> Content) -> some View {
-        let key = name.hasPrefix("Shipped since") ? "Shipped since yesterday" : name
+        // Preserve the saved choice from the previous date-based heading.
+        let key = name == "Shipped" ? "Shipped since yesterday" : name
         let office = workspace.foldScope + "/" + (workspace.office?.workspace.id ?? "")
         return PhoneFold(name: key, title: name, count: count, detail: detail, quiet: quiet, folds: PhoneFolds(office: office), content: content())
             .id(office + key)
@@ -269,7 +270,7 @@ struct PhoneOverview: View {
 private struct PhoneFold<Content: View>: View {
     let name: String
     let title: String
-    let count: String
+    let count: String?
     let detail: String?
     let quiet: Bool
     let folds: PhoneFolds
@@ -292,7 +293,7 @@ private struct PhoneFold<Content: View>: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         phoneSection(together(title))
-                        Text(count).phoneSans(16).foregroundStyle(PhoneColor.secondary).fixedSize()
+                        if let count { Text(count).phoneSans(16).foregroundStyle(PhoneColor.secondary).fixedSize() }
                     }
                     if let detail {
                         Text(verbatim: together(detail)).phoneSans(15).phoneWrap().foregroundStyle(PhoneColor.secondary)

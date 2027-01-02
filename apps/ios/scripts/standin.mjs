@@ -421,7 +421,7 @@ if (!plain && !process.argv.includes("--closed") && mode !== "404") {
     page.sheet.work.providers = [];
     page.sheet.shipped = [];
     fixture.projectUsage = view => ({
-      ...view, missing: [], keys: [],
+      ...view, missing: ["codex", "cursor", "apiKey"], keys: [],
       subscriptions: ["Wren", "Owl", "Finch", "Heron", "Robin", "Lark", "Swan", "Tern"].map((name, i) => ({
         name, lanes: 1, state: "ok", failsOverTo: null, note: null,
         meters: i === 1 ? [] : [{ what: "Week", used: [0.6, 0, 0.94, 0.15, 0.8, 0.91, 0.3, 0.7][i],
